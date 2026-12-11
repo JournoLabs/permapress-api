@@ -1,0 +1,34 @@
+.editorconfig
+.gitattributes
+.github
+.gitignore
+.gitlab-ci.yml
+.idea
+.pre-commit-config.yaml
+.readthedocs.yml
+.travis.yml
+venv
+.git
+.envs/
+.venv/
+**/__pycache__/
+
+# Never in an image: boundary's provider keys, user-data env (github token),
+# Terraform state, and anything else only this machine holds. ship-image builds
+# from git, but a local `docker compose build` uses the working tree.
+.env*
+.boundary
+.terraform
+*.tfvars
+*.tfstate*
+*.pem
+.claude/
+.cursor/
+.cache/
+.db-backups/
+.local-ssl/
+.devcontainer/bash_history
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+**/node_modules/

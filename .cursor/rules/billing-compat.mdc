@@ -1,0 +1,31 @@
+---
+description: SPA billing API compatibility (SIWE JWT + Stripe)
+globs: "**/billing/**/*.py,**/stripe/**/*.py,**/webhooks/**/*.py"
+alwaysApply: false
+---
+
+# Billing ↔ SPA contract
+
+Reference implementation: `../permapress/apps/billing-api` and its README.
+
+## Expected surface
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/health` | liveness |
+| `GET` | `/api/auth/payload` | Thirdweb Auth payload (`address`, `chainId`) |
+| `POST` | `/api/auth/login` | SIWE → JWT; `sub` = lowercased wallet |
+| `GET` | `/api/billing/status` | Bearer JWT; premium if `active` \| `trialing` |
+| `POST` | `/api/billing/checkout` | Bearer JWT; `successUrl` / `cancelUrl` |
+| `POST` | `/api/billing/portal` | Bearer JWT; `returnUrl` |
+| `POST` | `/api/webhooks/stripe` | verify signature; idempotent event handling |
+
+## Musts
+
+- `AUTH_DOMAIN` and CORS allow the SPA origin (HTTPS `app.permapress.xyz` / `local.app…`).
+- Prefer restricted Stripe keys (`rk_…`) and Price ids (`price_…`); do not require `sk_*`.
+- Store wallet on Stripe customer metadata; webhooks update local subscription state.
+- Status may also pull from Stripe when a customer mapping exists (webhook lag).
+- Never seed fake `isPremium` in the client DB — premium comes from a real Checkout (or promo).
+
+SPA helpers: `packages/app/src/helpers/billingApi.ts`, `usePremiumEntitlement`, JWT key `permapress_billing_jwt`.

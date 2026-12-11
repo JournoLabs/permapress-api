@@ -1,0 +1,4 @@
+#!/bin/sh
+# commit-msg hook: the message must name a PermaPress issue (Refs JournoLabs/permapress#N) or carry
+# "Refs: none". See docs/issue-tracking.md in permapress. Skip once with git commit --no-verify.
+exec node "$(git rev-parse --show-toplevel)/scripts/check-commit-message.mjs" --qualified "$1"

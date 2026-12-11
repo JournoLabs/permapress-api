@@ -1,0 +1,22 @@
+{% extends "admin/index.html" %}
+
+{% load i18n %}
+
+{% block content %}
+  <div class="module">
+    <table>
+      <caption>
+        <a href="{% url 'emails:gallery-list' %}"
+           class="section"
+           title="Preview outbound email templates">Email templates</a>
+      </caption>
+      <tr>
+        <th scope="row">
+          <a href="{% url 'emails:gallery-list' %}">Browse templates</a>
+        </th>
+        <td>Staff preview of transactional and marketing emails (sample data).</td>
+      </tr>
+    </table>
+  </div>
+  {{ block.super }}
+{% endblock %}

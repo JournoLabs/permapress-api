@@ -1,0 +1,160 @@
+/**
+ * Seed 0.8.1's host nonce key: every try of one run publishes under the key Django names
+ * (`run:<id>:<try>`), so of all those tries, from any process and with any seedLocalId, one
+ * UserOp can land. Django keeps the key and the block read before its first try; these turn
+ * what EntryPoint says landed under it into one outcome Django acts on.
+ */
+import { isNonceKeySpent } from './errors.js'
+
+/** feed-publish creates one Post per publish; findPublishByNonceKey reads its uid on this model. */
+export const NONCE_KEY_MODEL = 'Post'
+
+const NONCE_KEY_MAX_LEN = 256
+
+/**
+ * `nonceKey` and `fromBlock` from a request body, or `{ error }` for a 400. fromBlock is a
+ * non-negative integer, as a number or a decimal string.
+ */
+export function parseNonceKeyRequest(body) {
+  const nonceKey = body?.nonceKey
+  if (typeof nonceKey !== 'string' || !nonceKey.trim() || nonceKey.length > NONCE_KEY_MAX_LEN) {
+    return { error: 'Missing nonceKey' }
+  }
+  const raw = body?.fromBlock
+  const text = typeof raw === 'number' && Number.isSafeInteger(raw) ? String(raw) : raw
+  if (typeof text !== 'string' || !/^\d+$/.test(text)) {
+    return { error: 'Missing fromBlock' }
+  }
+  return { nonceKey, fromBlock: BigInt(text) }
+}
+
+/**
+ * One outcome from findPublishByNonceKey's answer. Seed 0.8.3 sends a publish too large for one
+ * transaction as several parts (Seed ADR 0036), part k under its own key derived from the run's.
+ * The Post is in the last part, so the last part that landed decides.
+ *
+ * - `none`: nothing landed under the key; a publish under it can still land.
+ * - `sealed`: the last part landed and attested exactly one new Post, `seedUid`. `transactionHash`
+ *   is that part's; `transactionHashes` holds every part's, part 1 first.
+ * - `partial`: the parts that landed attested no Post, so the part holding it hasn't landed. Not
+ *   sealed and not failed: a /publish under the same key continues it from the parts feed-publish's
+ *   kept database recorded (Seed 0.8.4, src/resume.js). Without those rows (a lost database) Seed
+ *   refuses it with NONCE_KEY_SPENT, and /publish answers `needs_check`.
+ * - `reverted`: a publish of one part landed and reverted. It attested nothing but spent the key.
+ * - `needs_check`: something landed that we can't settle alone: a part with several Posts, a Post
+ *   in a part before the last, a later part that reverted after earlier ones attested, or a spent
+ *   key whose UserOp isn't in the logs from fromBlock on. A person decides; feed-publish never
+ *   picks a uid.
+ */
+export function landedOutcome(found) {
+  let parts = Array.isArray(found?.parts) ? found.parts : []
+  if (parts.length === 0) {
+    if (BigInt(found?.sequence ?? 0) === 0n) return { outcome: 'none' }
+    // A spent key with no parts read: part 1 is all there is.
+    parts = [{ part: 1, sequence: found.sequence, userOp: found.userOp }]
+  }
+  if (parts.some((p) => !p.userOp)) {
+    return {
+      outcome: 'needs_check',
+      error:
+        'A UserOp landed under this run’s nonce key, but not in the logs from the block saved with it.',
+    }
+  }
+  const transactionHashes = parts.map((p) => p.userOp.transactionHash)
+  const last = parts.at(-1).userOp
+  const { transactionHash } = last
+  if (!last.success) {
+    if (parts.length === 1) return { outcome: 'reverted', transactionHash }
+    return {
+      outcome: 'needs_check',
+      transactionHash,
+      transactionHashes,
+      error: `Part ${parts.length} of the publish under this run’s nonce key reverted after earlier parts landed.`,
+    }
+  }
+  const earlier = parts.slice(0, -1).flatMap((p) => p.userOp.seedUids ?? [])
+  const seedUids = Array.isArray(last.seedUids) ? last.seedUids : []
+  if (earlier.length > 0) {
+    return {
+      outcome: 'needs_check',
+      seedUids: [...earlier, ...seedUids],
+      transactionHash,
+      transactionHashes,
+      error: 'A Post under this run’s nonce key landed in a part before the last.',
+    }
+  }
+  if (seedUids.length === 1) {
+    return { outcome: 'sealed', seedUid: seedUids[0], transactionHash, transactionHashes }
+  }
+  if (seedUids.length === 0) {
+    return {
+      outcome: 'partial',
+      partsLanded: parts.length,
+      transactionHash,
+      transactionHashes,
+      error:
+        parts.length === 1
+          ? 'Part 1 of the publish under this run’s nonce key landed, but not the part with the Post.'
+          : `Parts 1 to ${parts.length} of the publish under this run’s nonce key landed, but not the part with the Post.`,
+    }
+  }
+  return {
+    outcome: 'needs_check',
+    seedUids,
+    transactionHash,
+    transactionHashes,
+    error: `The UserOp under this run’s nonce key attested ${seedUids.length} new Posts.`,
+  }
+}
+
+/**
+ * What landed under `nonceKey` from `sender`, read with `find` (findPublishByNonceKey).
+ *
+ * Seed 0.8.3 refuses a fromBlock more than 1,000,000 blocks behind the head (about 23 days on OP
+ * Sepolia) with a RangeError rather than read that many logs. Then `find` runs again from the head
+ * (`readHead`): each part's sequence is still read, but no logs, so nothing landed is still `none`
+ * and anything that landed is `needs_check`.
+ */
+export async function lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock }) {
+  const params = { sender, nonceKey, fromBlock: BigInt(fromBlock), modelName: NONCE_KEY_MODEL }
+  let found
+  try {
+    found = await find(params)
+  } catch (err) {
+    if (!(err instanceof RangeError) || !readHead) throw err
+    found = await find({ ...params, fromBlock: BigInt(await readHead()) })
+  }
+  return landedOutcome(found)
+}
+
+/**
+ * Runs `publish()` and answers `/publish`. A key that's already spent isn't a failure: Seed
+ * refuses before uploading, and the answer is what landed under it, read with `find`. A sealed
+ * key is a 200 like a fresh seal; a reverted or needs_check one is a 409 whose `outcome` says
+ * which.
+ *
+ * Seed refuses a spent key only when this database has no rows for what landed under it, since
+ * with them it goes on from the next part. Parts that landed without the Post are then `needs_check`:
+ * only the database that recorded them could send the rest, and a new Post would be a second Seed.
+ */
+export async function publishUnderKey({ publish, find, readHead, sender, nonceKey, fromBlock }) {
+  try {
+    const { seedUid } = await publish()
+    return { status: 200, body: { outcome: 'sealed', seedUid } }
+  } catch (err) {
+    if (!isNonceKeySpent(err)) throw err
+    let landed = await lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock })
+    if (landed.outcome === 'partial') {
+      const { partsLanded: _parts, ...rest } = landed
+      landed = {
+        ...rest,
+        outcome: 'needs_check',
+        error: `${landed.error} feed-publish has no record of sending them, so it can’t send the rest.`,
+      }
+    }
+    return {
+      status: landed.outcome === 'sealed' ? 200 : 409,
+      body: { ...landed, code: 'NONCE_KEY_SPENT', alreadyLanded: true },
+    }
+  }
+}

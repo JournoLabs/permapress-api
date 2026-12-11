@@ -1,0 +1,144 @@
+"""HTTP client for the internal feed-ingest Node sidecar."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import httpx
+from django.conf import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _base_url() -> str:
+    return str(settings.FEED_INGEST_URL).rstrip("/")
+
+
+def apply_mapping(
+    *,
+    raw_item: dict[str, Any],
+    mapping_document: dict[str, Any],
+    targets: list[dict[str, str]],
+) -> dict[str, Any]:
+    url = f"{_base_url()}/apply"
+    payload = {
+        "rawItem": raw_item,
+        "mappingDocument": mapping_document,
+        "targets": targets,
+    }
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(url, json=payload)
+        res.raise_for_status()
+        body = res.json()
+    bag = body.get("propertyBag")
+    if not isinstance(bag, dict):
+        msg = "feed-ingest /apply returned no propertyBag"
+        raise TypeError(msg)
+    return bag
+
+
+def assemble_archive(*, head: dict[str, Any], body: str) -> str:
+    """The archive document for an assembled html, written by the SPA's code (0177)."""
+    url = f"{_base_url()}/archive"
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(url, json={"head": head, "body": body})
+        res.raise_for_status()
+        payload = res.json()
+    html = payload.get("html")
+    if not isinstance(html, str):
+        msg = "feed-ingest /archive returned no html"
+        raise TypeError(msg)
+    return html
+
+
+def extract_article(url: str, *, allow_empty: bool = False) -> dict[str, Any]:
+    """Fetch + Readability extract via feed-ingest /extract.
+
+    With ``allow_empty``, a page whose body can't be extracted comes back with
+    ``html: ""`` and the page's metadata instead of an error. An upstream 4xx/5xx raises
+    ``httpx.HTTPStatusError`` whose JSON body carries ``upstreamStatus``.
+    """
+    endpoint = f"{_base_url()}/extract"
+    payload: dict[str, Any] = {"url": url}
+    if allow_empty:
+        payload["allowEmpty"] = True
+    with httpx.Client(timeout=60.0) as client:
+        res = client.post(endpoint, json=payload)
+        res.raise_for_status()
+        body = res.json()
+    if not isinstance(body, dict) or not isinstance(body.get("html"), str):
+        msg = "feed-ingest /extract returned no html"
+        raise TypeError(msg)
+    return body
+
+
+def page_images(url: str) -> dict[str, Any]:
+    """Every image a page names, by source, via feed-ingest /page-images (0266).
+
+    ``images`` lists ``url``, ``source`` and any declared ``width``, ``height`` or
+    ``sizes``; ``manifestUrl`` names the web manifest. An upstream 4xx/5xx raises
+    ``httpx.HTTPStatusError`` whose JSON body carries ``upstreamStatus``.
+    """
+    endpoint = f"{_base_url()}/page-images"
+    with httpx.Client(timeout=60.0) as client:
+        res = client.post(endpoint, json={"url": url})
+        res.raise_for_status()
+        body = res.json()
+    if not isinstance(body, dict) or not isinstance(body.get("images"), list):
+        msg = "feed-ingest /page-images returned no images"
+        raise TypeError(msg)
+    return body
+
+
+def classify_url(url: str) -> dict[str, Any]:
+    """HEAD/Range classify via feed-ingest /classify."""
+    endpoint = f"{_base_url()}/classify"
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(endpoint, json={"url": url})
+        res.raise_for_status()
+        body = res.json()
+    if not isinstance(body, dict):
+        msg = "feed-ingest /classify returned invalid body"
+        raise TypeError(msg)
+    return body
+
+
+def fetch_remote_file(url: str) -> dict[str, Any]:
+    """Fetch media bytes via feed-ingest /fetch-file (base64)."""
+    endpoint = f"{_base_url()}/fetch-file"
+    with httpx.Client(timeout=90.0) as client:
+        res = client.post(endpoint, json={"url": url})
+        res.raise_for_status()
+        body = res.json()
+    if not isinstance(body, dict) or not isinstance(body.get("base64"), str):
+        msg = "feed-ingest /fetch-file returned no base64"
+        raise TypeError(msg)
+    return body
+
+
+def parse_feed_xml(xml: str) -> list[dict[str, Any]]:
+    url = f"{_base_url()}/parse"
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(url, json={"xml": xml})
+        res.raise_for_status()
+        body = res.json()
+    items = body.get("items")
+    if not isinstance(items, list):
+        msg = "feed-ingest /parse returned no items"
+        raise TypeError(msg)
+    return [item for item in items if isinstance(item, dict)]
+
+
+def fetch_feed_xml(feed_url: str) -> str:
+    """Fetch remote RSS/Atom XML (server-side; used by preview + poll)."""
+    headers = {
+        "User-Agent": "PermaPressFeedBot/1.0 (+https://permapress.xyz)",
+        "Accept": (
+            "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"
+        ),
+    }
+    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        res = client.get(feed_url, headers=headers)
+        res.raise_for_status()
+        return res.text

@@ -1,0 +1,19 @@
+#!/bin/sh
+# main moves only through scripts/promote (permapress 0187), which sets PROMOTE_SHA to the commit
+# production now runs.
+# One-time: git config core.hooksPath .githooks
+
+z40=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+  [ "$remote_ref" = refs/heads/main ] || continue
+  if [ "$local_sha" = "$z40" ]; then
+    echo "Refuse: deleting main. main never moves backwards (0172)."
+    exit 1
+  fi
+  if [ -z "${PROMOTE_SHA:-}" ] || [ "$PROMOTE_SHA" != "$local_sha" ]; then
+    echo "Refuse: main moves only through scripts/promote, after production runs the commit (0187)."
+    echo "Merge into staging instead. For a hotfix, push hotfix/* and promote it."
+    exit 1
+  fi
+done
+exit 0

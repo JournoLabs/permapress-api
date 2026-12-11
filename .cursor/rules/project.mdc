@@ -1,0 +1,29 @@
+---
+description: PermaPress API product boundary and companion-client context
+alwaysApply: true
+---
+
+# PermaPress API
+
+Companion server for the local-first client at `../permapress` ([permapress.xyz](https://permapress.xyz)).
+
+## Owns
+
+- Stripe billing, webhooks, wallet premium entitlement
+- Premium operational config (RSS feed map first) keyed by `publicationSeedUid`
+- Celery jobs: polling, ingest, email/newsletter send later
+- Seed gateway Hyper Path B proxy (`/api/seed-gateway`) for the hosted SPA
+
+## Does not own
+
+- Drafts, in-app editor, or sealing initiated from the SPA
+- Public page HTML (`../permapress/apps/site`)
+- Operator Hyper tunnel serve / desktop Path A sidecar
+
+## Rules
+
+- Keep SPA billing routes compatible with `../permapress/apps/billing-api` when possible (`/api/auth/*`, `/api/billing/*`, Stripe webhook) so `VITE_BILLING_API_BASE_URL` can point here.
+- Premium ships **RSS → Seed** first ([0089](../permapress/docs/imprint/decisions/0089-compose-elsewhere-rss-is-premium.md)). Do not build theme overlay or an editor API ahead of the feed map.
+- Lapsed premium stops **new** auto-seals; never imply sealed posts were deleted.
+- No email capture / newsletter signup on published pages (Imprint refusal). Author-side email tooling is fine.
+- Read `AGENTS.md` and `README.md` before inventing architecture. Client design truth is `../permapress/docs/imprint/`.

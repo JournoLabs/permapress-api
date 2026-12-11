@@ -1,0 +1,19 @@
+{% autoescape off %}PermaPress support needs your OK
+
+On {{ asked_on }}, PermaPress support asked you to do this in the app:
+{% for action in actions %}- {{ action }}
+{% endfor %}
+Open PermaPress, signed in as you, and it says what each one does. One press does
+them all. Nothing changes until you press.
+
+Open PermaPress: {{ request_url }}
+
+Support can't do this for you: it needs your account. Questions? Reply to this
+email.
+
+Don't want these emails? Turn off Support requests emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}

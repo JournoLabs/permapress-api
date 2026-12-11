@@ -1,0 +1,9 @@
+#!/bin/bash
+
+set -o errexit
+set -o pipefail
+set -o nounset
+
+
+# Auto-publish publishes one item at a time (0248): one process, one reserved task.
+exec celery -A config.celery_app worker -l INFO -Q feed_publish -c 1 --prefetch-multiplier=1 -n feed_publish@%h

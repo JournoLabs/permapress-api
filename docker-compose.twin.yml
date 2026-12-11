@@ -1,0 +1,35 @@
+# Overlay: point the local stack at seed-protocol's twin (OP Sepolia forked as chain 31337)
+# instead of OP Sepolia. This file runs no chain, bundler or indexer: seed-protocol manages those
+# (`bun run twin:up` there). `just up --twin` writes .envs/.local/.twin and applies this; `just up`
+# goes back. Only chain settings change: billing, uploads (still real Arweave through
+# seed-gateway-proxy) and the feed fixture are the same as on OP Sepolia.
+#
+# The twin listens on the host's loopback; host.docker.internal reaches it (host-gateway on Linux).
+
+x-twin: &twin
+  env_file:
+    - path: ./.envs/.local/.django
+      required: false
+    - path: ./.envs/.local/.postgres
+      required: false
+    - path: ./.envs/.local/.twin
+      required: true
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  # Django reads CHAIN_ID: pipelines and grants made here are the twin's, and OP Sepolia's are
+  # left alone (0156).
+  django: *twin
+  celeryworker: *twin
+  celerypublishworker: *twin
+  celerybeat: *twin
+  flower: *twin
+  feed-publish:
+    env_file:
+      - path: ./.envs/.local/.django
+        required: false
+      - path: ./.envs/.local/.twin
+        required: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

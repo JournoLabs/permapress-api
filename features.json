@@ -1,0 +1,5 @@
+{
+  "handles": { "on": ["development", "staging"], "testers": ["production"], "decision": "0281" },
+  "owner-removes-key": { "on": ["development", "staging"], "decision": "0301" },
+  "preserved-copy": { "on": ["development", "staging"], "decision": "0264" }
+}

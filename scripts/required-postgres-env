@@ -1,0 +1,7 @@
+# Variables .envs/.production/.postgres must set; see required-django-env for how this is used.
+# Read by the postgres container and by Django, whose entrypoint reads them under set -o nounset.
+POSTGRES_HOST
+POSTGRES_PORT
+POSTGRES_DB
+POSTGRES_USER
+POSTGRES_PASSWORD

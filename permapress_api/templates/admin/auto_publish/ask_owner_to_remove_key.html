@@ -1,0 +1,18 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <p>The owner’s Auto-publish stops, and they see a notice to remove this key from their account.</p>
+  <ul>
+    {% for grant in grants %}<li>{{ grant }}</li>{% endfor %}
+  </ul>
+  <form method="post">
+    {% csrf_token %}
+    {% for grant in grants %}
+      <input type="hidden" name="_selected_action" value="{{ grant.pk }}" />
+    {% endfor %}
+    <input type="hidden" name="action" value="ask_owner_to_remove_key" />
+    <input type="hidden" name="post" value="yes" />
+    <input type="submit" value="Ask the owner to remove this key" />
+    <a href="." class="button cancel-link">Cancel</a>
+  </form>
+{% endblock content %}

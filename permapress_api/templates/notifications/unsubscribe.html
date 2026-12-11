@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>
+      {% if state == "unknown" %}
+        Link not found
+      {% else %}
+        {{ kind }} emails
+      {% endif %}
+      · PermaPress
+    </title>
+    {# Imprint on paper: ink type, one press button, no colour for state (0223). #}
+    <style>
+      :root {
+        --paper: #fff;
+        --wash: #f7f9f9;
+        --rule: #eff3f4;
+        --ink: #0f1419;
+        --ink-2: #536471;
+        --ink-3: #6a7783;
+        --line: #7f8d9a;
+        --press: #c026d3;
+        --press-2: #a21caf;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--wash);
+        color: var(--ink);
+        font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      main {
+        max-width: 32rem;
+        margin: 64px auto;
+        padding: 0 16px;
+      }
+
+      .sheet {
+        background: var(--paper);
+        padding: 28px 28px 24px;
+      }
+
+      .wordmark {
+        margin: 0 0 22px;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        line-height: 1.25;
+      }
+
+      p {
+        margin: 0 0 12px;
+        color: var(--ink-2);
+      }
+
+      .small {
+        font-size: 13px;
+        color: var(--ink-3);
+      }
+
+      form {
+        margin: 18px 0 14px;
+      }
+
+      button {
+        font: inherit;
+        font-size: 13.5px;
+        font-weight: 700;
+        border-radius: 9999px;
+        padding: 8px 16px;
+        cursor: pointer;
+      }
+
+      .press {
+        background: var(--press);
+        color: #fff;
+        border: none;
+      }
+
+      .press:hover {
+        background: var(--press-2);
+      }
+
+      .quiet {
+        background: var(--paper);
+        color: var(--ink);
+        border: 1px solid var(--line);
+      }
+
+      .quiet:hover {
+        background: var(--wash);
+      }
+
+      button:focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="sheet">
+        <p class="wordmark">PermaPress</p>
+        {% if state == "unknown" %}
+          <h1>This link doesn't work</h1>
+          <p>It may have been copied incompletely. You can change which emails you get in Settings › Notifications in PermaPress.</p>
+        {% elif state == "ask" %}
+          <h1>Turn off {{ kind }} emails?</h1>
+          <p>{{ about }}</p>
+          <form method="post" action="{% url 'notifications:off' token %}">
+            <button type="submit" class="press">Turn off</button>
+          </form>
+          <p class="small">You can also change this in Settings › Notifications in PermaPress.</p>
+        {% elif state == "off" %}
+          <h1>You won't get {{ kind }} emails from PermaPress any more.</h1>
+          <form method="post" action="{% url 'notifications:on' token %}">
+            <button type="submit" class="quiet">Turn back on</button>
+          </form>
+          <p class="small">You can also change this in Settings › Notifications in PermaPress.</p>
+        {% else %}
+          <h1>{{ kind }} emails are on again.</h1>
+          <form method="post" action="{% url 'notifications:off' token %}">
+            <button type="submit" class="quiet">Turn off</button>
+          </form>
+          <p class="small">You can also change this in Settings › Notifications in PermaPress.</p>
+        {% endif %}
+      </div>
+    </main>
+  </body>
+</html>

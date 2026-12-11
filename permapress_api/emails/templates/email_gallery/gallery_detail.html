@@ -1,0 +1,55 @@
+{% extends "admin/base_site.html" %}
+
+{% load i18n %}
+
+{% block title %}{{ title }} | {{ site_title|default:_("Django site admin") }}{% endblock %}
+{% block extrastyle %}
+  {{ block.super }}
+  <style>
+    .email-gallery-pre {
+      white-space: pre-wrap;
+      background: #f8f8f8;
+      padding: 1rem;
+      border: 1px solid #ddd;
+    }
+
+    .email-gallery-frame {
+      width: 100%;
+      min-height: 640px;
+      border: 1px solid #ccc;
+      background: #fff;
+    }
+  </style>
+{% endblock %}
+{% block branding %}
+  <h1 id="site-name"><a href="{% url 'admin:index' %}">{{ site_header|default:_("Django administration") }}</a></h1>
+{% endblock %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">{% translate "Home" %}</a>
+    › <a href="{% url 'emails:gallery-list' %}">Email templates</a>
+    › {{ spec.title }}
+  </div>
+{% endblock %}
+{% block content %}
+  <h1>{{ spec.title }}</h1>
+  <p>{{ spec.description }}</p>
+  <p>
+    <a href="{% url 'emails:gallery-list' %}">← All templates</a>
+    {% if text_body %}
+      &nbsp;|&nbsp;
+      {% if show_text %}
+        <a href="{% url 'emails:gallery-detail' spec.slug %}">View HTML</a>
+      {% else %}
+        <a href="{% url 'emails:gallery-detail' spec.slug %}?format=text">View plaintext</a>
+      {% endif %}
+    {% endif %}
+  </p>
+  {% if show_text %}
+    <pre class="email-gallery-pre">{{ text_body }}</pre>
+  {% else %}
+    <iframe class="email-gallery-frame"
+            title="{{ spec.title }} preview"
+            srcdoc="{{ html_body|escape }}"></iframe>
+  {% endif %}
+{% endblock %}

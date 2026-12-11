@@ -1,0 +1,404 @@
+{
+  "id": "5949e85419",
+  "$schema": "https://seedprotocol.io/schemas/data-model/v1",
+  "version": 7,
+  "metadata": {
+    "name": "PermaPress"
+  },
+  "enums": [],
+  "migrations": [],
+  "name": "PermaPress",
+  "models": [
+    {
+      "id": "c7a9779d8b",
+      "name": "Publication",
+      "properties": [
+        {
+          "id": "fc9f883326",
+          "name": "name",
+          "dataType": "text"
+        },
+        {
+          "id": "4498bf9de7",
+          "name": "description",
+          "dataType": "text"
+        },
+        {
+          "id": "0ed2e7130c",
+          "name": "slug",
+          "dataType": "text"
+        },
+        {
+          "id": "b75a0ee21e",
+          "name": "url",
+          "dataType": "text"
+        },
+        {
+          "id": "7d222dbc16",
+          "name": "logo",
+          "dataType": "image"
+        },
+        {
+          "id": "283af084e2",
+          "name": "coverImage",
+          "dataType": "image"
+        },
+        {
+          "id": "ef517c99d8",
+          "name": "bannerStyle",
+          "dataType": "text"
+        },
+        {
+          "id": "97db3f78d9",
+          "name": "accent",
+          "dataType": "text"
+        },
+        {
+          "id": "9bab67a6ac",
+          "name": "earlierVersions",
+          "dataType": "text"
+        },
+        {
+          "id": "f59c2d0792",
+          "name": "admins",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "Identity"
+        },
+        {
+          "id": "298caccabc",
+          "name": "staff",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "Identity"
+        }
+      ]
+    },
+    {
+      "id": "caee3b75a6",
+      "name": "Post",
+      "properties": [
+        {
+          "id": "cd69f2add5",
+          "name": "title",
+          "dataType": "text"
+        },
+        {
+          "id": "ef5bd2f8e0",
+          "name": "slug",
+          "dataType": "text"
+        },
+        {
+          "id": "a9961ff343",
+          "name": "summary",
+          "dataType": "text"
+        },
+        {
+          "id": "7ed216caa8",
+          "name": "importUrl",
+          "dataType": "text"
+        },
+        {
+          "id": "19c614d4d8",
+          "name": "datePublished",
+          "dataType": "text"
+        },
+        {
+          "id": "e890bdfe4d",
+          "name": "earlierVersions",
+          "dataType": "text"
+        },
+        {
+          "id": "a34dbcaf96",
+          "name": "authors",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "Identity"
+        },
+        {
+          "id": "03e5a516ec",
+          "name": "featureImage",
+          "dataType": "image"
+        },
+        {
+          "id": "8d624dda06",
+          "name": "audio",
+          "dataType": "file"
+        },
+        {
+          "id": "1450c8f7af",
+          "name": "video",
+          "dataType": "file"
+        },
+        {
+          "id": "46d2b6fc60",
+          "name": "html",
+          "dataType": "html",
+          "htmlEmbeddedDataUriPolicy": "materialize"
+        },
+        {
+          "id": "548f08d279",
+          "name": "json",
+          "dataType": "json"
+        },
+        {
+          "id": "0271d91bb7",
+          "name": "publication",
+          "dataType": "Relation",
+          "ref": "Publication"
+        }
+      ]
+    },
+    {
+      "id": "5d13a1b009",
+      "name": "Identity",
+      "properties": [
+        {
+          "id": "00c94a4f25",
+          "name": "name",
+          "dataType": "text"
+        },
+        {
+          "id": "473803b238",
+          "name": "slug",
+          "dataType": "text"
+        },
+        {
+          "id": "187d12c850",
+          "name": "profile",
+          "dataType": "text"
+        },
+        {
+          "id": "1bcb37913c",
+          "name": "displayName",
+          "dataType": "text"
+        },
+        {
+          "id": "bde2869d35",
+          "name": "avatarImage",
+          "dataType": "image"
+        },
+        {
+          "id": "67b26d76d7",
+          "name": "coverImage",
+          "dataType": "image"
+        },
+        {
+          "id": "a561abf482",
+          "name": "bannerStyle",
+          "dataType": "text"
+        },
+        {
+          "id": "2e5b87ec3a",
+          "name": "accent",
+          "dataType": "text"
+        }
+      ]
+    },
+    {
+      "id": "07b1fefc9f",
+      "name": "Portfolio",
+      "properties": [
+        {
+          "id": "72a59cf5ac",
+          "name": "name",
+          "dataType": "text"
+        },
+        {
+          "id": "b94eeb51b7",
+          "name": "description",
+          "dataType": "text"
+        },
+        {
+          "id": "a37d57deed",
+          "name": "slug",
+          "dataType": "text"
+        },
+        {
+          "id": "ec40009ff1",
+          "name": "url",
+          "dataType": "text"
+        },
+        {
+          "id": "f5d4e6c970",
+          "name": "logo",
+          "dataType": "image"
+        },
+        {
+          "id": "aa74d26252",
+          "name": "coverImage",
+          "dataType": "image"
+        },
+        {
+          "id": "085ccad70f",
+          "name": "bannerStyle",
+          "dataType": "text"
+        },
+        {
+          "id": "b510e10356",
+          "name": "accent",
+          "dataType": "text"
+        },
+        {
+          "id": "d52b242165",
+          "name": "earlierVersions",
+          "dataType": "text"
+        },
+        {
+          "id": "3ef66be5e6",
+          "name": "dates",
+          "dataType": "text"
+        },
+        {
+          "id": "c8299b9bd4",
+          "name": "admins",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "Identity"
+        },
+        {
+          "id": "675641c447",
+          "name": "staff",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "Identity"
+        },
+        {
+          "id": "1c37520265",
+          "name": "sections",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "PortfolioSection"
+        },
+        {
+          "id": "f691de0644",
+          "name": "featured",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "PortfolioClip"
+        }
+      ]
+    },
+    {
+      "id": "ac4dbab646",
+      "name": "PortfolioSection",
+      "properties": [
+        {
+          "id": "162596dbbf",
+          "name": "name",
+          "dataType": "text"
+        },
+        {
+          "id": "91bd38ad5f",
+          "name": "layout",
+          "dataType": "text"
+        },
+        {
+          "id": "7a54b0fb86",
+          "name": "order",
+          "dataType": "text"
+        },
+        {
+          "id": "14852be5e1",
+          "name": "clips",
+          "dataType": "list",
+          "refValueType": "Relation",
+          "ref": "PortfolioClip"
+        }
+      ]
+    },
+    {
+      "id": "8fab526b7c",
+      "name": "PortfolioClip",
+      "properties": [
+        {
+          "id": "cc0ea6727b",
+          "name": "url",
+          "dataType": "text"
+        },
+        {
+          "id": "504be69cbc",
+          "name": "title",
+          "dataType": "text"
+        },
+        {
+          "id": "80b97c485d",
+          "name": "kind",
+          "dataType": "text"
+        },
+        {
+          "id": "cb9451c907",
+          "name": "outlet",
+          "dataType": "text"
+        },
+        {
+          "id": "1be37dc378",
+          "name": "role",
+          "dataType": "text"
+        },
+        {
+          "id": "5cecd46894",
+          "name": "note",
+          "dataType": "text"
+        },
+        {
+          "id": "63a32f21e5",
+          "name": "datePublished",
+          "dataType": "text"
+        },
+        {
+          "id": "2c8d1ce3e6",
+          "name": "image",
+          "dataType": "image"
+        },
+        {
+          "id": "241e44f648",
+          "name": "file",
+          "dataType": "file"
+        },
+        {
+          "id": "6a6983b2cb",
+          "name": "copy",
+          "dataType": "html",
+          "htmlEmbeddedDataUriPolicy": "materialize"
+        },
+        {
+          "id": "79bf03a6cb",
+          "name": "savedAt",
+          "dataType": "text"
+        },
+        {
+          "id": "bb36c51300",
+          "name": "duration",
+          "dataType": "text"
+        },
+        {
+          "id": "3d9c86542c",
+          "name": "width",
+          "dataType": "text"
+        },
+        {
+          "id": "72137ad4d9",
+          "name": "height",
+          "dataType": "text"
+        },
+        {
+          "id": "9c1c6f5b1e",
+          "name": "pages",
+          "dataType": "text"
+        },
+        {
+          "id": "a5404f0413",
+          "name": "post",
+          "dataType": "Relation",
+          "ref": "Post"
+        },
+        {
+          "id": "e751665d44",
+          "name": "postVersion",
+          "dataType": "text"
+        }
+      ]
+    }
+  ]
+}

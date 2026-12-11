@@ -1,0 +1,1739 @@
+{
+  "generatedBy": "permapress/scripts/gen-derive-assemble-parity.ts",
+  "cases": [
+    {
+      "name": "derive-only slug, assemble headline dek byline body",
+      "rawItem": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "link": "https://example.com/p/notes",
+        "guid": "https://example.com/p/notes",
+        "creator": "Dana Ruiz",
+        "pubDate": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "description": "A short \"summary\" of the notes.",
+        "content:encoded": "<p>First paragraph.</p><p>Second.</p>",
+        "media:content": {
+          "$": {
+            "url": "https://example.com/img/notes.jpg",
+            "medium": "image"
+          }
+        }
+      },
+      "mappingDocument": {
+        "version": 1,
+        "sourceKind": "rss",
+        "mappings": [
+          {
+            "sourceId": "rss-title",
+            "propertyName": "title"
+          },
+          {
+            "propertyName": "slug",
+            "resolve": "derive",
+            "derive": {
+              "from": "title",
+              "fallback": true
+            }
+          },
+          {
+            "sourceId": "rss-description",
+            "propertyName": "summary"
+          },
+          {
+            "sourceId": "rss-pubDate",
+            "propertyName": "datePublished"
+          },
+          {
+            "sourceId": "rss-creator",
+            "propertyName": "authors",
+            "resolve": "lookup",
+            "lookup": {
+              "entries": [
+                {
+                  "value": "Dana Ruiz",
+                  "ref": "seed_uid_dana"
+                }
+              ]
+            }
+          },
+          {
+            "sourceId": "rss-content:encoded",
+            "propertyName": "html",
+            "resolve": "assemble",
+            "assemble": {
+              "blocks": [
+                "headline",
+                "dek",
+                "byline",
+                "body"
+              ]
+            }
+          }
+        ]
+      },
+      "sidecarBag": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "authors": [
+          "seed_uid_dana"
+        ]
+      },
+      "expected": {
+        "slug": "humanitys-usa-cafe-notes-asides",
+        "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n</header>\n<div class=\"e-content\"><p>First paragraph.</p><p>Second.</p></div>\n</article>",
+        "archiveInput": {
+          "head": {
+            "title": "Humanity’s U.S.A. Café — notes & <asides>",
+            "summary": "A short \"summary\" of the notes.",
+            "authors": [
+              "Dana Ruiz"
+            ],
+            "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200"
+          },
+          "body": "<p>First paragraph.</p><p>Second.</p>"
+        }
+      }
+    },
+    {
+      "name": "two-entry authors lookup prints only this item's author",
+      "rawItem": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "link": "https://example.com/p/notes",
+        "guid": "https://example.com/p/notes",
+        "creator": "sam  okafor",
+        "pubDate": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "description": "A short \"summary\" of the notes.",
+        "content:encoded": "<p>First paragraph.</p><p>Second.</p>",
+        "media:content": {
+          "$": {
+            "url": "https://example.com/img/notes.jpg",
+            "medium": "image"
+          }
+        }
+      },
+      "mappingDocument": {
+        "version": 1,
+        "sourceKind": "rss",
+        "mappings": [
+          {
+            "sourceId": "rss-title",
+            "propertyName": "title"
+          },
+          {
+            "propertyName": "slug",
+            "resolve": "derive",
+            "derive": {
+              "from": "title",
+              "fallback": true
+            }
+          },
+          {
+            "sourceId": "rss-creator",
+            "propertyName": "authors",
+            "resolve": "lookup",
+            "lookup": {
+              "entries": [
+                {
+                  "value": "Dana Ruiz",
+                  "ref": "seed_uid_dana"
+                },
+                {
+                  "value": "Sam Okafor",
+                  "ref": "seed_uid_sam"
+                }
+              ]
+            }
+          },
+          {
+            "sourceId": "rss-content:encoded",
+            "propertyName": "html",
+            "resolve": "assemble",
+            "assemble": {
+              "blocks": [
+                "headline",
+                "byline",
+                "body"
+              ]
+            }
+          }
+        ]
+      },
+      "sidecarBag": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "authors": [
+          "seed_uid_sam"
+        ]
+      },
+      "expected": {
+        "slug": "humanitys-usa-cafe-notes-asides",
+        "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p><span class=\"p-author h-card\">Sam Okafor</span></p>\n</header>\n<div class=\"e-content\"><p>First paragraph.</p><p>Second.</p></div>\n</article>",
+        "archiveInput": {
+          "head": {
+            "title": "Humanity’s U.S.A. Café — notes & <asides>",
+            "authors": [
+              "Sam Okafor"
+            ]
+          },
+          "body": "<p>First paragraph.</p><p>Second.</p>"
+        }
+      }
+    },
+    {
+      "name": "mapped slug source wins over from-title fallback",
+      "rawItem": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "link": "https://example.com/p/notes",
+        "guid": "https://example.com/p/notes",
+        "creator": "Dana Ruiz",
+        "pubDate": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "description": "A short \"summary\" of the notes.",
+        "content:encoded": "<p>First paragraph.</p><p>Second.</p>",
+        "media:content": {
+          "$": {
+            "url": "https://example.com/img/notes.jpg",
+            "medium": "image"
+          }
+        },
+        "slug": "kept-as-is"
+      },
+      "mappingDocument": {
+        "version": 1,
+        "sourceKind": "rss",
+        "mappings": [
+          {
+            "sourceId": "rss-title",
+            "propertyName": "title"
+          },
+          {
+            "sourceId": "rss-slug",
+            "propertyName": "slug",
+            "derive": {
+              "from": "title",
+              "fallback": true
+            }
+          },
+          {
+            "sourceId": "rss-content:encoded",
+            "propertyName": "html"
+          }
+        ]
+      },
+      "sidecarBag": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "slug": "kept-as-is",
+        "html": "<p>First paragraph.</p><p>Second.</p>"
+      },
+      "expected": {
+        "slug": "kept-as-is",
+        "html": "<p>First paragraph.</p><p>Second.</p>",
+        "archiveInput": null
+      }
+    },
+    {
+      "name": "empty slug source falls back to from title",
+      "rawItem": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "link": "https://example.com/p/notes",
+        "guid": "https://example.com/p/notes",
+        "creator": "Dana Ruiz",
+        "pubDate": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "description": "A short \"summary\" of the notes.",
+        "content:encoded": "<p>First paragraph.</p><p>Second.</p>",
+        "media:content": {
+          "$": {
+            "url": "https://example.com/img/notes.jpg",
+            "medium": "image"
+          }
+        },
+        "slug": ""
+      },
+      "mappingDocument": {
+        "version": 1,
+        "sourceKind": "rss",
+        "mappings": [
+          {
+            "sourceId": "rss-title",
+            "propertyName": "title"
+          },
+          {
+            "sourceId": "rss-slug",
+            "propertyName": "slug",
+            "derive": {
+              "from": "title",
+              "fallback": true
+            }
+          },
+          {
+            "sourceId": "rss-content:encoded",
+            "propertyName": "html"
+          }
+        ]
+      },
+      "sidecarBag": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "html": "<p>First paragraph.</p><p>Second.</p>"
+      },
+      "expected": {
+        "slug": "humanitys-usa-cafe-notes-asides",
+        "html": "<p>First paragraph.</p><p>Second.</p>",
+        "archiveInput": null
+      }
+    },
+    {
+      "name": "assemble with feature, no dek",
+      "rawItem": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "link": "https://example.com/p/notes",
+        "guid": "https://example.com/p/notes",
+        "creator": "Dana Ruiz",
+        "pubDate": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "description": "A short \"summary\" of the notes.",
+        "content:encoded": "<p>First paragraph.</p><p>Second.</p>",
+        "media:content": {
+          "$": {
+            "url": "https://example.com/img/notes.jpg",
+            "medium": "image"
+          }
+        }
+      },
+      "mappingDocument": {
+        "version": 1,
+        "sourceKind": "rss",
+        "mappings": [
+          {
+            "sourceId": "rss-title",
+            "propertyName": "title"
+          },
+          {
+            "propertyName": "slug",
+            "resolve": "derive",
+            "derive": {
+              "from": "title",
+              "fallback": true
+            }
+          },
+          {
+            "sourceId": "rss-media:content-0",
+            "propertyName": "featureImage"
+          },
+          {
+            "sourceId": "rss-pubDate",
+            "propertyName": "datePublished"
+          },
+          {
+            "sourceId": "rss-content:encoded",
+            "propertyName": "html",
+            "resolve": "assemble",
+            "assemble": {
+              "blocks": [
+                "headline",
+                "byline",
+                "feature",
+                "body"
+              ]
+            }
+          }
+        ]
+      },
+      "sidecarBag": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "featureImage": "https://example.com/img/notes.jpg",
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200"
+      },
+      "expected": {
+        "slug": "humanitys-usa-cafe-notes-asides",
+        "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p><time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><p>First paragraph.</p><p>Second.</p></div>\n</article>",
+        "archiveInput": {
+          "head": {
+            "title": "Humanity’s U.S.A. Café — notes & <asides>",
+            "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+            "featureImage": "https://example.com/img/notes.jpg"
+          },
+          "body": "<p>First paragraph.</p><p>Second.</p>"
+        }
+      }
+    },
+    {
+      "name": "podcast item: assemble with no body",
+      "rawItem": {
+        "title": "Episode 14: The water board",
+        "link": "https://example.com/p/ep14",
+        "creator": "Sam Okafor",
+        "pubDate": "2026-09-21T11:00:00Z",
+        "enclosure": {
+          "url": "https://example.com/ep14.mp3",
+          "type": "audio/mpeg",
+          "length": "41822011"
+        }
+      },
+      "mappingDocument": {
+        "version": 1,
+        "sourceKind": "rss",
+        "mappings": [
+          {
+            "sourceId": "rss-title",
+            "propertyName": "title"
+          },
+          {
+            "propertyName": "slug",
+            "resolve": "derive",
+            "derive": {
+              "from": "title",
+              "fallback": true
+            }
+          },
+          {
+            "sourceId": "rss-creator",
+            "propertyName": "authors"
+          },
+          {
+            "sourceId": "rss-content:encoded",
+            "propertyName": "html",
+            "resolve": "assemble",
+            "assemble": {
+              "blocks": [
+                "headline",
+                "byline",
+                "body"
+              ]
+            }
+          }
+        ]
+      },
+      "sidecarBag": {
+        "title": "Episode 14: The water board"
+      },
+      "expected": {
+        "slug": "episode-14-the-water-board",
+        "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Episode 14: The water board</h1>\n<p><span class=\"p-author h-card\">Sam Okafor</span></p>\n</header>\n<div class=\"e-content\"></div>\n</article>",
+        "archiveInput": {
+          "head": {
+            "title": "Episode 14: The water board",
+            "authors": [
+              "Sam Okafor"
+            ]
+          },
+          "body": ""
+        }
+      }
+    }
+  ],
+  "archiveCases": [
+    {
+      "head": {},
+      "body": "<p>The reading surface is paper.</p>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><p>The reading surface is paper.</p></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<!-- wp:paragraph -->\n<p>Gutenberg&nbsp;keeps its comments.</p>\n<!-- /wp:paragraph -->",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><!-- wp:paragraph -->\n<p>Gutenberg&nbsp;keeps its comments.</p>\n<!-- /wp:paragraph --></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<p>Line one<br />line two<br>line three</p>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><p>Line one<br>line two<br>line three</p></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<p><a href=\"https://example.com/?a=1&amp;b=2\" rel=\"noopener\">Link</a> &amp; more</p>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><p><a href=\"https://example.com/?a=1&amp;b=2\" rel=\"noopener\">Link</a> &amp; more</p></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<figure class=\"kg-card\"><img src=\"https://example.com/a.jpg\" alt=\"A &quot;quote&quot;\" loading=\"lazy\"><figcaption>Caption</figcaption></figure>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><figure class=\"kg-card\"><img src=\"https://example.com/a.jpg\" alt=\"A &quot;quote&quot;\" loading=\"lazy\"><figcaption>Caption</figcaption></figure></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<UL><LI>Upper</LI><LI>case</LI></UL>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul><li>Upper</li><li>case</li></ul></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<pre><code>if (a &lt; b) { return }\n</code></pre>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><pre><code>if (a &lt; b) { return }\n</code></pre></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<blockquote class=\"twitter-tweet\"><p>Embed</p></blockquote><script async src=\"https://platform.twitter.com/widgets.js\"></script>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><blockquote class=\"twitter-tweet\"><p>Embed</p></blockquote><script async=\"\" src=\"https://platform.twitter.com/widgets.js\"></script></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/x\" allowfullscreen></iframe>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><iframe width=\"560\" height=\"315\" src=\"https://www.youtube.com/embed/x\" allowfullscreen=\"\"></iframe></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<svg viewBox=\"0 0 10 10\"><path d=\"M0 0L10 10\"/></svg>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><svg viewBox=\"0 0 10 10\"><path d=\"M0 0L10 10\"></path></svg></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<p>1 < 2 and 3 > 2</p>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><p>1 &lt; 2 and 3 &gt; 2</p></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<table><tbody><tr><td>1</td></tr></tbody></table>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><table><tbody><tr><td>1</td></tr></tbody></table></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "&nbsp;\n<svg class=\"h-entry\"><h1 class=\"e-content note\"><a href=\"/x?a=1&amp;b=2\">café</a>a &amp; b</h1>café<ul class=\"e-content\"><script><!--<script></script></div></ul></svg>\n ",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">&nbsp;\n<svg class=\"h-entry\"></svg><h1 class=\"e-content note\"><a href=\"/x?a=1&amp;b=2\">café</a>a &amp; b</h1>café<ul class=\"e-content\"><script><!--<script></script></div></ul></svg></script></ul></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "</html><code href=\"/x?a=1&amp;b=2\"> </code><em href=\"/x?a=1&amp;b=2\">1 < 2</em>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><code href=\"/x?a=1&amp;b=2\"> </code><em href=\"/x?a=1&amp;b=2\">1 &lt; 2</em></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&nbsp;“quoted”<strong href=\"/x?a=1&amp;b=2\">a &amp; b</strong>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&nbsp;“quoted”<strong href=\"/x?a=1&amp;b=2\">a &amp; b</strong></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "</article>\n&lt;tag&gt;\n<a href=\"/x?a=1&amp;b=2\">x > y</a>\n<article class=\"note\"><td class=\"p-name\"><?php echo 1 ?><td class=\"e-content note\"><noscript><img src=\"pixel.gif\"></noscript>\n<iframe><div title=\"</iframe>\"></div></iframe></td><!DOCTYPE html></td><strong href=\"/x?a=1&amp;b=2\">“quoted”</strong></article>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;\n<a href=\"/x?a=1&amp;b=2\">x &gt; y</a>\n<article class=\"note\"><!--?php echo 1 ?-->\n<iframe><div title=\"</iframe>\"&gt;<strong href=\"/x?a=1&amp;b=2\">“quoted”</strong></article></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<blockquote class=\"p-name\"><span href=\"/x?a=1&amp;b=2\">&nbsp;</span></blockquote>1 < 2<footer><table><tr><td>1</table>\n<iframe><div title=\"</iframe>\"></div></iframe></footer>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><blockquote class=\"p-name\"><span href=\"/x?a=1&amp;b=2\">&nbsp;</span></blockquote>1 &lt; 2<footer><table><tbody><tr><td>1</td></tr></tbody></table>\n<iframe><div title=\"</iframe>\"&gt;</footer></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": " \n&nbsp;\nPaper",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&nbsp;\nPaper</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "x > y",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">x &gt; y</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<ul class=\"u-featured\"><plaintext>&nbsp;&nbsp;</ul>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul class=\"u-featured\"><pre>&amp;nbsp;&amp;nbsp;&lt;/ul&gt;</pre></ul></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<section class=\"note\"><ul class=\"e-content note\"><article class=\"p-name\"><ul class=\"u-featured\">&nbsp;1 < 21 < 2</ul><li>&nbsp;Paper“quoted”Paper</li></article></ul>\n<script>if (a < b) go()</script>\n<header class=\"e-content\"><script>var s = \"</div>\"</script>\n<header class=\"p-name\"><h2 class=\"e-content\">  x > y“quoted”</h2><footer class=\"e-content note\">1 < 2\n“quoted”\na &amp; b</footer><DIV class=\"h-entry\">“quoted”Paper &nbsp;</DIV></header>\n1 < 2</header></section>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><section class=\"note\"><ul class=\"e-content note\"><article class=\"p-name\"><ul class=\"u-featured\">&nbsp;1 &lt; 21 &lt; 2</ul><li>&nbsp;Paper“quoted”Paper</li></article></ul>\n<script>if (a < b) go()</script>\n<header class=\"e-content\"><script>var s = \"</div>\"</script>\n<header class=\"p-name\"><h2 class=\"e-content\">  x &gt; y“quoted”</h2><footer class=\"e-content note\">1 &lt; 2\n“quoted”\na &amp; b</footer><div class=\"h-entry\">“quoted”Paper &nbsp;</div></header>\n1 &lt; 2</header></section></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article class=\"note\"></article>\nPaper</article>\n<section class=\"h-card\"><em\n<plaintext></section>\ncafé",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article class=\"note\"></article>\nPaper\n<section class=\"h-card\"><em <plaintext=\"\"></em></section><em <plaintext=\"\">\ncafé</em></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<span href=\"/x?a=1&amp;b=2\"> </span>\n<figure><h2 class=\"h-card\"><title>T</title>\n<section class=\"e-content\"><!-- wp:paragraph -->\n<a href=\"/x?a=1&amp;b=2\"> </a></section>\n<pre>  keep\n  spacing  </pre>\n<DIV class=\"h-entry\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\">\n<svg class=\"h-entry\">café</svg>\n<code href=\"/x?a=1&amp;b=2\">a &amp; b</code></DIV></h2><br />1 < 2</figure>\n<em href=\"/x?a=1&amp;b=2\">&nbsp;</em>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><span href=\"/x?a=1&amp;b=2\"> </span>\n<figure><h2 class=\"h-card\"><title>T</title>\n<section class=\"e-content\"><!-- wp:paragraph -->\n<a href=\"/x?a=1&amp;b=2\"> </a></section>\n<pre>  keep\n  spacing  </pre>\n<div class=\"h-entry\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\">\n<svg class=\"h-entry\">café</svg>\n<code href=\"/x?a=1&amp;b=2\">a &amp; b</code></div></h2><br>1 &lt; 2</figure>\n<em href=\"/x?a=1&amp;b=2\">&nbsp;</em></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": " \n<section><figure class=\"u-featured\"><li class=\"p-name\"><figure class=\"note\">&lt;tag&gt;café&lt;tag&gt;café</figure>\n</html>\n</ div></li></figure><script>var s = \"</div>\"</script></body></section>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><section><figure class=\"u-featured\"><li class=\"p-name\"><figure class=\"note\">&lt;tag&gt;café&lt;tag&gt;café</figure>\n\n<!-- div--></li></figure><script>var s = \"</div>\"</script></section></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\">PaperPaper",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\">PaperPaper</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<![CDATA[ x > </div> ]]></DIV >",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><!--[CDATA[ x -->  ]]&gt;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<!-->",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><!----></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "“quoted”\n</>\nx > y",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">“quoted”\n\nx &gt; y</div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "&nbsp;\nPaper\n<ul class=\"p-name\"><DIV class=\"h-entry\"> </DIV>\n<?php echo 1 ?></ul>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">&nbsp;\nPaper\n<ul class=\"p-name\"><div class=\"h-entry\"> </div>\n<!--?php echo 1 ?--></ul></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<figure class=\"e-content\"><span href=\"/x?a=1&amp;b=2\">a &amp; b</span>\n&nbsp;\n<![CDATA[ x > </div> ]]>\n&nbsp;</figure>\nx > y",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><figure class=\"e-content\"><span href=\"/x?a=1&amp;b=2\">a &amp; b</span>\n&nbsp;\n<!--[CDATA[ x -->  ]]&gt;\n&nbsp;</figure>\nx &gt; y</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<!DOCTYPE html>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<script><!--<script></script></div><!-- a --!> </div> -->“quoted”<h1 class=\"e-content note\">&lt;tag&gt;</h1>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><script><!--<script></script></div><!-- a --!> </div> -->“quoted”<h1 class=\"e-content note\">&lt;tag&gt;</h1></script></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "</html>\n<?php echo 1 ?>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><!--?php echo 1 ?--></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;\ncafé\n<h2 class=\"u-featured\">Papera &amp; b<a href=\"/x?a=1&amp;b=2\">&nbsp;</a></h2>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;\ncafé\n<h2 class=\"u-featured\">Papera &amp; b<a href=\"/x?a=1&amp;b=2\">&nbsp;</a></h2></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": " ",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<ul>&lt;tag&gt;<code href=\"/x?a=1&amp;b=2\">1 < 2</code><li><li class=\"e-content note\"><em href=\"/x?a=1&amp;b=2\">1 < 2</em>\n<\n<footer class=\"e-content\">x > y</footer>\na &amp; b</li>\n<h1 class=\"h-card\"><table class=\"h-card\">1 < 2 </table></h1></li></ul>\n<figure class=\"h-entry\"><article><td class=\"h-card\">x > y<svg class=\"h-entry\">caféa &amp; b&lt;tag&gt;café</svg></td><em href=\"/x?a=1&amp;b=2\">1 < 2</em></><a href=\"/x?a=1&amp;b=2\"> </a></article>\n<section class=\"note\">&lt;tag&gt;\n<ul class=\"u-featured\"></html><p class=\"e-content note\">x > ya &amp; b&lt;tag&gt;</p><plaintext></ul></section>\n<a href=\"/x?a=1&amp;b=2\">a &amp; b</a>\n<table><tr><td>1</table></figure>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul>&lt;tag&gt;<code href=\"/x?a=1&amp;b=2\">1 &lt; 2</code><li></li><li class=\"e-content note\"><em href=\"/x?a=1&amp;b=2\">1 &lt; 2</em>\n&lt;\n<footer class=\"e-content\">x &gt; y</footer>\na &amp; b</li>\n<h1 class=\"h-card\">1 &lt; 2 <table class=\"h-card\"></table></h1></ul>\n<figure class=\"h-entry\"><article>x &gt; y<svg class=\"h-entry\">caféa &amp; b&lt;tag&gt;café</svg><em href=\"/x?a=1&amp;b=2\">1 &lt; 2</em><a href=\"/x?a=1&amp;b=2\"> </a></article>\n<section class=\"note\">&lt;tag&gt;\n<ul class=\"u-featured\"><p class=\"e-content note\">x &gt; ya &amp; b&lt;tag&gt;</p><pre>&lt;/ul&gt;&lt;/section&gt;\n&lt;a href=\"/x?a=1&amp;amp;b=2\"&gt;a &amp;amp; b&lt;/a&gt;\n&lt;table&gt;&lt;tr&gt;&lt;td&gt;1&lt;/table&gt;&lt;/figure&gt;</pre></ul></section></figure></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<header class=\"u-featured\">café<em href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</em></header>&nbsp;“quoted”",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><header class=\"u-featured\">café<em href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</em></header>&nbsp;“quoted”</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<figure><code href=\"/x?a=1&amp;b=2\">“quoted”</code><table class=\"h-entry\"><table class=\"note\"><footer class=\"u-featured\">&lt;tag&gt;</footer></table></table><textarea></div></textarea><footer class=\"note\"><br /></footer></figure>\n \n<ul class=\"h-card\"><table class=\"e-content\"><article class=\"note\">&lt;tag&gt;\n<svg class=\"p-name\">Paper</svg>\n<a href=\"/x?a=1&amp;b=2\">Paper</a></article>“quoted”</table>\n<ul class=\"note\"><!-->\n<strong href=\"/x?a=1&amp;b=2\">café</strong>\n<footer class=\"u-featured\"><footer class=\"h-card\">1 < 2a &amp; bx > y</footer><li class=\"e-content note\"> \n&lt;tag&gt;\ncafé\n1 < 2</li><ul class=\"u-featured\"> \nPaper\nPaper</ul><td class=\"e-content\">café\ncafé</td></footer>\n<figure class=\"e-content\"><h1> \nPaper</h1><p class=\"u-featured\">&nbsp;\n&nbsp;</p><table class=\"h-card\">&lt;tag&gt;\ncafé\ncafé</table></figure></ul></ul>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><figure><code href=\"/x?a=1&amp;b=2\">“quoted”</code><table class=\"h-entry\"></table><footer class=\"u-featured\">&lt;tag&gt;</footer><table class=\"note\"></table><textarea>&lt;/div&gt;</textarea><footer class=\"note\"><br></footer></figure>\n \n<ul class=\"h-card\"><article class=\"note\">&lt;tag&gt;\n<svg class=\"p-name\">Paper</svg>\n<a href=\"/x?a=1&amp;b=2\">Paper</a></article>“quoted”<table class=\"e-content\"></table>\n<ul class=\"note\"><!---->\n<strong href=\"/x?a=1&amp;b=2\">café</strong>\n<footer class=\"u-featured\"><footer class=\"h-card\">1 &lt; 2a &amp; bx &gt; y</footer><li class=\"e-content note\"> \n&lt;tag&gt;\ncafé\n1 &lt; 2</li><ul class=\"u-featured\"> \nPaper\nPaper</ul>café\ncafé</footer>\n<figure class=\"e-content\"><h1> \nPaper</h1><p class=\"u-featured\">&nbsp;\n&nbsp;</p>&lt;tag&gt;\ncafé\ncafé<table class=\"h-card\"></table></figure></ul></ul></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "Paper1 < 2",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">Paper1 &lt; 2</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article class=\"u-featured\"><!-- a --!> </div> -->x > y</article><table class=\"e-content note\"><div class=\"unterminated</table>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article class=\"u-featured\"><!-- a -->  --&gt;x &gt; y</article><table class=\"e-content note\"></table></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<h1 class=\"e-content\"><a title=\"1 > 0\" href=/x/>x</a></h1>\n<li class=\"note\"><article class=\"note\"><h2 class=\"p-name\"><em</h2><li class=\"h-entry\"><h2 class=\"e-content\">x > y café&nbsp;</h2>\n<div>&lt;tag&gt;Paper</div>\nx > y</li><svg class=\"p-name\"><hr/><blockquote class=\"u-featured\">café\n&nbsp;</blockquote></svg><figure class=\"e-content note\"> &nbsp;<<body class=\"x\"></figure></article><li class=\"u-featured\">Paper\n<noscript><img src=\"pixel.gif\"></noscript></li></li>\ncafé\n<strong href=\"/x?a=1&amp;b=2\">x > y</strong>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><h1 class=\"e-content\"><a title=\"1 > 0\" href=\"/x/\">x</a></h1>\n<li class=\"note\"><article class=\"note\"><h2 class=\"p-name\"><em< h2=\"\"><li class=\"h-entry\"><h2 class=\"e-content\">x &gt; y café&nbsp;</h2>\n<div>&lt;tag&gt;Paper</div>\nx &gt; y</li><svg class=\"p-name\"></svg><hr><blockquote class=\"u-featured\">café\n&nbsp;</blockquote><figure class=\"e-content note\"> &nbsp;&lt;</figure></em<></h2></article></li><li class=\"u-featured\">Paper\n</li>\ncafé\n<strong href=\"/x?a=1&amp;b=2\">x &gt; y</strong></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article><hr/><DIV class=\"u-featured\"><header class=\"h-card\">“quoted”<table class=\"h-entry\">“quoted”x > y a &amp; b</table><ul class=\"h-entry\">x > y1 < 2&lt;tag&gt;</ul></header>1 < 2</DIV></article>&nbsp;<svg class=\"u-featured\"><em href=\"/x?a=1&amp;b=2\">a &amp; b</em>\n<article class=\"e-content note\"><noscript><img src=\"pixel.gif\"></noscript>\n<a title=\"1 > 0\" href=/x/>x</a>\n<td class=\"h-card\"><blockquote class=\"note\">Paper\na &amp; b</blockquote><code href=\"/x?a=1&amp;b=2\">&nbsp;</code></td>\n<em href=\"/x?a=1&amp;b=2\">a &amp; b</em></article>\n<strong href=\"/x?a=1&amp;b=2\">&nbsp;</strong>\n<a href=\"/x?a=1&amp;b=2\">&nbsp;</a></svg>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article><hr><div class=\"u-featured\"><header class=\"h-card\">“quoted”“quoted”x &gt; y a &amp; b<table class=\"h-entry\"></table><ul class=\"h-entry\">x &gt; y1 &lt; 2&lt;tag&gt;</ul></header>1 &lt; 2</div></article>&nbsp;<svg class=\"u-featured\"></svg><em href=\"/x?a=1&amp;b=2\">a &amp; b</em>\n<article class=\"e-content note\">\n<a title=\"1 > 0\" href=\"/x/\">x</a>\n<blockquote class=\"note\">Paper\na &amp; b</blockquote><code href=\"/x?a=1&amp;b=2\">&nbsp;</code>\n<em href=\"/x?a=1&amp;b=2\">a &amp; b</em></article>\n<strong href=\"/x?a=1&amp;b=2\">&nbsp;</strong>\n<a href=\"/x?a=1&amp;b=2\">&nbsp;</a></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<ul class=\"note\"><a href=\"/x?a=1&amp;b=2\"> </a><table class=\"h-entry\">“quoted”</table><body class=\"x\"></ul><header class=\"h-entry\">x > y\n<blockquote class=\"h-entry\"><DIV class=\"note\"><div class=\"unterminated</DIV>\n<table class=\"note\">a &amp; b</table></blockquote>\n<div class=\"u-featured\"><footer class=\"u-featured\"> \n<svg class=\"h-entry\">a &amp; b</svg>\n<blockquote class=\"h-card\">&lt;tag&gt;\n&nbsp;\n“quoted”\n&nbsp;</blockquote></footer>\na &amp; b\n<h2><header class=\"u-featured\">&lt;tag&gt;Paper&lt;tag&gt;</header></h2></div></header>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul class=\"note\"><a href=\"/x?a=1&amp;b=2\"> </a>“quoted”<table class=\"h-entry\"></table></ul><header class=\"h-entry\">x &gt; y\n<blockquote class=\"h-entry\"><div class=\"note\"><div class=\"unterminated</DIV>\n<table class=\" note\"=\"\">a &amp; b</div></div></blockquote>\n<div class=\"u-featured\"><footer class=\"u-featured\"> \n<svg class=\"h-entry\">a &amp; b</svg>\n<blockquote class=\"h-card\">&lt;tag&gt;\n&nbsp;\n“quoted”\n&nbsp;</blockquote></footer>\na &amp; b\n<h2><header class=\"u-featured\">&lt;tag&gt;Paper&lt;tag&gt;</header></h2></div></header></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<header><ul class=\"p-name\"><li class=\"note\"><table class=\"u-featured\">Paper\n1 < 2\n“quoted”</table></li>\n<table class=\"u-featured\"><td class=\"u-featured\">1 < 2 </td>\n</body></table>\n<section class=\"e-content note\"><header class=\"e-content note\">Paper\nPaper</header>\n<em href=\"/x?a=1&amp;b=2\">café</em>\n<article class=\"note\">1 < 2Paper“quoted”1 < 2</article>\nPaper</section>\n<article class=\"u-featured\"><table class=\"e-content note\">Paper</table>\n<code href=\"/x?a=1&amp;b=2\">café</code></article></ul>café</header> <svg class=\"e-content note\"><a title=\"1 > 0\" href=/x/>x</a><blockquote class=\"e-content note\"><table><p class=\"e-content\">a &amp; b\ncafé\ncafé\n&nbsp;</p></table>\n<\n<textarea></div></textarea></blockquote></svg>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><header><ul class=\"p-name\"><li class=\"note\">Paper\n1 &lt; 2\n“quoted”<table class=\"u-featured\"></table></li>\n<table class=\"u-featured\"><tbody><tr><td class=\"u-featured\">1 &lt; 2 </td>\n</tr></tbody></table>\n<section class=\"e-content note\"><header class=\"e-content note\">Paper\nPaper</header>\n<em href=\"/x?a=1&amp;b=2\">café</em>\n<article class=\"note\">1 &lt; 2Paper“quoted”1 &lt; 2</article>\nPaper</section>\n<article class=\"u-featured\">Paper<table class=\"e-content note\"></table>\n<code href=\"/x?a=1&amp;b=2\">café</code></article></ul>café</header> <svg class=\"e-content note\"><a title=\"1 > 0\" href=\"/x/\">x</a></svg><blockquote class=\"e-content note\"><p class=\"e-content\">a &amp; b\ncafé\ncafé\n&nbsp;</p><table></table>\n&lt;\n<textarea>&lt;/div&gt;</textarea></blockquote></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<div class=\"h-entry\"><h2 class=\"note\">< p></h2></div>Paper<code href=\"/x?a=1&amp;b=2\">café</code>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><div class=\"h-entry\"><h2 class=\"note\">&lt; p&gt;</h2></div>Paper<code href=\"/x?a=1&amp;b=2\">café</code></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<span href=\"/x?a=1&amp;b=2\">1 < 2</span>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><span href=\"/x?a=1&amp;b=2\">1 &lt; 2</span></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<ul class=\"e-content\"><header class=\"e-content note\">&nbsp;\n<hr/>\n<div class=\"e-content note\"><ul class=\"e-content note\">&lt;tag&gt;&lt;tag&gt;&lt;tag&gt;&nbsp;</ul>\n“quoted”\n</body>\n</ div></div>\nPaper</header>\n<iframe><div title=\"</iframe>\"></div></iframe>\n<section class=\"note\"><span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span>\n<em href=\"/x?a=1&amp;b=2\">x > y</em>\n<noscript><img src=\"pixel.gif\"></noscript>\n<ul class=\"note\"><h2 class=\"note\">a &amp; b“quoted”</h2>Paper<table class=\"e-content note\">caféPaper “quoted”</table><!-- a --!> </div> --></ul></section>\n<table class=\"e-content\">< p>\n<em href=\"/x?a=1&amp;b=2\">café</em>\n&nbsp;</table></ul><!-- a --!> </div> --><code href=\"/x?a=1&amp;b=2\">1 < 2</code><DIV class=\"e-content note\"><plaintext>\n<code href=\"/x?a=1&amp;b=2\">a &amp; b</code></DIV>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul class=\"e-content\"><header class=\"e-content note\">&nbsp;\n<hr>\n<div class=\"e-content note\"><ul class=\"e-content note\">&lt;tag&gt;&lt;tag&gt;&lt;tag&gt;&nbsp;</ul>\n“quoted”\n\n<!-- div--></div>\nPaper</header>\n<iframe><div title=\"</iframe>\"&gt;\n<section class=\"note\"><span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span>\n<em href=\"/x?a=1&amp;b=2\">x &gt; y</em>\n\n<ul class=\"note\"><h2 class=\"note\">a &amp; b“quoted”</h2>PapercaféPaper “quoted”<table class=\"e-content note\"></table><!-- a -->  --&gt;</ul></section>\n&lt; p&gt;\n<em href=\"/x?a=1&amp;b=2\">café</em>\n&nbsp;<table class=\"e-content\"></table></ul><!-- a -->  --&gt;<code href=\"/x?a=1&amp;b=2\">1 &lt; 2</code><div class=\"e-content note\"><pre>\n\n&lt;code href=\"/x?a=1&amp;amp;b=2\"&gt;a &amp;amp; b&lt;/code&gt;&lt;/DIV&gt;</pre></div></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<p class=\"u-featured\"><a href=\"/x?a=1&amp;b=2\">x > y</a></p>\n<strong href=\"/x?a=1&amp;b=2\">1 < 2</strong>\n“quoted”",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><p class=\"u-featured\"><a href=\"/x?a=1&amp;b=2\">x &gt; y</a></p>\n<strong href=\"/x?a=1&amp;b=2\">1 &lt; 2</strong>\n“quoted”</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<div class=\"note\"><!-- a --!> </div> -->x > y<![CDATA[ x > </div> ]]>“quoted”</div>\n<code href=\"/x?a=1&amp;b=2\">Paper</code>\n<svg class=\"p-name\"><body class=\"x\">\n<figure class=\"h-card\"><svg class=\"e-content note\"><code href=\"/x?a=1&amp;b=2\">x > y</code><li class=\"p-name\">Paper\n“quoted”\n&nbsp;</li><h1 class=\"h-card\">x > yx > y&lt;tag&gt;</h1><ul class=\"e-content\">caféx > y x > y</ul></svg><table><tr><td>1</table></figure>\n<code href=\"/x?a=1&amp;b=2\">&nbsp;</code>\nx > y</svg>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><div class=\"note\"><!-- a --> </div> --&gt;x &gt; y<!--[CDATA[ x -->  ]]&gt;“quoted”\n<code href=\"/x?a=1&amp;b=2\">Paper</code>\n<svg class=\"p-name\"></svg>\n<figure class=\"h-card\"><svg class=\"e-content note\"></svg><code href=\"/x?a=1&amp;b=2\">x &gt; y</code><li class=\"p-name\">Paper\n“quoted”\n&nbsp;</li><h1 class=\"h-card\">x &gt; yx &gt; y&lt;tag&gt;</h1><ul class=\"e-content\">caféx &gt; y x &gt; y</ul><table><tbody><tr><td>1</td></tr></tbody></table></figure>\n<code href=\"/x?a=1&amp;b=2\">&nbsp;</code>\nx &gt; y</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<figure><p class=\"h-entry\"><td class=\"note\"><em href=\"/x?a=1&amp;b=2\">café</em>\n<span href=\"/x?a=1&amp;b=2\">Paper</span>\n1 < 2\n<td class=\"h-card\"> \n“quoted”\nPaper\nPaper</td></td>\n<code href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</code>\na &amp; b\ncafé</p><section class=\"e-content\"><!-- a --!> </div> -->\n<figure class=\"h-entry\"><span href=\"/x?a=1&amp;b=2\">x > y</span><span href=\"/x?a=1&amp;b=2\">café</span> <figure class=\"h-card\">  &nbsp;“quoted”</figure></figure></section>a &amp; b<br /></figure>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><figure><p class=\"h-entry\"><em href=\"/x?a=1&amp;b=2\">café</em>\n<span href=\"/x?a=1&amp;b=2\">Paper</span>\n1 &lt; 2\n \n“quoted”\nPaper\nPaper\n<code href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</code>\na &amp; b\ncafé</p><section class=\"e-content\"><!-- a -->  --&gt;\n<figure class=\"h-entry\"><span href=\"/x?a=1&amp;b=2\">x &gt; y</span><span href=\"/x?a=1&amp;b=2\">café</span> <figure class=\"h-card\">  &nbsp;“quoted”</figure></figure></section>a &amp; b<br></figure></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<p class=\"u-featured\"><footer class=\"e-content\"><div class=\"h-card\">a &amp; b</div></footer>\n<</p>\n<span href=\"/x?a=1&amp;b=2\"> </span>\n<span href=\"/x?a=1&amp;b=2\">a &amp; b</span>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><p class=\"u-featured\"></p><footer class=\"e-content\"><div class=\"h-card\">a &amp; b</div></footer>\n&lt;<p></p>\n<span href=\"/x?a=1&amp;b=2\"> </span>\n<span href=\"/x?a=1&amp;b=2\">a &amp; b</span></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<span href=\"/x?a=1&amp;b=2\">&nbsp;</span><h2 class=\"e-content note\">“quoted”<li class=\"h-entry\"></article>\n<xmp><b></b></xmp>\n<ul class=\"h-entry\">café\n&nbsp;\n<br /></ul>\nPaper</li></h2><span href=\"/x?a=1&amp;b=2\">a &amp; b</span><h2 class=\"p-name\">“quoted”</h2>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><span href=\"/x?a=1&amp;b=2\">&nbsp;</span><h2 class=\"e-content note\">“quoted”<li class=\"h-entry\">\n<xmp><b></b></xmp>\n<ul class=\"h-entry\">café\n&nbsp;\n<br></ul>\nPaper</li></h2><span href=\"/x?a=1&amp;b=2\">a &amp; b</span><h2 class=\"p-name\">“quoted”</h2></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<a title=\"1 > 0\" href=/x/>x</a>\n<section class=\"p-name\"><table class=\"h-card\"><article class=\"h-entry\"><span href=\"/x?a=1&amp;b=2\"> </span></article></table>\n<p class=\"p-name\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"></p></section>\n<a href=\"/x?a=1&amp;b=2\">a &amp; b</a>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><a title=\"1 > 0\" href=\"/x/\">x</a>\n<section class=\"p-name\"><article class=\"h-entry\"><span href=\"/x?a=1&amp;b=2\"> </span></article><table class=\"h-card\"></table>\n<p class=\"p-name\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"></p></section>\n<a href=\"/x?a=1&amp;b=2\">a &amp; b</a></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<script>var s = \"</div>\"</script>Paper<p>&lt;tag&gt;<td><p>unclosed\n<article class=\"e-content note\">x > y</article></td><plaintext><header class=\"e-content note\"><em href=\"/x?a=1&amp;b=2\">Paper</em>\n<table class=\"p-name\"><DIV class=\"e-content note\">&lt;tag&gt;\n1 < 2\n&lt;tag&gt;</DIV><DIV class=\"e-content\">x > yPaper&lt;tag&gt;Paper</DIV><table class=\"e-content note\">a &amp; b\n1 < 2\ncafé\n1 < 2</table><svg class=\"h-entry\"> \ncafé</svg></table></header></p> ",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><script>var s = \"</div>\"</script>Paper<p>&lt;tag&gt;</p><p>unclosed\n</p><article class=\"e-content note\">x &gt; y</article><pre>&lt;header class=\"e-content note\"&gt;&lt;em href=\"/x?a=1&amp;amp;b=2\"&gt;Paper&lt;/em&gt;\n&lt;table class=\"p-name\"&gt;&lt;DIV class=\"e-content note\"&gt;&amp;lt;tag&amp;gt;\n1 &lt; 2\n&amp;lt;tag&amp;gt;&lt;/DIV&gt;&lt;DIV class=\"e-content\"&gt;x &gt; yPaper&amp;lt;tag&amp;gt;Paper&lt;/DIV&gt;&lt;table class=\"e-content note\"&gt;a &amp;amp; b\n1 &lt; 2\ncafé\n1 &lt; 2&lt;/table&gt;&lt;svg class=\"h-entry\"&gt; \ncafé&lt;/svg&gt;&lt;/table&gt;&lt;/header&gt;&lt;/p&gt;</pre></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "Paper\n<footer class=\"h-card\"><style>p > a { color: red }</style>\n<ul><table><figure class=\"p-name\">x > y\ncafé</figure>< p></table>\n<ul class=\"e-content\"><p>unclosed1 < 2</ul>\n<em href=\"/x?a=1&amp;b=2\">Paper</em>\n<ul class=\"u-featured\"><h2 class=\"h-card\">“quoted” café1 < 2</h2>a &amp; b<li>x > y</li><header class=\"e-content\">1 < 21 < 2&nbsp;</header></ul></ul>\n<a href=\"/x?a=1&amp;b=2\">a &amp; b</a></footer>\n&lt;tag&gt;\n<table class=\"note\"><ul><p class=\"u-featured\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n \n<section class=\"e-content\">café&lt;tag&gt;</section>\n<table class=\"note\">“quoted”1 < 2</table></p><DIV class=\"note\"><section class=\"e-content note\">&nbsp;</section>“quoted”</DIV>“quoted”</ul></table>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">Paper\n<footer class=\"h-card\"><style>p > a { color: red }</style>\n<ul><figure class=\"p-name\">x &gt; y\ncafé</figure>&lt; p&gt;<table></table>\n<ul class=\"e-content\"><p>unclosed1 &lt; 2</p></ul>\n<em href=\"/x?a=1&amp;b=2\">Paper</em>\n<ul class=\"u-featured\"><h2 class=\"h-card\">“quoted” café1 &lt; 2</h2>a &amp; b<li>x &gt; y</li><header class=\"e-content\">1 &lt; 21 &lt; 2&nbsp;</header></ul></ul>\n<a href=\"/x?a=1&amp;b=2\">a &amp; b</a></footer>\n&lt;tag&gt;\n<ul><p class=\"u-featured\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n \n</p><section class=\"e-content\">café&lt;tag&gt;</section>\n</ul><table class=\"note\"></table>“quoted”1 &lt; 2<table class=\"note\"></table><p></p><div class=\"note\"><section class=\"e-content note\">&nbsp;</section>“quoted”</div>“quoted”</div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<DIV class=\"h-entry\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n<span href=\"/x?a=1&amp;b=2\"> </span></DIV>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><div class=\"h-entry\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n<span href=\"/x?a=1&amp;b=2\"> </span></div></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<h2 class=\"note\"><style>p > a { color: red }</style></h2>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><h2 class=\"note\"><style>p > a { color: red }</style></h2></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&nbsp;\n<strong href=\"/x?a=1&amp;b=2\"> </strong>\n<header>Paper</article><strong href=\"/x?a=1&amp;b=2\">1 < 2</strong></header>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&nbsp;\n<strong href=\"/x?a=1&amp;b=2\"> </strong>\n<header>Paper<strong href=\"/x?a=1&amp;b=2\">1 &lt; 2</strong></header></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<em href=\"/x?a=1&amp;b=2\">Paper</em><code href=\"/x?a=1&amp;b=2\">a &amp; b</code><noscript><img src=\"pixel.gif\"></noscript><ul><strong href=\"/x?a=1&amp;b=2\">Paper</strong>\n<table class=\"e-content\"><em href=\"/x?a=1&amp;b=2\">Paper</em></table>\n<section class=\"note\"></html></section></ul>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><em href=\"/x?a=1&amp;b=2\">Paper</em><code href=\"/x?a=1&amp;b=2\">a &amp; b</code><ul><strong href=\"/x?a=1&amp;b=2\">Paper</strong>\n<em href=\"/x?a=1&amp;b=2\">Paper</em><table class=\"e-content\"></table>\n<section class=\"note\"></section></ul></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<DIV>café<p class=\"e-content\"><figure class=\"h-entry\"><h1 class=\"h-card\"> &nbsp;</h1><code href=\"/x?a=1&amp;b=2\">&nbsp;</code></figure>\n<script>if (a < b) go()</script>\n<body class=\"x\"></p> </DIV><plaintext>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><div>café<p class=\"e-content\"></p><figure class=\"h-entry\"><h1 class=\"h-card\"> &nbsp;</h1><code href=\"/x?a=1&amp;b=2\">&nbsp;</code></figure>\n<script>if (a < b) go()</script>\n<p></p> </div><pre></pre></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "caféPaper<section class=\"h-entry\">&lt;tag&gt;a &amp; b<p class=\"note\"> <!DOCTYPE html></p><td class=\"u-featured\"><section class=\"h-card\">< p><div class=\"h-entry\">Paper\nx > y\n1 < 2</div></section><DIV class=\"e-content\">Paper<h1 class=\"e-content note\">x > y</h1></DIV></td></section>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">caféPaper<section class=\"h-entry\">&lt;tag&gt;a &amp; b<p class=\"note\"> </p><section class=\"h-card\">&lt; p&gt;<div class=\"h-entry\">Paper\nx &gt; y\n1 &lt; 2</div></section><div class=\"e-content\">Paper<h1 class=\"e-content note\">x &gt; y</h1></div></section></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "café",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">café</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "café",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">café</div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<p class=\"e-content note\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a></p>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><p class=\"e-content note\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a></p></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<li class=\"h-card\"><figure class=\"u-featured\"><div/><footer class=\"h-card\"><article class=\"u-featured\">café&lt;tag&gt;1 < 2</article></footer></html><li class=\"h-card\"> <code href=\"/x?a=1&amp;b=2\">a &amp; b</code>&lt;tag&gt;<h2 class=\"e-content\">a &amp; b\na &amp; b</h2></li></figure>\n“quoted”</li><blockquote class=\"e-content note\"><div class=\"e-content note\"><div class=\"e-content\"><hr/>\n<blockquote class=\"note\">1 < 2\ncafé\n&lt;tag&gt;\n1 < 2</blockquote>\n<strong href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</strong></div>\n&nbsp;\n<em href=\"/x?a=1&amp;b=2\">&nbsp;</em></div>\n<strong href=\"/x?a=1&amp;b=2\">Paper</strong></blockquote>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><li class=\"h-card\"><figure class=\"u-featured\"><div><footer class=\"h-card\"><article class=\"u-featured\">café&lt;tag&gt;1 &lt; 2</article></footer><li class=\"h-card\"> <code href=\"/x?a=1&amp;b=2\">a &amp; b</code>&lt;tag&gt;<h2 class=\"e-content\">a &amp; b\na &amp; b</h2></li></div></figure>\n“quoted”</li><blockquote class=\"e-content note\"><div class=\"e-content note\"><div class=\"e-content\"><hr>\n<blockquote class=\"note\">1 &lt; 2\ncafé\n&lt;tag&gt;\n1 &lt; 2</blockquote>\n<strong href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</strong></div>\n&nbsp;\n<em href=\"/x?a=1&amp;b=2\">&nbsp;</em></div>\n<strong href=\"/x?a=1&amp;b=2\">Paper</strong></blockquote></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article class=\"u-featured\">&nbsp;</article><a href=\"/x?a=1&amp;b=2\"> </a>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article class=\"u-featured\">&nbsp;</article><a href=\"/x?a=1&amp;b=2\"> </a></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "a &amp; b<h2 class=\"p-name\"><strong href=\"/x?a=1&amp;b=2\">&nbsp;</strong></h2><li class=\"e-content\"><li class=\"e-content\"><svg class=\"u-featured\">café<blockquote class=\"u-featured\"> </blockquote></svg>\n \n</article></li><!--> <blockquote>< p>\n<td class=\"h-entry\">“quoted”\n<blockquote class=\"h-entry\">x > y</blockquote>\n<div class=\"unterminated\n&lt;tag&gt;</td>\n<xmp><b></b></xmp>\n</body></blockquote></li>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">a &amp; b<h2 class=\"p-name\"><strong href=\"/x?a=1&amp;b=2\">&nbsp;</strong></h2><li class=\"e-content\"></li><li class=\"e-content\"><svg class=\"u-featured\">café</svg><blockquote class=\"u-featured\"> </blockquote>\n \n</li><!----> <blockquote>&lt; p&gt;\n“quoted”\n<blockquote class=\"h-entry\">x &gt; y</blockquote>\n</blockquote></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article><strong href=\"/x?a=1&amp;b=2\">x > y</strong><h1 class=\"e-content note\">a &amp; b</>1 < 2</h1><code href=\"/x?a=1&amp;b=2\">&nbsp;</code><code href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</code></article>\n<span href=\"/x?a=1&amp;b=2\">&nbsp;</span>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article><strong href=\"/x?a=1&amp;b=2\">x &gt; y</strong><h1 class=\"e-content note\">a &amp; b1 &lt; 2</h1><code href=\"/x?a=1&amp;b=2\">&nbsp;</code><code href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</code></article>\n<span href=\"/x?a=1&amp;b=2\">&nbsp;</span></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<ul class=\"e-content\"><ul class=\"h-entry\">a &amp; b\n<ul class=\"p-name\">&nbsp;<span href=\"/x?a=1&amp;b=2\">café</span><em href=\"/x?a=1&amp;b=2\">Paper</em></ul>\n<textarea></div></textarea>\n<strong href=\"/x?a=1&amp;b=2\">x > y</strong></ul></ul>\n<DIV class=\"h-card\">&lt;tag&gt;</DIV>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul class=\"e-content\"><ul class=\"h-entry\">a &amp; b\n<ul class=\"p-name\">&nbsp;<span href=\"/x?a=1&amp;b=2\">café</span><em href=\"/x?a=1&amp;b=2\">Paper</em></ul>\n<textarea>&lt;/div&gt;</textarea>\n<strong href=\"/x?a=1&amp;b=2\">x &gt; y</strong></ul></ul>\n<div class=\"h-card\">&lt;tag&gt;</div></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;<header class=\"note\"><table class=\"note\"><section class=\"h-card\"><li class=\"u-featured\">1 < 2\n1 < 2</li>\n<textarea></div></textarea>\ncafé\nx > y</section></table>1 < 2<td class=\"e-content note\"><header class=\"e-content\"><strong href=\"/x?a=1&amp;b=2\"> </strong></header></td>a &amp; b</header>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;<header class=\"note\"><section class=\"h-card\"><li class=\"u-featured\">1 &lt; 2\n1 &lt; 2</li>\n<textarea>&lt;/div&gt;</textarea>\ncafé\nx &gt; y</section><table class=\"note\"></table>1 &lt; 2<header class=\"e-content\"><strong href=\"/x?a=1&amp;b=2\"> </strong></header>a &amp; b</header></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<td class=\"u-featured\"> </td><![CDATA[ x > </div> ]]><footer class=\"u-featured\"><h1 class=\"note\"><code href=\"/x?a=1&amp;b=2\">x > y</code>\n<svg class=\"e-content\">x > y</svg></h1>\n“quoted”</footer>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><!--[CDATA[ x -->  ]]&gt;<footer class=\"u-featured\"><h1 class=\"note\"><code href=\"/x?a=1&amp;b=2\">x &gt; y</code>\n<svg class=\"e-content\">x &gt; y</svg></h1>\n“quoted”</footer></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "a &amp; b\n<br />\n<plaintext>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">a &amp; b\n<br>\n<pre></pre></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<title>T</title><table><tr><td>1</table><DIV class=\"h-card\"><header class=\"note\"><a href=\"/x?a=1&amp;b=2\">1 < 2</a></header>\n<code href=\"/x?a=1&amp;b=2\">&nbsp;</code>\n<table class=\"u-featured\"><ul class=\"note\"><div class=\"p-name\">&lt;tag&gt;</div><blockquote class=\"e-content\">&lt;tag&gt;</blockquote><section class=\"h-card\">a &amp; bcafé</section></ul>\n<a href=\"/x?a=1&amp;b=2\">a &amp; b</a></table>\n<svg><DIV class=\"e-content\">café\n<a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n<section class=\"e-content note\">Paper\ncafé\n“quoted”</section></DIV><em href=\"/x?a=1&amp;b=2\">“quoted”</em></svg></DIV><section class=\"h-card\">“quoted”</section>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><title>T</title><table><tbody><tr><td>1</td></tr></tbody></table><div class=\"h-card\"><header class=\"note\"><a href=\"/x?a=1&amp;b=2\">1 &lt; 2</a></header>\n<code href=\"/x?a=1&amp;b=2\">&nbsp;</code>\n<ul class=\"note\"><div class=\"p-name\">&lt;tag&gt;</div><blockquote class=\"e-content\">&lt;tag&gt;</blockquote><section class=\"h-card\">a &amp; bcafé</section></ul><a href=\"/x?a=1&amp;b=2\">a &amp; b</a><table class=\"u-featured\">\n</table>\n<svg></svg><div class=\"e-content\">café\n<a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n<section class=\"e-content note\">Paper\ncafé\n“quoted”</section></div><em href=\"/x?a=1&amp;b=2\">“quoted”</em></div><section class=\"h-card\">“quoted”</section></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<style>p > a { color: red }</style>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><style>p > a { color: red }</style></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<script>if (a < b) go()</script><em href=\"/x?a=1&amp;b=2\">“quoted”</em><em href=\"/x?a=1&amp;b=2\">“quoted”</em> ",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><script>if (a < b) go()</script><em href=\"/x?a=1&amp;b=2\">“quoted”</em><em href=\"/x?a=1&amp;b=2\">“quoted”</em></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "</div>\n<section class=\"p-name\"><article class=\"p-name\">&nbsp;<span href=\"/x?a=1&amp;b=2\">a &amp; b</span><br></article>\n<article class=\"h-card\"><br><figure class=\"h-entry\"><table class=\"note\">&nbsp;</table>\n<div>a &amp; b</div>\n<table>café\nPaper\n1 < 2\n&nbsp;</table></figure><li><<span href=\"/x?a=1&amp;b=2\">a &amp; b</span><h1 class=\"note\">a &amp; b</h1><h2 class=\"h-entry\">&nbsp;Paper</h2></li><</article></section>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><section class=\"p-name\"><article class=\"p-name\">&nbsp;<span href=\"/x?a=1&amp;b=2\">a &amp; b</span><br></article>\n<article class=\"h-card\"><br><figure class=\"h-entry\">&nbsp;<table class=\"note\"></table>\n<div>a &amp; b</div>\ncafé\nPaper\n1 &lt; 2\n&nbsp;<table></table></figure><li>&lt;<span href=\"/x?a=1&amp;b=2\">a &amp; b</span><h1 class=\"note\">a &amp; b</h1><h2 class=\"h-entry\">&nbsp;Paper</h2></li>&lt;</article></section></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<noscript><img src=\"pixel.gif\"></noscript>\n<td class=\"h-card\">1 < 2\n<svg class=\"h-card\"><title>T</title></ div><title>T</title><header class=\"u-featured\"><li class=\"p-name\"> </li>1 < 2<td>a &amp; b</td><hr/></header></svg>\n<footer class=\"h-card\"><code href=\"/x?a=1&amp;b=2\">“quoted”</code>\n<li class=\"e-content note\"><blockquote class=\"h-card\"> \n&lt;tag&gt;\nx > y\na &amp; b</blockquote><blockquote class=\"note\">a &amp; b</blockquote></li>\n<footer class=\"e-content note\"><iframe><div title=\"</iframe>\"></div></iframe></footer></footer></td>\n<strong href=\"/x?a=1&amp;b=2\">café</strong>\n&nbsp;",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">1 &lt; 2\n<svg class=\"h-card\"><title>T</title><!-- div--><title>T</title><header class=\"u-featured\"></header></svg><li class=\"p-name\"> </li>1 &lt; 2a &amp; b<hr>\n<footer class=\"h-card\"><code href=\"/x?a=1&amp;b=2\">“quoted”</code>\n<li class=\"e-content note\"><blockquote class=\"h-card\"> \n&lt;tag&gt;\nx &gt; y\na &amp; b</blockquote><blockquote class=\"note\">a &amp; b</blockquote></li>\n<footer class=\"e-content note\"><iframe><div title=\"</iframe>\"&gt;</footer></footer>\n<strong href=\"/x?a=1&amp;b=2\">café</strong>\n&nbsp;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "</p><code href=\"/x?a=1&amp;b=2\">1 < 2</code>“quoted”<svg class=\"e-content note\"><br>\n<noscript><img src=\"pixel.gif\"></noscript>\n \n<?php echo 1 ?></svg>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><p></p><code href=\"/x?a=1&amp;b=2\">1 &lt; 2</code>“quoted”<svg class=\"e-content note\"></svg><br>\n\n \n<!--?php echo 1 ?--></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": " \n<h2 class=\"e-content\"><ul class=\"h-card\"><figure class=\"p-name\"><code href=\"/x?a=1&amp;b=2\">&nbsp;</code><figure class=\"u-featured\"> </figure>&lt;tag&gt;<section class=\"e-content note\">a &amp; b</section></figure>\n&nbsp;\n&nbsp;\n<em href=\"/x?a=1&amp;b=2\">x > y</em></ul></h2>\n<h2><em href=\"/x?a=1&amp;b=2\"> </em>café<table class=\"h-entry\">a &amp; b</table> </h2>\n<li class=\"e-content\">café</html><ul class=\"note\"><code href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</code>\n<article class=\"h-card\"><span href=\"/x?a=1&amp;b=2\">café</span><li>cafécafé</li><code href=\"/x?a=1&amp;b=2\">1 < 2</code><ul class=\"h-card\">x > y</ul></article>\n<td class=\"e-content note\"><article class=\"h-entry\"> 1 < 2</article>\n<DIV class=\"h-entry\">&lt;tag&gt;\n&lt;tag&gt;\n“quoted”</DIV>\n“quoted”\n </td>\n<footer>&nbsp;</footer></ul></li>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><h2 class=\"e-content\"><ul class=\"h-card\"><figure class=\"p-name\"><code href=\"/x?a=1&amp;b=2\">&nbsp;</code><figure class=\"u-featured\"> </figure>&lt;tag&gt;<section class=\"e-content note\">a &amp; b</section></figure>\n&nbsp;\n&nbsp;\n<em href=\"/x?a=1&amp;b=2\">x &gt; y</em></ul></h2>\n<h2><em href=\"/x?a=1&amp;b=2\"> </em>caféa &amp; b<table class=\"h-entry\"></table> </h2>\n<li class=\"e-content\">café<ul class=\"note\"><code href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</code>\n<article class=\"h-card\"><span href=\"/x?a=1&amp;b=2\">café</span><li>cafécafé</li><code href=\"/x?a=1&amp;b=2\">1 &lt; 2</code><ul class=\"h-card\">x &gt; y</ul></article>\n<article class=\"h-entry\"> 1 &lt; 2</article>\n<div class=\"h-entry\">&lt;tag&gt;\n&lt;tag&gt;\n“quoted”</div>\n“quoted”\n \n<footer>&nbsp;</footer></ul></li></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<svg class=\"e-content\">&lt;tag&gt;\nx > y\n<div/>\n<strong href=\"/x?a=1&amp;b=2\">café</strong></svg><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\">",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><svg class=\"e-content\">&lt;tag&gt;\nx &gt; y\n</svg><div>\n<strong href=\"/x?a=1&amp;b=2\">café</strong><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"></div></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<svg class=\"p-name\"><table><tr><td>1</table>\n1 < 2\n<footer class=\"note\">café\n&lt;tag&gt;</footer></svg>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><svg class=\"p-name\"></svg><table><tbody><tr><td>1</td></tr></tbody></table>\n1 &lt; 2\n<footer class=\"note\">café\n&lt;tag&gt;</footer></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "1 < 2",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">1 &lt; 2</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<DIV class=\"e-content\"><strong href=\"/x?a=1&amp;b=2\">x > y</strong></p><strong href=\"/x?a=1&amp;b=2\">Paper</strong><table class=\"p-name\"><a href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</a>\n<em href=\"/x?a=1&amp;b=2\">1 < 2</em>\n&nbsp;\n<table class=\"u-featured\">café\n<figure class=\"e-content note\">Papercaféx > y</figure>\n&nbsp;</table></table></DIV>\n<svg class=\"u-featured\"><li class=\"p-name\"><h1 class=\"h-card\"><code href=\"/x?a=1&amp;b=2\">x > y</code></h1>\n</div>\n<header class=\"h-entry\"><h2 class=\"u-featured\">a &amp; b</h2>\n<strong href=\"/x?a=1&amp;b=2\">café</strong>\n<br></header>\na &amp; b</li></svg>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><div class=\"e-content\"><strong href=\"/x?a=1&amp;b=2\">x &gt; y</strong><p></p><strong href=\"/x?a=1&amp;b=2\">Paper</strong><a href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</a><em href=\"/x?a=1&amp;b=2\">1 &lt; 2</em>\n&nbsp;\n<table class=\"p-name\">\n</table>café\n<figure class=\"e-content note\">Papercaféx &gt; y</figure>\n&nbsp;<table class=\"u-featured\"></table></div>\n<svg class=\"u-featured\"></svg><li class=\"p-name\"><h1 class=\"h-card\"><code href=\"/x?a=1&amp;b=2\">x &gt; y</code></h1>\n\n<header class=\"h-entry\"><h2 class=\"u-featured\">a &amp; b</h2>\n<strong href=\"/x?a=1&amp;b=2\">café</strong>\n<br></header>\na &amp; b</li></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "“quoted”\n<a href=\"/x?a=1&amp;b=2\">1 < 2</a>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">“quoted”\n<a href=\"/x?a=1&amp;b=2\">1 &lt; 2</a></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<!-- wp:paragraph -->\n<svg class=\"e-content note\"><strong href=\"/x?a=1&amp;b=2\">1 < 2</strong><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"></svg>\n<article class=\"h-entry\"><!-- a --!> </div> --><h2 class=\"u-featured\">“quoted”<!-- a --!> </div> --><h2 class=\"p-name\"><li class=\"u-featured\">a &amp; b&nbsp;a &amp; bcafé</li><em href=\"/x?a=1&amp;b=2\">café</em><p class=\"h-entry\">&nbsp;\n“quoted”\na &amp; b\na &amp; b</p><figure class=\"e-content note\">Paper\nPaper</figure></h2></h2>x > y</article>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><!-- wp:paragraph -->\n<svg class=\"e-content note\"></svg><strong href=\"/x?a=1&amp;b=2\">1 &lt; 2</strong><img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\">\n<article class=\"h-entry\"><!-- a -->  --&gt;<h2 class=\"u-featured\">“quoted”<!-- a -->  --&gt;</h2><h2 class=\"p-name\"><li class=\"u-featured\">a &amp; b&nbsp;a &amp; bcafé</li><em href=\"/x?a=1&amp;b=2\">café</em><p class=\"h-entry\">&nbsp;\n“quoted”\na &amp; b\na &amp; b</p><figure class=\"e-content note\">Paper\nPaper</figure></h2>x &gt; y</article></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article class=\"h-card\">Paper&lt;tag&gt;</body>&nbsp;</article>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article class=\"h-card\">Paper&lt;tag&gt;&nbsp;</article></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<article><footer class=\"u-featured\"> </footer><ul class=\"p-name\"></ div>\n<!DOCTYPE html>\n<h1 class=\"p-name\"><li class=\"e-content note\">&nbsp;\na &amp; b\ncafé</li><section>x > yx > y</section>x > y</h1></ul>x > y<img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"></article><p class=\"u-featured\"><h1><table><tr><td>1</table><h2 class=\"h-card\">&lt;tag&gt;\n<svg class=\"p-name\">x > y\n&lt;tag&gt;\ncafé</svg>\ncafé\n<span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span></h2>1 < 2</h1>\n<DIV class=\"p-name\"><a href=\"/x?a=1&amp;b=2\">Paper</a>\n </DIV></p>a &amp; b<li class=\"h-entry\"><code href=\"/x?a=1&amp;b=2\">1 < 2</code></li>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><article><footer class=\"u-featured\"> </footer><ul class=\"p-name\"><!-- div-->\n\n<h1 class=\"p-name\"><li class=\"e-content note\">&nbsp;\na &amp; b\ncafé</li><section>x &gt; yx &gt; y</section>x &gt; y</h1></ul>x &gt; y<img src=\"https://arweave.net/x?a=1&amp;b=2\" alt=\"\"></article><p class=\"u-featured\"></p><h1><table><tbody><tr><td>1</td></tr></tbody></table></h1><h2 class=\"h-card\">&lt;tag&gt;\n<svg class=\"p-name\">x &gt; y\n&lt;tag&gt;\ncafé</svg>\ncafé\n<span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span></h2>1 &lt; 2\n<div class=\"p-name\"><a href=\"/x?a=1&amp;b=2\">Paper</a>\n </div><p></p>a &amp; b<li class=\"h-entry\"><code href=\"/x?a=1&amp;b=2\">1 &lt; 2</code></li></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<p>unclosed<a href=\"/x?a=1&amp;b=2\">a &amp; b</a><table class=\"e-content\">a &amp; b\n<code href=\"/x?a=1&amp;b=2\">“quoted”</code></table>&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><p>unclosed<a href=\"/x?a=1&amp;b=2\">a &amp; b</a></p>a &amp; b\n<code href=\"/x?a=1&amp;b=2\">“quoted”</code><table class=\"e-content\"></table>&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<figure class=\"u-featured\"><em\n</>\n<h1 class=\"e-content note\"><blockquote class=\"u-featured\"><div class=\"e-content\">x > ya &amp; b  </div>1 < 2</blockquote>\n<li class=\"e-content\">&nbsp;\n<strong href=\"/x?a=1&amp;b=2\"> </strong>\nPaper\n</body></li>\n&nbsp;</h1></figure>\n“quoted”\n&nbsp;\n</p>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><figure class=\"u-featured\"><em <=\"\">\n<h1 class=\"e-content note\"><blockquote class=\"u-featured\"><div class=\"e-content\">x &gt; ya &amp; b  </div>1 &lt; 2</blockquote>\n<li class=\"e-content\">&nbsp;\n<strong href=\"/x?a=1&amp;b=2\"> </strong>\nPaper\n</li>\n&nbsp;</h1></em></figure><em <=\"\">\n“quoted”\n&nbsp;\n<p></p></em></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<script>if (a < b) go()</script><span href=\"/x?a=1&amp;b=2\">café</span>café",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><script>if (a < b) go()</script><span href=\"/x?a=1&amp;b=2\">café</span>café</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<code href=\"/x?a=1&amp;b=2\"> </code>\n<p class=\"p-name\"><li class=\"u-featured\"><header class=\"p-name\"> </header><title>T</title><a href=\"/x?a=1&amp;b=2\">x > y</a><section class=\"note\">x > y\n<span href=\"/x?a=1&amp;b=2\">a &amp; b</span></section></li>&nbsp;</p>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><code href=\"/x?a=1&amp;b=2\"> </code>\n<p class=\"p-name\"></p><li class=\"u-featured\"><header class=\"p-name\"> </header><title>T</title><a href=\"/x?a=1&amp;b=2\">x &gt; y</a><section class=\"note\">x &gt; y\n<span href=\"/x?a=1&amp;b=2\">a &amp; b</span></section></li>&nbsp;<p></p></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<xmp><b></b></xmp> ",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><xmp><b></b></xmp></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<DIV class=\"note\">café<article class=\"u-featured\">&nbsp;</article></DIV>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><div class=\"note\">café<article class=\"u-featured\">&nbsp;</article></div></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<!-->",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><!----></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<h1 class=\"h-entry\">&nbsp;</article></h1>x > y<!-- a --!> </div> --><header class=\"h-card\">&lt;tag&gt;\nx > y\n&lt;tag&gt;</header>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><h1 class=\"h-entry\">&nbsp;</h1>x &gt; y<!-- a -->  --&gt;<header class=\"h-card\">&lt;tag&gt;\nx &gt; y\n&lt;tag&gt;</header></div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "1 < 2\n<blockquote><td class=\"e-content\"><a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n<em href=\"/x?a=1&amp;b=2\">a &amp; b</em>\n<div class=\"e-content note\"><td class=\"h-entry\"> 1 < 2Paper&lt;tag&gt;</td></div></td>\nPaper\n<em href=\"/x?a=1&amp;b=2\">Paper</em>\n<a href=\"/x?a=1&amp;b=2\">Paper</a></blockquote>\n<em href=\"/x?a=1&amp;b=2\">Paper</em>\n&nbsp;",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">1 &lt; 2\n<blockquote><a href=\"/x?a=1&amp;b=2\">“quoted”</a>\n<em href=\"/x?a=1&amp;b=2\">a &amp; b</em>\n<div class=\"e-content note\"> 1 &lt; 2Paper&lt;tag&gt;</div>\nPaper\n<em href=\"/x?a=1&amp;b=2\">Paper</em>\n<a href=\"/x?a=1&amp;b=2\">Paper</a></blockquote>\n<em href=\"/x?a=1&amp;b=2\">Paper</em>\n&nbsp;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "x > y\n</html>\n<h2 class=\"e-content\">< p>&nbsp;</h2>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">x &gt; y\n\n<h2 class=\"e-content\">&lt; p&gt;&nbsp;</h2></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<td class=\"p-name\"><svg class=\"note\"><table><tr><td>1</table><td class=\"e-content note\"><ul class=\"e-content\">&lt;tag&gt;</ul><figure class=\"p-name\">&nbsp;“quoted”“quoted”&nbsp;</figure><p class=\"h-entry\">1 < 2\nx > y\n </p></div></td> </svg></td>1 < 2",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><svg class=\"note\"></svg><table><tbody><tr><td>1</td></tr></tbody></table><ul class=\"e-content\">&lt;tag&gt;</ul><figure class=\"p-name\">&nbsp;“quoted”“quoted”&nbsp;</figure><p class=\"h-entry\">1 &lt; 2\nx &gt; y\n </p> 1 &lt; 2</div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "<script>if (a < b) go()</script><article class=\"p-name\"><td><header class=\"h-entry\"></><code href=\"/x?a=1&amp;b=2\">café</code>a &amp; b<li class=\"e-content\">café\n&lt;tag&gt;\n \n1 < 2</li></header></td>\n&nbsp;</article>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\"><script>if (a < b) go()</script><article class=\"p-name\"><header class=\"h-entry\"><code href=\"/x?a=1&amp;b=2\">café</code>a &amp; b<li class=\"e-content\">café\n&lt;tag&gt;\n \n1 &lt; 2</li></header>\n&nbsp;</article></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "1 < 2",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">1 &lt; 2</div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<ul class=\"e-content note\"><DIV class=\"h-entry\"><svg class=\"h-entry\"><\ncafé\n<svg><style></div></style></svg>\n<header>&nbsp;&nbsp;1 < 2</header></svg>\n<body class=\"x\">\na &amp; b</DIV><blockquote class=\"u-featured\"><div class=\"e-content\"><a href=\"/x?a=1&amp;b=2\">Paper</a><!-- wp:paragraph -->&nbsp;&nbsp;</div><!DOCTYPE html></blockquote></ul>\n<script><!--<script></script></div>\n<div class=\"e-content note\"><li class=\"h-entry\"><DIV class=\"p-name\">a &amp; b\n<strong href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</strong>\n<td>“quoted”café</td>\ncafé</DIV>\nPaper</li>\n<li class=\"u-featured\"><figure class=\"h-card\"><header class=\"e-content\">1 < 2</header>\n<header class=\"h-card\">Paper&nbsp;café</header>\n<footer class=\"e-content\">x > y\n1 < 2</footer>\n<footer class=\"note\">x > y\ncafé\nPaper\n&nbsp;</footer></figure></li></div>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><ul class=\"e-content note\"><div class=\"h-entry\"><svg class=\"h-entry\">&lt;\ncafé\n<svg><style></style></svg></svg></div>\n<header>&nbsp;&nbsp;1 &lt; 2</header>\n\na &amp; b<blockquote class=\"u-featured\"><div class=\"e-content\"><a href=\"/x?a=1&amp;b=2\">Paper</a><!-- wp:paragraph -->&nbsp;&nbsp;</div></blockquote></ul>\n<script><!--<script></script></div>\n<div class=\"e-content note\"><li class=\"h-entry\"><DIV class=\"p-name\">a &amp; b\n<strong href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</strong>\n<td>“quoted”café</td>\ncafé</DIV>\nPaper</li>\n<li class=\"u-featured\"><figure class=\"h-card\"><header class=\"e-content\">1 < 2</header>\n<header class=\"h-card\">Paper&nbsp;café</header>\n<footer class=\"e-content\">x > y\n1 < 2</footer>\n<footer class=\"note\">x > y\ncafé\nPaper\n&nbsp;</footer></figure></li></div></script></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "&lt;tag&gt;",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">&lt;tag&gt;</div>\n</article>"
+    },
+    {
+      "head": {},
+      "body": "1 < 2<em href=\"/x?a=1&amp;b=2\">&nbsp;</em><script>var s = \"</div>\"</script>",
+      "html": "<article class=\"h-entry\">\n<div class=\"e-content\">1 &lt; 2<em href=\"/x?a=1&amp;b=2\">&nbsp;</em><script>var s = \"</div>\"</script></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "caféPaper<span href=\"/x?a=1&amp;b=2\"> </span>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\">caféPaper<span href=\"/x?a=1&amp;b=2\"> </span></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<figure class=\"u-featured\"><p><li><ul class=\"e-content\">&nbsp;\n </ul>\n<iframe><div title=\"</iframe>\"></div></iframe></li><em href=\"/x?a=1&amp;b=2\">x > y</em></p></figure>\n<h1 class=\"h-entry\"><h1 class=\"e-content note\"><h2 class=\"p-name\"><ul class=\"p-name\">a &amp; b\n \n&nbsp;\n“quoted”</ul>\n<span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span>\n<header class=\"note\">Paper</header></h2></h1></h1>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><figure class=\"u-featured\"><p></p><li><ul class=\"e-content\">&nbsp;\n </ul>\n<iframe><div title=\"</iframe>\"&gt;</li><em href=\"/x?a=1&amp;b=2\">x &gt; y</em><p></p></figure>\n<h1 class=\"h-entry\"></h1><h1 class=\"e-content note\"></h1><h2 class=\"p-name\"><ul class=\"p-name\">a &amp; b\n \n&nbsp;\n“quoted”</ul>\n<span href=\"/x?a=1&amp;b=2\">&lt;tag&gt;</span>\n<header class=\"note\">Paper</header></h2></div>\n</article>"
+    },
+    {
+      "head": {
+        "title": "Humanity’s U.S.A. Café — notes & <asides>",
+        "summary": "A short \"summary\" of the notes.",
+        "authors": [
+          "Dana Ruiz",
+          "Sam Okafor"
+        ],
+        "datePublished": "Tue, 29 Sep 2026 01:30:00 +0200",
+        "featureImage": "https://example.com/img/notes.jpg?w=1200&h=630"
+      },
+      "body": "<script>var s = \"</div>\"</script>",
+      "html": "<article class=\"h-entry\">\n<header>\n<h1 class=\"p-name\">Humanity’s U.S.A. Café — notes &amp; &lt;asides&gt;</h1>\n<p class=\"p-summary\">A short &quot;summary&quot; of the notes.</p>\n<p><span class=\"p-author h-card\">Dana Ruiz</span>, <span class=\"p-author h-card\">Sam Okafor</span> · <time class=\"dt-published\" datetime=\"2026-09-28T23:30:00.000Z\">28 September 2026</time></p>\n<figure><img class=\"u-featured\" src=\"https://example.com/img/notes.jpg?w=1200&amp;h=630\" alt=\"\"></figure>\n</header>\n<div class=\"e-content\"><script>var s = \"</div>\"</script></div>\n</article>"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+name: Main guard
+
+# 0190 (in JournoLabs/permapress): main moves only by scripts/promote. Every push to main is
+# checked against promote's rules, and one that breaks them opens a main-guard issue. A push runs
+# this file as it is in the pushed commit, which may not have it; the schedule and the delete event
+# run it from staging (the default branch), so they re-check the last day of main's pushes from the
+# activity API. The same file in every deployable repo, apart from the repository name in the job's
+# `if`.
+on:
+  push:
+    branches: [main]
+  delete:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: main-guard
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  deployments: read
+  issues: write
+
+jobs:
+  check:
+    name: Check main
+    # Only the public repository's main is production; forks don't run the guard.
+    if: github.repository == 'JournoLabs/permapress-api' && (github.event_name != 'delete' || (github.event.ref_type == 'branch' && github.event.ref == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      MAIN_GUARD_NOTIFY: ${{ vars.MAIN_GUARD_NOTIFY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/main-guard
+          sparse-checkout-cone-mode: false
+
+      - name: This push
+        if: github.event_name == 'push' && !github.event.deleted
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          FORCED: ${{ github.event.forced }}
+          ACTOR: ${{ github.actor }}
+        run: scripts/main-guard push "$BEFORE" "$AFTER" "$FORCED" "$ACTOR"
+
+      - name: The last day of pushes
+        if: github.event_name != 'push' || github.event.deleted
+        run: scripts/main-guard recent

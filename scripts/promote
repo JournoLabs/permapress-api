@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Promote one tested commit to production, then fast-forward main onto it
+# (permapress decisions 0172, 0187). Running this is the production approval.
+#
+#   scripts/promote [--check] [--wait[=<minutes>]] [<commit>]     default commit: origin/staging
+#
+# 1. Eligible: on origin/staging (or an origin/hotfix/* branch), origin/main is its ancestor,
+#    every check run on it passed, and it has a successful `staging` GitHub Deployment.
+# 2. Gates (0171): every @seedprotocol/* in the sidecar lockfiles is a verified build of a commit on
+#    SDK main. Uses ../permapress/scripts/release-gate. The API needs no capabilities from the web.
+# 3. Prints what changes and asks for a typed y on the terminal. --check stops before this.
+# 4. boundary update production vultr --var ref=<sha>, which records the `production` Deployment.
+#    Boundary runs in HOSTING_DIR, the directory that holds the hosting config, which defaults to
+#    this clone's main checkout. Everything else runs against this checkout and its origin.
+# 5. git push origin <sha>:refs/heads/main, without force; then upstream-deployed to permapress.
+#
+# --wait asks for the y first, then waits on 1 and 2 instead of refusing: it checks CI and the
+# staging deployment every 30 s and re-runs a parked gate every 2 min, for up to <minutes>
+# (default 120), then carries on to 4 without asking again. The commit is fixed when promote
+# starts, so a later push to staging isn't what gets deployed. Staging deploys only when someone
+# runs boundary, so it waits on a staging deployment that is in progress, not on one nobody has
+# started. A failed check run, no staging deployment, a failed gate, or the time running out stops
+# it. Run it as caffeinate -i scripts/promote --wait so the Mac doesn't sleep through the wait.
+#
+# Exit 0: promoted (or --check: eligible). 2: parked, a gate isn't met yet. 1: refused or failed.
+set -euo pipefail
+
+REPO=JournoLabs/permapress-api
+UPSTREAM_REPO=JournoLabs/permapress
+
+REQUIRED_CHECKS=(linter pytest sidecars) # .github/workflows/ci.yml
+
+CI_POLL_SECONDS=30
+GATE_POLL_SECONDS=120
+
+check_only=false
+wait=false
+wait_minutes=120
+target=origin/staging
+for arg in "$@"; do
+  case "$arg" in
+    --check) check_only=true ;;
+    --wait) wait=true ;;
+    --wait=*)
+      wait=true
+      wait_minutes=${arg#--wait=}
+      [[ "$wait_minutes" =~ ^[1-9][0-9]*$ ]] || { echo "--wait takes whole minutes: $arg" >&2; exit 1; }
+      ;;
+    -h|--help) sed -n '2,/^set /{/^#/p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "Unknown option: $arg" >&2; exit 1 ;;
+    *) target=$arg ;;
+  esac
+done
+
+say() { printf '%s\n' "$*"; }
+refuse() { say "❌ $*" >&2; exit 1; }
+
+approved=false
+approve() { # $1: what the deploy still waits on, if anything
+  say "Changes since main:"
+  git log --oneline "origin/main..$sha" | sed 's/^/   /'
+  git diff --stat "origin/main...$sha" | tail -1 | sed 's/^/  /'
+  say
+
+  [ -r /dev/tty ] || refuse "No terminal to approve on. A person runs promote (0187)."
+  printf 'Deploy %s to production and move main%s? Type y: ' "$short" "$1" > /dev/tty
+  read -r answer < /dev/tty
+  [ "$answer" = y ] || refuse "Not approved."
+  approved=true
+}
+
+for tool in git gh jq node boundary; do
+  command -v "$tool" >/dev/null || refuse "$tool is not on PATH."
+done
+
+# Git work runs in the main checkout. Boundary reads the hosting config from HOSTING_DIR, else from
+# the main checkout too, never a worktree.
+checkout=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+cd "$checkout"
+hosting=${HOSTING_DIR:-$checkout}
+[ -d "$hosting" ] || refuse "HOSTING_DIR isn't a directory: $hosting"
+permapress=${PERMAPRESS_DIR:-$(cd "$checkout/../permapress" 2>/dev/null && pwd)}
+gate="$permapress/scripts/release-gate"
+[ -f "$gate/index.mjs" ] || refuse "No release gate at $gate. Set PERMAPRESS_DIR to a permapress checkout that has it."
+
+git fetch --quiet origin
+sha=$(git rev-parse --verify --quiet "$target^{commit}") || refuse "Unknown commit: $target"
+short=${sha:0:7}
+say "Promoting $short ($(git log -1 --format=%s "$sha"))"
+say
+
+# ---------------------------------------------------------------------------------------------
+# 1. Eligible
+
+on=""
+if git merge-base --is-ancestor "$sha" origin/staging; then
+  on=staging
+else
+  on=$(git for-each-ref --format='%(refname:short)' --contains "$sha" 'refs/remotes/origin/hotfix/*' | head -1)
+fi
+[ -n "$on" ] || refuse "$short isn't on origin/staging or an origin/hotfix/* branch."
+say "✅ on $on"
+
+git merge-base --is-ancestor origin/main "$sha" \
+  || refuse "origin/main isn't an ancestor of $short, so main can't fast-forward to it."
+if [ "$(git rev-parse origin/main)" = "$sha" ]; then
+  say "Nothing to promote: main is already $short."
+  exit 0
+fi
+say "✅ main is its ancestor"
+
+# --wait takes the approval now, so the deploy can follow the wait without anyone at the terminal.
+if $wait && ! $check_only; then
+  approve " once CI, staging and the gate pass"
+  say
+fi
+deadline=$((SECONDS + wait_minutes * 60))
+
+# Each sets why. Returns 0 when met, 2 while it may still be met, 1 when waiting won't change it.
+staging_status() {
+  local ids id state deploying=false
+  ids=$(gh api "repos/$REPO/deployments?environment=staging&sha=$sha" --jq '.[].id') \
+    || { why="Couldn't read the staging deployments of $short."; return 2; }
+  for id in $ids; do
+    state=$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')
+    case "$state" in
+      success) return 0 ;;
+      ""|queued|pending|in_progress) deploying=true ;;
+    esac
+  done
+  if $deploying; then why="$short is still deploying to staging."; return 2; fi
+  why="$short has no successful staging deployment. Run: (cd \"$hosting\" && boundary update staging vultr --var ref=$sha)"
+  return 1
+}
+
+# Every check run counts, not the newest of each name, so one that failed stays failed.
+ci_status() {
+  local dependabot runs bad name
+  # Dependabot's update jobs run on the default branch's head and report there, but they test
+  # whether Dependabot can open a PR, not this commit. Skip their check suites.
+  dependabot=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$sha&event=dynamic" \
+    --jq '.workflow_runs[] | select(.path == "dynamic/dependabot/dependabot-updates") | .check_suite_id' | jq -sc .) \
+    && runs=$(gh api --paginate "repos/$REPO/commits/$sha/check-runs" | jq -r --argjson skip "$dependabot" \
+      '.check_runs[] | select(.check_suite.id as $id | $skip | index($id) | not) | [.name, .status, (.conclusion // "")] | @tsv') \
+    || { why="Couldn't read the check runs on $short."; return 2; }
+  if [ -z "$runs" ]; then why="No check runs on $short. CI must run on it first."; return 2; fi
+  bad=$(printf '%s\n' "$runs" | awk -F'\t' '$2 != "completed" || ($3 != "success" && $3 != "skipped" && $3 != "neutral")')
+  if [ -n "$bad" ]; then
+    why="Check runs haven't all passed on $short:
+$(printf '%s\n' "$bad" | awk -F'\t' '{ printf "   %s: %s\n", $1, ($3 == "" ? $2 : $3) }')"
+    printf '%s\n' "$bad" | awk -F'\t' '$2 == "completed" { found = 1 } END { exit !found }' && return 1
+    return 2
+  fi
+  for name in "${REQUIRED_CHECKS[@]}"; do
+    printf '%s\n' "$runs" | awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' \
+      || { why="CI's \"$name\" hasn't run on $short."; return 2; }
+  done
+  run_count=$(printf '%s\n' "$runs" | wc -l | tr -d ' ')
+}
+
+# Staging first: with no staging deployment there's nothing to wait for, whatever CI is doing.
+eligible() { staging_status && ci_status; }
+
+ready=0; eligible || ready=$?
+if [ "$ready" -eq 2 ] && $wait; then
+  say "⏳ Waiting up to $wait_minutes min for CI and the staging deployment."
+  last_why=""
+  while [ "$ready" -eq 2 ]; do
+    if [ "$why" != "$last_why" ]; then say "   $why"; last_why=$why; fi
+    [ "$SECONDS" -lt "$deadline" ] || refuse "Stopped waiting after $wait_minutes min. $why"
+    sleep "$CI_POLL_SECONDS"
+    ready=0; eligible || ready=$?
+  done
+fi
+[ "$ready" -eq 0 ] || refuse "$why"
+say "✅ check runs passed ($run_count)"
+say "✅ deployed to staging"
+say
+
+# ---------------------------------------------------------------------------------------------
+# 2. Gates, read from the commit being promoted, not the working tree
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git archive "$sha" -- ':(glob)services/*/package-lock.json' | tar -x -C "$work"
+lockfiles=()
+while IFS= read -r f; do lockfiles+=(--lockfile "$f"); done < <(cd "$work" && ls services/*/package-lock.json)
+
+[ -d "$gate/node_modules" ] || (cd "$gate" && bun install --frozen-lockfile >/dev/null)
+while true; do
+  set +e
+  GITHUB_TOKEN=$(gh auth token) node "$gate/index.mjs" --env production --root "$work" "${lockfiles[@]}"
+  verdict=$?
+  set -e
+  [ "$verdict" -eq 2 ] && $wait && [ "$SECONDS" -lt "$deadline" ] || break
+  say "⏳ Running the gate again in $((GATE_POLL_SECONDS / 60)) min."
+  sleep "$GATE_POLL_SECONDS"
+done
+case "$verdict" in
+  0) ;;
+  2) say "Parked: not deploying. Promote again once the gate is met."; exit 2 ;;
+  *) refuse "The release gate failed. Not deploying." ;;
+esac
+
+if $check_only; then
+  say "Eligible. (--check: stopping before approval.)"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------------------------
+# 3. Approval (already given, with --wait)
+
+$approved || approve ""
+
+# ---------------------------------------------------------------------------------------------
+# 4. Deploy. Boundary records the production Deployment and its status.
+
+(cd "$hosting" && boundary update production vultr --var "ref=$sha") || refuse "Deploy failed. main stays at $(git rev-parse --short origin/main)."
+
+ok=false
+for id in $(gh api "repos/$REPO/deployments?environment=production&sha=$sha" --jq '.[].id'); do
+  state=$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')
+  if [ "$state" = success ]; then ok=true; break; fi
+done
+$ok || refuse "Boundary finished, but there's no successful production Deployment for $short. main stays put."
+
+# ---------------------------------------------------------------------------------------------
+# 5. Fast-forward main, then tell permapress
+
+PROMOTE_SHA=$sha git push origin "$sha:refs/heads/main" \
+  || refuse "Production runs $short, but main didn't move. Fix the cause and run: PROMOTE_SHA=$sha git push origin $sha:refs/heads/main"
+say "✅ main is $short"
+
+gh api "repos/$UPSTREAM_REPO/dispatches" -f event_type=upstream-deployed \
+  -f 'client_payload[environment]=production' -f "client_payload[sha]=$sha" >/dev/null \
+  || say "⚠️ Couldn't send upstream-deployed to $UPSTREAM_REPO. Its 15-minute schedule will catch up."

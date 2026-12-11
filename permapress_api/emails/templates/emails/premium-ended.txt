@@ -1,0 +1,17 @@
+{% autoescape off %}Your Auto-publish feeds are off
+
+Your PermaPress Premium subscription ended on {{ ended_on }}, so we turned
+off {{ count_phrase }}:
+
+{% for feed in feeds %}- {{ feed }}
+{% endfor %}{% if more_count %}- And {{ more_count }} more
+{% endif %}
+New items in these feeds won't be published. Turning a feed back on doesn't
+publish what arrived while it was off. Everything already published stays
+published.
+
+To turn them back on, subscribe again, then turn each one on in PermaPress:
+{{ auto_publish_url }}
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}

@@ -1,0 +1,20 @@
+{% autoescape off %}PermaPress support changed {{ name }}
+
+PermaPress support changed your Auto-publish for {{ feed }} on {{ changed_on }}
+at {{ changed_at }} UTC.
+{% if changes %}
+What changed:
+{% for change in changes %}- {{ change }}
+{% endfor %}{% endif %}
+{{ state_sentence }}
+
+See it in PermaPress: {{ pipeline_url }}
+
+You can limit or turn off what support can do in Settings › Premium.
+
+Don't want these emails? Turn off Support changes emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}

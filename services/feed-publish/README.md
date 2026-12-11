@@ -1,0 +1,54 @@
+# feed-publish
+#
+# Internal Node sidecar: Seed session-key publish for premium RSS pipelines.
+# Django/Celery call http://feed-publish:1987 (Docker network only; no Traefik).
+#
+# Uses @seedprotocol/publish and @seedprotocol/sdk from npm.
+#
+# seedSchema.json is a copy of permapress packages/app/seedSchema.json, ids included
+# (pre-commit adds the final newline). Copy it again whenever the SPA's changes:
+# Item.create rejects a key the model doesn't have, so a field the SPA added fails every
+# run that maps it. permapress_api/auto_publish/tests/test_feed_publish_schema.py checks
+# the map targets.
+#
+# Required env (Compose / .envs):
+#   THIRDWEB_CLIENT_ID
+#   THIRDWEB_SECRET_KEY — server key from the same thirdweb project. The app's client ID is
+#     locked to its domains, so every call from this container is a 401 without it.
+#   MODULAR_ACCOUNT_MODULE_CONTRACT
+#   SEED_GATEWAY_PROXY_URL — our seed-gateway-proxy; uploads and Arweave reads go through it
+#   THIRDWEB_ACCOUNT_FACTORY_ADDRESS (optional on OP Sepolia; required on any other chain)
+#   FEED_PUBLISH_FILES_DIR — the Seed database, kept in a subdirectory per chain id. The
+#     compose files mount a named volume here, so a Try again of a split publish sends the
+#     parts left after a restart (src/resume.js). Unset, each process starts a fresh temp dir.
+#   FEED_PUBLISH_WAIT_MS / FEED_PUBLISH_MAX_WAIT_MS (optional) — a publish stops after 240 s
+#     without a new part recorded, and after 285 s in all (under Django's 300 s).
+#
+# Chain (optional; unset is OP Sepolia — src/chain.js, mirrors permapress
+# packages/imprint/src/chain.ts):
+#   CHAIN (preset), CHAIN_ID, CHAIN_NAME, CHAIN_RPC_URL (older name FEED_PUBLISH_RPC_URL;
+#   default https://sepolia.optimism.io), CHAIN_BUNDLER_URL, CHAIN_EAS_GRAPHQL_URL, …
+#   Set them in .envs/.<env>/.django like the thirdweb keys. Django reads the same
+#   CHAIN_ID and sends it with every /publish; a different chain is a 409.
+#
+# Routes: POST /publish, /block, /lookup and /anchor (src/index.js's header). Every /publish goes out
+# under the run's nonce key from Django (Seed 0.8.1 CreatePublishOptions.nonceKey), through a
+# wallet whose getAccountNonce is seedAccountNonce, wrapped with pinsNonce. /lookup reads what
+# landed under a key (findPublishByNonceKey, modelName Post); src/nonceKey.js maps it to one
+# outcome.
+#
+# /anchor makes a Publish's preserved copy (permapress 0264) with Seed 0.8.2's anchorArchive:
+# it finds the run's Publish under its nonce key, waits for every attestation the
+# ManagedAccount made in that transaction (expectedAttestations), bags it as of the latest
+# of those attestations' timeCreated on the EAS indexer (Seed reads "as of" in the indexer's
+# clock, seconds behind the block's on easscan), and stops without anchoring when the seed or Version is revoked (src/anchor.js). Django
+# keeps the anchor's state and retries. The anchor schema is registered on OP Sepolia; on the
+# twin, seed-protocol's schemas/base-schemas.json registers it at `twin:up`. Without it the
+# answer is { outcome: stopped, reason: schema_missing }.
+#
+# Tests: `npm test` (node --test, with the SDK's EAS lodash loader the image runs with).
+#
+# Local Seed SDK: `just seed-sdk-link` builds ../seed-protocol-sdk, packs every
+# @seedprotocol package this service reaches into vendor/ (git-ignored) and rebuilds
+# the image. `just seed-sdk-unlink` puts the npm versions back; `just seed-sdk-check`
+# fails while linked. The Dockerfiles always copy vendor/ (empty when unlinked).

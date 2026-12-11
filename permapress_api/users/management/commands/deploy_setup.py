@@ -1,0 +1,29 @@
+"""
+Idempotent setup every deploy runs after `migrate` (scripts/update.sh and
+the boot script).
+
+Deploys are hands-off: nothing a feature needs may depend on someone running a
+command on the box. Add each new setup command to SETUP_COMMANDS, and make it
+safe to run on every deploy.
+"""
+
+from __future__ import annotations
+
+from django.core.management import call_command
+from django.core.management.base import BaseCommand
+
+SETUP_COMMANDS = (
+    # Beat polls Auto-publish feeds only once this PeriodicTask exists.
+    "setup_feed_poll_schedule",
+    # Beat retries each sealed run's preserved copy (permapress 0264).
+    "setup_anchor_schedule",
+)
+
+
+class Command(BaseCommand):
+    help = "Run every idempotent setup command a deploy needs (after migrate)."
+
+    def handle(self, *args, **options) -> None:
+        for name in SETUP_COMMANDS:
+            self.stdout.write(f"=== {name} ===")
+            call_command(name, stdout=self.stdout, stderr=self.stderr)

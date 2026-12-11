@@ -1,0 +1,25 @@
+---
+description: Celery workers and premium RSS ingest jobs
+globs: "**/tasks.py,config/celery_app.py,**/celery*.py"
+alwaysApply: false
+---
+
+# Celery / long-running work
+
+## When to use Celery
+
+- RSS feed polling and “new item → start publish run” pipelines
+- Stripe-adjacent backfills, email/newsletter sends, anything multi-second or scheduled
+- Not for trivial request/response CRUD
+
+## Patterns
+
+- Tasks live on the owning app (`permapress_api/<app>/tasks.py`); register via autodiscover.
+- Use **celery beat** for periodic poll intervals; keep the HTTP request path thin.
+- Persist enough state to know which feed items already started a run (see client schema-gaps).
+- On premium lapse: cancel/skip scheduling of **new** seals; leave historical sealed posts alone.
+- Failures should be observable (logs / Sentry) and retryable where safe; avoid silent drop.
+
+## Local
+
+Compose starts `celeryworker`, `celerybeat`, and Flower (`:5555`). Prefer `just up` over ad-hoc workers unless debugging a single task.

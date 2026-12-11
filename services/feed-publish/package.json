@@ -1,0 +1,23 @@
+{
+  "name": "@permapress/feed-publish",
+  "private": true,
+  "license": "MIT",
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --import @seedprotocol/sdk/node-eas-lodash --test"
+  },
+  "dependencies": {
+    "@seedprotocol/eas": "0.8.4",
+    "@seedprotocol/publish": "0.8.4",
+    "@seedprotocol/sdk": "0.8.4",
+    "drizzle-orm": "^0.45.4",
+    "ethers": "^6.14.0",
+    "thirdweb": "^5.118.1",
+    "xstate": "^5.28.0"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0 <25"
+  }
+}

@@ -1,0 +1,361 @@
+# Pinned so the Traefik constraint below matches whichever checkout or worktree runs `just up`.
+name: permapress-api
+
+volumes:
+  permapress_api_local_postgres_data: {}
+  permapress_api_local_postgres_data_backups: {}
+  permapress_api_local_redis_data: {}
+  permapress_api_local_traefik: {}
+  permapress_api_local_stripe_listen: {}
+  permapress_api_local_seed_gateway_store: {}
+  permapress_api_local_feed_fixture: {}
+  permapress_api_local_feed_publish_seed: {}
+
+networks:
+  permapress_local:
+    name: permapress_local
+
+services:
+  django: &django
+    build:
+      context: .
+      dockerfile: ./compose/local/django/Dockerfile
+    image: permapress_api_local_django
+    container_name: permapress_api_local_django
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - .:/app:z
+      # Ephemeral stripe listen whsec_ (populated when profile billing is active)
+      - permapress_api_local_stripe_listen:/run/stripe:ro
+    env_file:
+      - path: ./.envs/.local/.django
+        required: false
+      - path: ./.envs/.local/.postgres
+        required: false
+    environment:
+      FEED_INGEST_URL: "http://feed-ingest:1986"
+      FEED_PUBLISH_URL: "http://feed-publish:1987"
+      # Public roots + mkcert root (scripts/ensure_local_ssl.sh), so httpx can fetch
+      # *.local.permapress.xyz — e.g. the feed fixture — over HTTPS.
+      SSL_CERT_FILE: "/app/.local-ssl/ca-bundle.pem"
+    expose:
+      - "8000"
+    command: /start
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.django.entrypoints=web,websecure"
+      - "traefik.http.routers.django.rule=Host(`api.local.permapress.xyz`)"
+      - "traefik.http.services.django.loadbalancer.server.port=8000"
+      - "traefik.http.routers.django.middlewares=csrf@docker"
+
+  postgres:
+    build:
+      context: .
+      dockerfile: ./compose/production/postgres/Dockerfile
+    image: permapress_api_production_postgres
+    container_name: permapress_api_local_postgres
+    volumes:
+      - permapress_api_local_postgres_data:/var/lib/postgresql/18/docker
+      - permapress_api_local_postgres_data_backups:/backups
+    env_file:
+      - path: ./.envs/.local/.postgres
+        required: false
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=false"
+
+  redis:
+    image: docker.io/redis:7.2
+    container_name: permapress_api_local_redis
+    volumes:
+      - permapress_api_local_redis_data:/data
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=false"
+
+  traefik:
+    build:
+      context: .
+      dockerfile: ./compose/local/traefik/Dockerfile
+    image: permapress_api_local_traefik
+    container_name: permapress_api_local_traefik
+    depends_on:
+      - django
+    volumes:
+      - permapress_api_local_traefik:/etc/traefik/acme
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # mkcert certs from scripts/ensure_local_ssl.sh (just up runs it first)
+      - ./.local-ssl:/etc/traefik/certs:ro
+      - ./compose/local/traefik/dynamic:/etc/traefik/dynamic:ro
+    command:
+      - "--log.level=INFO"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      # Only this project's containers: another stack on the same Docker host that reuses
+      # router names (django, flower, traefik) makes Traefik drop both copies, so every route 404s.
+      - "--providers.docker.constraints=Label(`com.docker.compose.project`,`permapress-api`)"
+      - "--providers.docker.network=permapress_local"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+      - "--api=true"
+      - "--api.dashboard=true"
+      - "--entryPoints.web.address=:80"
+      - "--entryPoints.websecure.address=:443"
+      - "--entryPoints.websecure.http.tls=true"
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      permapress_local:
+        # Containers resolve these to Traefik; the host uses /etc/hosts.
+        aliases:
+          - fixtures.local.permapress.xyz
+    labels:
+      - "traefik.enable=true"
+
+      # Traefik dashboard (api@internal serves /dashboard/ with trailing slash)
+      - "traefik.http.routers.traefik.rule=Host(`traefik.local.permapress.xyz`) && (PathPrefix(`/api`) || PathPrefix(`/dashboard/`))"
+      - "traefik.http.routers.traefik.service=api@internal"
+      - "traefik.http.routers.traefik.entrypoints=web,websecure"
+      - "traefik.http.routers.traefik.middlewares=admin-auth"
+
+      - "traefik.http.routers.traefik-dashboard-slash.rule=Host(`traefik.local.permapress.xyz`) && Path(`/dashboard`)"
+      - "traefik.http.routers.traefik-dashboard-slash.entrypoints=web,websecure"
+      - "traefik.http.routers.traefik-dashboard-slash.priority=110"
+      - "traefik.http.routers.traefik-dashboard-slash.middlewares=traefik-dashboard-slash-redirect"
+      - "traefik.http.middlewares.traefik-dashboard-slash-redirect.redirectregex.regex=^(https?://[^/]+)/dashboard$$"
+      - "traefik.http.middlewares.traefik-dashboard-slash-redirect.redirectregex.replacement=$$1/dashboard/"
+      - "traefik.http.middlewares.traefik-dashboard-slash-redirect.redirectregex.permanent=true"
+
+      - "traefik.http.routers.traefik-root.rule=Host(`traefik.local.permapress.xyz`) && Path(`/`)"
+      - "traefik.http.routers.traefik-root.entrypoints=web,websecure"
+      - "traefik.http.routers.traefik-root.priority=100"
+      - "traefik.http.routers.traefik-root.middlewares=traefik-root-redirect"
+      - "traefik.http.middlewares.traefik-root-redirect.redirectregex.regex=^(https?://[^/]+)/?$$"
+      - "traefik.http.middlewares.traefik-root-redirect.redirectregex.replacement=$$1/dashboard/"
+      - "traefik.http.middlewares.traefik-root-redirect.redirectregex.permanent=true"
+
+      - "traefik.http.middlewares.csrf.headers.hostsproxyheaders=X-CSRFToken"
+
+      - "traefik.http.middlewares.admin-auth.forwardauth.address=http://django:8000/api/auth/internal/admin/"
+      - "traefik.http.middlewares.admin-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Forwarded-Email,X-Forwarded-User-ID,X-Forwarded-Is-Staff,X-Forwarded-Is-Superuser,X-Forwarded-Admin"
+      - "traefik.http.middlewares.admin-auth.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.admin-auth.forwardauth.authRequestHeaders=X-Forwarded-Proto,X-Forwarded-Host,X-Forwarded-Uri,X-Forwarded-For,X-Forwarded-Port,Cookie,Host,User-Agent,Accept,Accept-Language,Accept-Encoding,Connection,Referer,Origin"
+
+  celeryworker:
+    <<: *django
+    image: permapress_api_local_celeryworker
+    container_name: permapress_api_local_celeryworker
+    depends_on:
+      - redis
+      - postgres
+      - feed-ingest
+      - feed-publish
+    volumes:
+      - .:/app:z
+    ports: []
+    expose: []
+    command: /start-celeryworker
+    labels:
+      - "traefik.enable=false"
+
+  # publish_feed_item only, one at a time (0248). The worker above never takes it.
+  celerypublishworker:
+    <<: *django
+    image: permapress_api_local_celerypublishworker
+    container_name: permapress_api_local_celerypublishworker
+    depends_on:
+      - redis
+      - postgres
+      - feed-publish
+    volumes:
+      - .:/app:z
+    ports: []
+    expose: []
+    command: /start-celerypublishworker
+    labels:
+      - "traefik.enable=false"
+
+  celerybeat:
+    <<: *django
+    image: permapress_api_local_celerybeat
+    container_name: permapress_api_local_celerybeat
+    depends_on:
+      - redis
+      - postgres
+    volumes:
+      - .:/app:z
+    ports: []
+    expose: []
+    command: /start-celerybeat
+    labels:
+      - "traefik.enable=false"
+
+  flower:
+    <<: *django
+    image: permapress_api_local_flower
+    container_name: permapress_api_local_flower
+    volumes:
+      - .:/app:z
+    ports: []
+    expose:
+      - "5555"
+    command: /start-flower
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.flower.entrypoints=web,websecure"
+      - "traefik.http.routers.flower.rule=Host(`flower.local.permapress.xyz`)"
+      - "traefik.http.services.flower.loadbalancer.server.port=5555"
+      - "traefik.http.routers.flower.middlewares=admin-auth"
+
+  # Path B proxy. Default: HyperDHT to the operator named by SEED_GATEWAY_HYPER_KEY
+  # (.envs/.local/.django), i.e. the shared seed-protocol-server on another device.
+  # `just up --local-gateway` sets SEED_GATEWAY_LOCAL_UPSTREAM to forward to a
+  # ../seed-protocol-server on this Mac instead: HyperDHT cannot holepunch from the
+  # Docker Desktop VM to a host-side operator.
+  seed-gateway-proxy:
+    build:
+      context: .
+      dockerfile: ./compose/local/seed-gateway-proxy/Dockerfile
+    image: permapress_api_local_seed_gateway_proxy
+    container_name: permapress_api_local_seed_gateway_proxy
+    env_file:
+      - path: ./.envs/.local/.django
+        required: false
+    environment:
+      SEED_GATEWAY_PROXY_HOST: "0.0.0.0"
+      SEED_GATEWAY_PROXY_PORT: "1985"
+      SEED_GATEWAY_STORE_PATH: "/var/lib/seed-gateway"
+      SEED_GATEWAY_LOCAL_UPSTREAM: "${SEED_GATEWAY_LOCAL_UPSTREAM:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./services/seed-gateway-proxy/src:/app/src:z
+      - permapress_api_local_seed_gateway_store:/var/lib/seed-gateway
+    expose:
+      - "1985"
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.seed-gateway.entrypoints=web,websecure"
+      - "traefik.http.routers.seed-gateway.rule=Host(`api.local.permapress.xyz`) && PathPrefix(`/api/seed-gateway`)"
+      - "traefik.http.routers.seed-gateway.priority=100"
+      - "traefik.http.services.seed-gateway.loadbalancer.server.port=1985"
+
+  # Internal only — Django/Celery call http://feed-ingest:1986 (no Traefik)
+  feed-ingest:
+    build:
+      context: .
+      dockerfile: ./compose/local/feed-ingest/Dockerfile
+    image: permapress_api_local_feed_ingest
+    container_name: permapress_api_local_feed_ingest
+    environment:
+      FEED_INGEST_HOST: "0.0.0.0"
+      FEED_INGEST_PORT: "1986"
+      # Trust mkcert for *.local.permapress.xyz (extract / classify / fetch-file).
+      NODE_EXTRA_CA_CERTS: "/etc/local-ssl/rootCA.pem"
+      # The fixture resolves to Traefik's container address, which the outbound
+      # guard refuses for every other host (src/ssrf.js).
+      FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz"
+    volumes:
+      - ./services/feed-ingest/src:/app/src:z
+      - ./.local-ssl:/etc/local-ssl:ro
+    expose:
+      - "1986"
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=false"
+
+  # Internal only — Celery seals via Seed session-key publish
+  feed-publish:
+    build:
+      context: .
+      dockerfile: ./compose/local/feed-publish/Dockerfile
+    image: permapress_api_local_feed_publish
+    container_name: permapress_api_local_feed_publish
+    # THIRDWEB_CLIENT_ID, THIRDWEB_SECRET_KEY, MODULAR_ACCOUNT_MODULE_CONTRACT and
+    # THIRDWEB_ACCOUNT_FACTORY_ADDRESS come from .envs/.local/.django, as in production. Don't set them under
+    # environment: an empty ${VAR:-} there overrides the env_file value.
+    env_file:
+      - path: ./.envs/.local/.django
+        required: false
+    environment:
+      FEED_PUBLISH_HOST: "0.0.0.0"
+      FEED_PUBLISH_PORT: "1987"
+      # Uploads and Arweave reads go through our gateway proxy, as the app's do.
+      SEED_GATEWAY_PROXY_URL: "http://seed-gateway-proxy:1985/api/seed-gateway"
+      # The Seed database, one subdirectory per chain (the twin's is apart from OP Sepolia's).
+      FEED_PUBLISH_FILES_DIR: "/var/lib/feed-publish"
+    volumes:
+      - ./services/feed-publish/src:/app/src:z
+      - permapress_api_local_feed_publish_seed:/var/lib/feed-publish
+    expose:
+      - "1987"
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=false"
+
+  # A local RSS feed for testing Auto-publish (on in `just up`; `--no-fixtures` skips it).
+  # https://fixtures.local.permapress.xyz for the browser and, via the Traefik
+  # alias, for Django and feed-ingest. Routed as in production: reads are open,
+  # the control page and writes need admin-auth. localhost:1988 is an open fallback.
+  feed-fixture:
+    build:
+      context: .
+      dockerfile: ./compose/local/feed-fixture/Dockerfile
+    image: permapress_api_local_feed_fixture
+    container_name: permapress_api_local_feed_fixture
+    profiles:
+      - fixtures
+    environment:
+      FEED_FIXTURE_BASE_URL: "https://fixtures.local.permapress.xyz"
+    volumes:
+      - ./services/feed-fixture/src:/app/src:z
+      - permapress_api_local_feed_fixture:/var/lib/feed-fixture
+    ports:
+      - "1988:1988"
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.feed-fixture.loadbalancer.server.port=1988"
+
+      - "traefik.http.routers.feed-fixture-read.rule=Host(`fixtures.local.permapress.xyz`) && (Method(`GET`) || Method(`HEAD`)) && PathRegexp(`^/(health|feeds/[a-z0-9-]+([.]xml|/(articles|media)/[^/]+))$$`)"
+      - "traefik.http.routers.feed-fixture-read.entrypoints=web,websecure"
+      - "traefik.http.routers.feed-fixture-read.priority=120"
+      - "traefik.http.routers.feed-fixture-read.service=feed-fixture"
+
+      - "traefik.http.routers.feed-fixture.rule=Host(`fixtures.local.permapress.xyz`)"
+      - "traefik.http.routers.feed-fixture.entrypoints=web,websecure"
+      - "traefik.http.routers.feed-fixture.service=feed-fixture"
+      - "traefik.http.routers.feed-fixture.middlewares=admin-auth"
+
+  # On in `just up` (`--no-billing` skips it) / docker compose --profile billing up
+  stripe-listen:
+    image: stripe/stripe-cli:latest
+    container_name: permapress_api_local_stripe_listen
+    profiles:
+      - billing
+    restart: "no"
+    depends_on:
+      - django
+    env_file:
+      - path: ./.envs/.local/.django
+        required: false
+    volumes:
+      - ./compose/local/stripe/listen.sh:/listen.sh:ro
+      - permapress_api_local_stripe_listen:/run/stripe
+    entrypoint: ["/bin/sh", "/listen.sh"]
+    networks:
+      - permapress_local
+    labels:
+      - "traefik.enable=false"

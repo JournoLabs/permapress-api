@@ -1,0 +1,19 @@
+{
+  "name": "@permapress/emails",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "description": "Maizzle email templates for PermaPress (transactional + marketing)",
+  "type": "module",
+  "scripts": {
+    "dev": "maizzle serve",
+    "build": "node scripts/build.mjs",
+    "maizzle-build": "maizzle build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@maizzle/framework": "^6.1.7"
+  }
+}

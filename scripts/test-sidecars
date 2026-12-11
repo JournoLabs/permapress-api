@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Runs each Node sidecar's tests: `npm ci` (when the sidecar has a lockfile) then `npm test`.
+# Stops at the first sidecar that fails and names it. CI's `sidecars` job runs this, and
+# scripts/promote requires that job, so feed-ingest's SSRF vectors (shared with fetch_text.py)
+# are checked on both sides before production.
+#
+#   scripts/test-sidecars                # every sidecar
+#   scripts/test-sidecars feed-ingest    # only the ones named
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+SIDECARS=(feed-ingest feed-publish feed-fixture)
+if [[ $# -gt 0 ]]; then
+  SIDECARS=("$@")
+fi
+
+for name in "${SIDECARS[@]}"; do
+  dir="${root}/services/${name}"
+  if [[ ! -f "${dir}/package.json" ]]; then
+    echo "test-sidecars: no sidecar at services/${name}" >&2
+    exit 1
+  fi
+  echo "== ${name}"
+  if [[ -f "${dir}/package-lock.json" ]]; then
+    (cd "${dir}" && npm ci --no-audit --no-fund --loglevel=error) \
+      || { echo "test-sidecars: npm ci failed in ${name}" >&2; exit 1; }
+  fi
+  (cd "${dir}" && npm test) \
+    || { echo "test-sidecars: ${name} tests failed" >&2; exit 1; }
+done
+
+echo "test-sidecars: all passed (${SIDECARS[*]})"

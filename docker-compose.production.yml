@@ -1,0 +1,311 @@
+volumes:
+  production_postgres_data: {}
+  production_postgres_data_backups: {}
+  production_traefik: {}
+  production_django_media: {}
+  production_redis_data: {}
+  production_seed_gateway_store: {}
+  production_feed_fixture: {}
+  # feed-publish's Seed database, kept so a try of a split publish resumes after a restart.
+  production_feed_publish_seed: {}
+
+networks:
+  permapress_prod:
+    name: permapress_prod
+
+services:
+  django: &django
+    build:
+      context: .
+      dockerfile: ./compose/production/django/Dockerfile
+
+    image: permapress_api_production_django
+    volumes:
+      - production_django_media:/app/permapress_api/media
+    depends_on:
+      - postgres
+      - redis
+    env_file:
+      - ./.envs/.production/.django
+      - ./.envs/.production/.postgres
+    environment:
+      # Every public hostname hangs off this (api.*, flower.*, traefik.*,
+      # fixtures.*). update.sh writes it to .env from the deploy's domain.
+      PERMAPRESS_DOMAIN: "${PERMAPRESS_DOMAIN:?PERMAPRESS_DOMAIN is unset; run boundary update or set it in .env}"
+      FEED_INGEST_URL: "http://feed-ingest:1986"
+      FEED_PUBLISH_URL: "http://feed-publish:1987"
+      # The deployed commit, its version and Seed SDK, for /health. update.sh writes
+      # them to .env.
+      DEPLOY_SHA: "${DEPLOY_SHA:-}"
+      DEPLOY_VERSION: "${DEPLOY_VERSION:-}"
+      SEED_SDK_VERSION: "${SEED_SDK_VERSION:-}"
+      # staging or production, for features.json (permapress 0291). update.sh writes it.
+      PERMAPRESS_ENV: "${PERMAPRESS_ENV:-production}"
+    expose:
+      - "5000"
+    command: /start
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.django.entrypoints=websecure"
+      - "traefik.http.routers.django.rule=Host(`api.${PERMAPRESS_DOMAIN}`)"
+      - "traefik.http.services.django.loadbalancer.server.port=5000"
+      - "traefik.http.routers.django.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.django.middlewares=csrf@docker"
+
+  postgres:
+    build:
+      context: .
+      dockerfile: ./compose/production/postgres/Dockerfile
+    image: permapress_api_production_postgres
+    volumes:
+      - production_postgres_data:/var/lib/postgresql/18/docker
+      - production_postgres_data_backups:/backups
+    env_file:
+      - ./.envs/.production/.postgres
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=false"
+
+  traefik:
+    build:
+      context: .
+      dockerfile: ./compose/production/traefik/Dockerfile
+    image: permapress_api_production_traefik
+    depends_on:
+      - django
+    volumes:
+      - production_traefik:/etc/traefik/acme
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - "--log.level=INFO"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=permapress_prod"
+      - "--api=true"
+      - "--api.dashboard=true"
+      - "--entryPoints.web.address=:80"
+      - "--entryPoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entryPoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entryPoints.websecure.address=:443"
+      - "--certificatesresolvers.letsencrypt.acme.email=support@permapress.xyz"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/etc/traefik/acme/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+    networks:
+      permapress_prod:
+        # Server-side fetches of the fixture stay on this network instead of
+        # leaving through the host's public IP.
+        aliases:
+          - fixtures.${PERMAPRESS_DOMAIN}
+    labels:
+      - "traefik.enable=true"
+
+      - "traefik.http.routers.traefik.rule=Host(`traefik.${PERMAPRESS_DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/dashboard/`))"
+      - "traefik.http.routers.traefik.service=api@internal"
+      - "traefik.http.routers.traefik.entrypoints=websecure"
+      - "traefik.http.routers.traefik.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik.middlewares=admin-auth"
+
+      - "traefik.http.routers.traefik-dashboard-slash.rule=Host(`traefik.${PERMAPRESS_DOMAIN}`) && Path(`/dashboard`)"
+      - "traefik.http.routers.traefik-dashboard-slash.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard-slash.priority=110"
+      - "traefik.http.routers.traefik-dashboard-slash.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-dashboard-slash.middlewares=traefik-dashboard-slash-redirect"
+      - "traefik.http.middlewares.traefik-dashboard-slash-redirect.redirectregex.regex=^(https?://[^/]+)/dashboard$$"
+      - "traefik.http.middlewares.traefik-dashboard-slash-redirect.redirectregex.replacement=$$1/dashboard/"
+      - "traefik.http.middlewares.traefik-dashboard-slash-redirect.redirectregex.permanent=true"
+
+      - "traefik.http.routers.traefik-root.rule=Host(`traefik.${PERMAPRESS_DOMAIN}`) && Path(`/`)"
+      - "traefik.http.routers.traefik-root.entrypoints=websecure"
+      - "traefik.http.routers.traefik-root.priority=100"
+      - "traefik.http.routers.traefik-root.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-root.middlewares=traefik-root-redirect"
+      - "traefik.http.middlewares.traefik-root-redirect.redirectregex.regex=^(https?://[^/]+)/?$$"
+      - "traefik.http.middlewares.traefik-root-redirect.redirectregex.replacement=$$1/dashboard/"
+      - "traefik.http.middlewares.traefik-root-redirect.redirectregex.permanent=true"
+
+      - "traefik.http.middlewares.csrf.headers.hostsproxyheaders=X-CSRFToken"
+
+      - "traefik.http.middlewares.admin-auth.forwardauth.address=http://django:5000/api/auth/internal/admin/"
+      - "traefik.http.middlewares.admin-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Forwarded-Email,X-Forwarded-User-ID,X-Forwarded-Is-Staff,X-Forwarded-Is-Superuser,X-Forwarded-Admin"
+      - "traefik.http.middlewares.admin-auth.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.admin-auth.forwardauth.authRequestHeaders=X-Forwarded-Proto,X-Forwarded-Host,X-Forwarded-Uri,X-Forwarded-For,X-Forwarded-Port,Cookie,Host,User-Agent,Accept,Accept-Language,Accept-Encoding,Connection,Referer,Origin"
+
+  redis:
+    image: docker.io/redis:7.2
+    volumes:
+      - production_redis_data:/data
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=false"
+
+  celeryworker:
+    <<: *django
+    image: permapress_api_production_celeryworker
+    depends_on:
+      - postgres
+      - redis
+      - feed-ingest
+      - feed-publish
+    command: /start-celeryworker
+    labels:
+      - "traefik.enable=false"
+
+  # publish_feed_item only, one at a time (0248). The worker above never takes it.
+  celerypublishworker:
+    <<: *django
+    image: permapress_api_production_celerypublishworker
+    depends_on:
+      - postgres
+      - redis
+      - feed-publish
+    command: /start-celerypublishworker
+    labels:
+      - "traefik.enable=false"
+
+  celerybeat:
+    <<: *django
+    image: permapress_api_production_celerybeat
+    command: /start-celerybeat
+    labels:
+      - "traefik.enable=false"
+
+  flower:
+    <<: *django
+    image: permapress_api_production_flower
+    command: /start-flower
+    expose:
+      - "5555"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.flower.entrypoints=websecure"
+      - "traefik.http.routers.flower.rule=Host(`flower.${PERMAPRESS_DOMAIN}`)"
+      - "traefik.http.services.flower.loadbalancer.server.port=5555"
+      - "traefik.http.routers.flower.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.flower.middlewares=admin-auth"
+
+  nginx:
+    build:
+      context: .
+      dockerfile: ./compose/production/nginx/Dockerfile
+    image: permapress_api_production_nginx
+    depends_on:
+      - django
+    volumes:
+      - production_django_media:/usr/share/nginx/media:ro
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.django-media.rule=Host(`api.${PERMAPRESS_DOMAIN}`) && PathPrefix(`/media/`)"
+      - "traefik.http.routers.django-media.entrypoints=websecure"
+      - "traefik.http.routers.django-media.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.django-media.middlewares=csrf@docker"
+      - "traefik.http.routers.django-media.priority=100"
+      - "traefik.http.services.django-media.loadbalancer.server.port=80"
+
+  seed-gateway-proxy:
+    build:
+      context: .
+      dockerfile: ./compose/production/seed-gateway-proxy/Dockerfile
+    image: permapress_api_production_seed_gateway_proxy
+    env_file:
+      - ./.envs/.production/.django
+    environment:
+      SEED_GATEWAY_PROXY_HOST: "0.0.0.0"
+      SEED_GATEWAY_PROXY_PORT: "1985"
+      SEED_GATEWAY_STORE_PATH: "/var/lib/seed-gateway"
+    volumes:
+      - production_seed_gateway_store:/var/lib/seed-gateway
+    expose:
+      - "1985"
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.seed-gateway.entrypoints=websecure"
+      - "traefik.http.routers.seed-gateway.rule=Host(`api.${PERMAPRESS_DOMAIN}`) && PathPrefix(`/api/seed-gateway`)"
+      - "traefik.http.routers.seed-gateway.priority=100"
+      - "traefik.http.routers.seed-gateway.tls.certresolver=letsencrypt"
+      - "traefik.http.services.seed-gateway.loadbalancer.server.port=1985"
+
+  feed-ingest:
+    build:
+      context: .
+      dockerfile: ./compose/production/feed-ingest/Dockerfile
+    image: permapress_api_production_feed_ingest
+    environment:
+      FEED_INGEST_HOST: "0.0.0.0"
+      FEED_INGEST_PORT: "1986"
+      # The fixture resolves to Traefik's container address through its network
+      # alias, which the outbound guard refuses for every other host (src/ssrf.js).
+      FEED_INGEST_ALLOW_HOSTS: "fixtures.${PERMAPRESS_DOMAIN}"
+    expose:
+      - "1986"
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=false"
+
+  feed-publish:
+    build:
+      context: .
+      dockerfile: ./compose/production/feed-publish/Dockerfile
+    image: permapress_api_production_feed_publish
+    env_file:
+      - ./.envs/.production/.django
+    environment:
+      FEED_PUBLISH_HOST: "0.0.0.0"
+      FEED_PUBLISH_PORT: "1987"
+      # Uploads and Arweave reads go through our gateway proxy, as the app's do.
+      SEED_GATEWAY_PROXY_URL: "http://seed-gateway-proxy:1985/api/seed-gateway"
+      # The Seed database, one subdirectory per chain, kept between containers.
+      FEED_PUBLISH_FILES_DIR: "/var/lib/feed-publish"
+    volumes:
+      - production_feed_publish_seed:/var/lib/feed-publish
+    expose:
+      - "1987"
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=false"
+
+  # The RSS feed fixture for testing Auto-publish against production.
+  # Reads (feed XML, articles, media) are public, because Django, Celery and
+  # feed-ingest fetch them without a session. The control page and every write
+  # sit behind admin-auth. Public reads never create a feed (AUTOCREATE=false).
+  feed-fixture:
+    build:
+      context: .
+      dockerfile: ./compose/production/feed-fixture/Dockerfile
+    image: permapress_api_production_feed_fixture
+    volumes:
+      - production_feed_fixture:/var/lib/feed-fixture
+    environment:
+      FEED_FIXTURE_BASE_URL: "https://fixtures.${PERMAPRESS_DOMAIN}"
+    expose:
+      - "1988"
+    networks:
+      - permapress_prod
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.feed-fixture.loadbalancer.server.port=1988"
+
+      - "traefik.http.routers.feed-fixture-read.rule=Host(`fixtures.${PERMAPRESS_DOMAIN}`) && (Method(`GET`) || Method(`HEAD`)) && PathRegexp(`^/(health|feeds/[a-z0-9-]+([.]xml|/(articles|media)/[^/]+))$$`)"
+      - "traefik.http.routers.feed-fixture-read.entrypoints=websecure"
+      - "traefik.http.routers.feed-fixture-read.priority=120"
+      - "traefik.http.routers.feed-fixture-read.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.feed-fixture-read.service=feed-fixture"
+
+      - "traefik.http.routers.feed-fixture.rule=Host(`fixtures.${PERMAPRESS_DOMAIN}`)"
+      - "traefik.http.routers.feed-fixture.entrypoints=websecure"
+      - "traefik.http.routers.feed-fixture.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.feed-fixture.service=feed-fixture"
+      - "traefik.http.routers.feed-fixture.middlewares=admin-auth"

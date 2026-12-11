@@ -1,0 +1,7 @@
+from django.apps import AppConfig
+
+
+class HandlesConfig(AppConfig):
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "permapress_api.handles"
+    verbose_name = "Handles"

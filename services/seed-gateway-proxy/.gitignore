@@ -1,0 +1,3 @@
+# Local Seed SDK tarballs from `just seed-sdk-link`.
+vendor/*.tgz
+vendor/.npm-versions.json

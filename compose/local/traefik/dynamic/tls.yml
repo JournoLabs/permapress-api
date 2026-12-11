@@ -1,0 +1,5 @@
+# Local mkcert certs mounted at /etc/traefik/certs (see scripts/ensure_local_ssl.sh).
+tls:
+  certificates:
+    - certFile: /etc/traefik/certs/cert.pem
+      keyFile: /etc/traefik/certs/key.pem

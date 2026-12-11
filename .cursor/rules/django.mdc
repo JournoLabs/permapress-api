@@ -1,0 +1,31 @@
+---
+description: Django / DRF layout and coding conventions for this repo
+globs: "**/*.py"
+alwaysApply: false
+---
+
+# Django conventions
+
+## Layout
+
+- Domain code under `permapress_api/<app>/` (models, api/, tasks.py, admin, tests).
+- Register apps in `LOCAL_APPS` (`config/settings/base.py`).
+- Wire ViewSets in `config/api_router.py`; project URLs in `config/urls.py`.
+- Settings stay split: `config/settings/{base,local,test,production}.py`.
+
+## Style
+
+- Match surrounding cookiecutter-django / DRF patterns (serializers, viewsets, permissions).
+- Prefer small focused apps over a grab-bag `core` module.
+- Migrations are required for model changes; do not edit accepted migrations in place.
+- Use existing logging patterns; no bare `print` in library code (Ruff `T20`).
+
+## Auth note
+
+- `users` is staff/admin identity only (no public account pages). SPA billing identity is **wallet SIWE → JWT**, not Django session users by default. Do not force wallet addresses into `User.username` without an explicit design.
+- API default permission is authenticated; public webhook/health endpoints must opt out carefully.
+
+## Quality
+
+- `just pytest` / `uv run pytest`; typecheck with `uv run mypy permapress_api`.
+- Ruff via pre-commit; keep imports single-line (`force-single-line`).

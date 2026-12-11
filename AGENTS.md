@@ -1,0 +1,342 @@
+# PermaPress API
+
+Server companion to the PermaPress client at [`../permapress`](../permapress)
+([permapress.xyz](https://permapress.xyz)). Cookiecutter Django + uv + Celery.
+
+| path | what |
+| --- | --- |
+| `config/` | Django settings, URLs, Celery, ASGI |
+| `permapress_api/users/` | Staff User model for Django admin (no public account pages) |
+| `permapress_api/billing/` | Stripe + SIWE → wallet JWT (`/api/auth/*`, `/api/billing/*`) |
+| `permapress_api/beta/` | Private beta invite codes (`/api/beta/redeem`, `/api/beta/status`) |
+| `permapress_api/emails/` | Maizzle-built templates + staff gallery (`{ADMIN_URL}email-templates/`) |
+| `permapress_api/auto_publish/` | Premium RSS → Post map pipelines (`/api/auto-publish/*`) |
+| `permapress_api/handles/` | Short `/@{handle}` addresses for an account's pages (`/api/handles/*`, permapress 0281, 0303) |
+| `permapress_api/ops_auth/` | Traefik ForwardAuth (staff session) for Flower / dashboard |
+| `services/emails/` | Maizzle email authoring + `Press*` component kit (`just emails`) |
+| `services/feed-ingest/` | Internal Node applyMapping + HTML extract sidecar (Docker network only) |
+| `services/feed-publish/` | Internal Node Seed session-key publish sidecar (Docker network only) |
+| `services/feed-fixture/` | Dev-only local RSS feed for testing Auto-publish (started by `just up`) |
+| `services/seed-gateway-proxy/` | Path B Hyper gateway proxy (`/api/seed-gateway/*`) for the hosted SPA |
+| `compose/` | Local and production Docker images / entrypoints |
+| `../permapress` | SPA, desktop, site, Imprint docs, Bun `apps/billing-api` prototype |
+
+## Product boundary
+
+The client is **local-first**: wallet connect (Thirdweb), drafts, and publish runs (Arweave + EAS)
+happen in the browser or Electron. Public pages are rendered by `apps/site` via
+`@seedprotocol/query`.
+
+**This API handles what cannot stay in the client:**
+
+1. **Stripe billing** — Checkout, Customer Portal, webhooks; premium = subscription `active` or
+   `trialing` for a wallet (later also publication-scoped claims).
+2. **Premium pipelines** — first ship is RSS feed URL + field map → poll → start a Seed publish
+   run when a new item appears
+   ([0089](../permapress/docs/imprint/decisions/0089-compose-elsewhere-rss-is-premium.md)).
+   App: `permapress_api.auto_publish` + internal `services/feed-ingest` (applyMapping + page HTML
+   extract) + `services/feed-publish` (session-key seal via `@seedprotocol/publish`). Save
+   stores the map paused; Turn on enrolls a ManagedAccount publish-automation grant and sets
+   `enabled: true`; `publish_feed_item` seals mapped bags. `compose_property_bag` applies derive
+   (slug from title) and assemble (named-block html) after extract / file, mirroring the SPA
+   helper. Assemble picks the archive's fields in Python and has feed-ingest `/archive` write
+   the h-entry with a generated bundle of the SPA's `archive.ts`, so the bytes match
+   ([0177](../permapress/docs/imprint/decisions/0177-the-archive-is-written-by-the-spec.md);
+   regenerate with `bun scripts/gen-derive-assemble-parity.ts` in `../permapress`); `map_run` **holds** (status `held`) any bag missing `title`, `slug` or `html` instead
+   of sealing it. Run test dry-runs map+resolve without
+   sealing ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)). Resolve jobs
+   run inside `map_run` / test via `apply_resolve_mappings` — **not** the SPA.
+3. **Operational config** — feed pipelines keyed by Django id, with `publicationSeedUid` as a
+   field (many maps per publication). Theme overlay / claim lookup stay keyed by publication
+   uid. Held here, **not** sealed to Arweave
+   ([0128](../permapress/docs/imprint/decisions/0128-pipeline-id-is-django.md),
+   [schema-gaps](../permapress/docs/imprint/schema-gaps.md)). Pipelines and automation grants
+   carry `chain_id`; every lookup goes through `.on_this_chain()` (`settings.CHAIN_ID`, env
+   `CHAIN_ID`, default OP Sepolia). One grant per wallet per chain. A run on another chain is
+   skipped, and feed-publish refuses a `/publish` whose `chainId` isn't its own
+   ([0156](../permapress/docs/imprint/decisions/0156-cache-keys-name-the-chain.md)).
+4. **Email / newsletter tooling** for authors (transactional + future send jobs). Do **not** add
+   email capture or newsletter signup on published pages — that is refused in Imprint.
+5. **Seed gateway Hyper Path B** — always-on Node proxy (`createGatewayProxy`) so the Vercel SPA
+   can reach the operator Arweave gateway over Hyper without Holepunch in the browser.
+
+Do not re-implement the editor, public compositor, or operator tunnel serve here. The Path B
+HTTP proxy is intentional; the operator Hyper key stays on this host only.
+
+## Billing contract with the SPA
+
+The SPA calls `VITE_BILLING_API_BASE_URL` (see `packages/app/src/helpers/billingApi.ts`). Today
+that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
+
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/health` | none |
+| `GET` | `/api/version` | none — `/health` under `/api/`, read by Settings: `sha`, `version`, `seedSdk` (permapress 0260) |
+| `GET` | `/api/auth/payload` | none (Thirdweb Auth payload for address + chainId) |
+| `POST` | `/api/auth/login` | SIWE signature → JWT (`sub` = lowercased wallet) |
+| `GET` | `/api/auth/features` | Bearer JWT — `{ features }`, the tester-only flags on here that staff ticked for this wallet ([0305](../permapress/docs/imprint/decisions/0305-a-flag-can-be-on-for-testers-only.md)); flags on for everyone aren't listed. `Cache-Control: no-store` |
+| `GET` | `/api/billing/status` | Bearer JWT |
+| `POST` | `/api/billing/checkout` | Bearer JWT — `{ successUrl, cancelUrl }` opens Premium's subscription Checkout. With `purchase: "handle"`, `handle` and `seedUid`, a one-time payment Checkout at `STRIPE_HANDLE_PRICE_ID` for any wallet, after the claim's checks (400, 409 taken, 422, 503); 404 where the `handles` flag is off ([0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
+| `POST` | `/api/billing/portal` | Bearer JWT |
+| `POST` | `/api/webhooks/stripe` | Stripe signature |
+| `POST` | `/api/beta/redeem` | none — invite code → beta JWT |
+| `GET` | `/api/beta/status` | Bearer beta JWT (`typ: beta`) |
+| `GET` | `/api/auto-publish/pipelines` | Bearer JWT — list pipelines for wallet |
+| `POST` | `/api/auto-publish/pipelines` | Bearer JWT + premium — create (body includes `publicationSeedUid`, optional `publicationName` for email). With `createKey`, a repeat from the same wallet returns the pipeline that key made, 200 instead of 201, changing nothing and reading no baseline. The body is ignored, so the client `PUT`s it when it may have changed. Same feed and publication under another key is a new pipeline ([0128](../permapress/docs/imprint/decisions/0128-pipeline-id-is-django.md)) |
+| `GET`/`PUT` | `/api/auto-publish/pipelines/:id` | Bearer JWT + premium on PUT — read / update by Django id |
+| `DELETE` | `/api/auto-publish/pipelines/:id` | Bearer JWT (owner only; a support token is refused), no premium — removes the pipeline and its runs; published posts stay ([0158](../permapress/docs/imprint/decisions/0158-delete-auto-publish-is-a-delayed-commit.md)). 204, or 409 `{ error }` while a run is in flight ([0263](../permapress/docs/imprint/decisions/0263-a-run-past-its-time-does-not-block-delete.md)) |
+| `GET` | `/api/auto-publish/pipelines/:id/runs` | Bearer JWT |
+| `POST` | `/api/auto-publish/pipelines/:id/runs/:runId/retry` | Bearer JWT or support token (0250) + premium — re-map a `held` / `failed` item with the current map and When; keeps `item_key`; 409 while paused |
+| `POST` | `/api/auto-publish/pipelines/:id/runs/:runId/cancel` | Bearer JWT, no premium — take a queued (`awaiting_signer`) run out of the publish queue; it goes back to `held`; 409 once `publishing` ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)) |
+| `PUT` | `/api/auto-publish/pipelines/:id/authors` | Bearer JWT + premium — replace the authors lookup `entries` only; never pauses and releases nothing ([0185](../permapress/docs/imprint/decisions/0185-assigning-a-name-is-not-a-map-edit.md), [0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)); 409 without an authors lookup |
+| `POST` | `/api/auto-publish/pipelines/:id/release` | Bearer JWT or support token (0250) + premium — `{ heldAuthor }`: try again every run held for that name that the pipeline can now publish, oldest first; only when the author asks (0248); 409 while paused |
+| `POST` | `/api/auto-publish/pipelines/:id/check` | Bearer JWT + premium — Check now: poll this feed immediately; 409 while paused, 429 + `nextCheckAt` inside `FEED_CHECK_NOW_COOLDOWN_SECONDS` (scheduled polls count) ([0152](../permapress/docs/imprint/decisions/0152-check-now.md)) |
+| `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT + premium — dry-run map+resolve; `Tested` run, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)) |
+| `POST` | `/api/auto-publish/preview` | Bearer JWT + premium |
+| `POST` | `/api/auto-publish/resolve` | Bearer JWT or support token + premium — probe `{ url }` for the feed map sample ([0113](../permapress/docs/imprint/decisions/0113-feed-map-resolve-is-a-source.md)): `{ class, contentType }`, `class` one of `html`, `image`, `audio`, `video`, `unknown`. A page adds `extractHtml`, a file adds `mediaProxyUrl` (a resolve-media path), and a probe that fails adds `error` and still answers 200. 400 without `url` |
+| `GET` | `/api/auto-publish/resolve-media/:token` | none — the opaque token is the auth, since `<img>` and `<audio>` can't send a Bearer header. The sample's bytes under its content type, `Cache-Control: private, max-age=60`. A token lasts 10 minutes, then 404 |
+| `GET` | `/api/auto-publish/automation` | Bearer JWT — grant status |
+| `POST` | `/api/auto-publish/automation/prepare` | Bearer JWT + premium — create/rotate session key |
+| `POST` | `/api/auto-publish/automation/confirm` | Bearer JWT + premium — store authorization UID |
+| `POST` | `/api/auto-publish/automation/revoke` | Bearer JWT, no premium — mark revoked and turn off every pipeline the wallet has on this chain; optional body field `disablePipelines: false` leaves them on. `{ status: "missing", needsEnroll: true }` when there is no grant. Never behind Premium, so a lapsed owner can remove the key |
+| `GET` | `/api/auto-publish/keys-to-remove` | Bearer JWT — `{ keys }`, the wallet's open keys to remove on this chain, oldest first ([0301](../permapress/docs/imprint/decisions/0301-an-exposed-key-is-removed-by-its-owner-from-one-notice.md)), each `{ id, managedAddress, sessionKeyAddress, authorizationUid, expiresAt, checked }`. Reading closes the records past `expiresAt` and those the chain shows gone; `checked: false` means the chain read failed and the record stays open. 404 where the `owner-removes-key` flag is off |
+| `POST` | `/api/auto-publish/keys-to-remove/:id/check` | Bearer JWT — after the owner's wallet step: `{ closed }`, true when the chain shows the key gone, which closes the record. 404 for an id that isn't one of the wallet's open records on this chain, 503 when the chain can't be read, 404 where the `owner-removes-key` flag is off (0301) |
+| `GET`/`PUT` | `/api/auto-publish/support-access` | Bearer JWT (owner only; a support token is refused) — the owner's support access switches `{ enabled, canCreate, canTurnOn }`; 404 for a wallet that was never Premium ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md)) |
+| `GET` | `/api/auto-publish/support/session` | Support token only (the owner gets 403 `support_only`) — what support mode draws from: `{ ownerAddress, attesters, staffName, canCreate, canTurnOn, premium, grantActive }`; `attesters` is the wallet plus its managed accounts, which the app reads the owner's records by; 403 `support_access_off` once the owner turns access off |
+| `PUT` | `/api/auto-publish/managed-account` | Bearer JWT (owner only) — `{ managedAddress }`, the managed account that attests the owner's records, sent by the app at billing sign-in; 204 |
+| `GET` | `/api/support-requests/current` | Bearer JWT (owner only; a support token gets 401) — `{ request }`, the wallet's open support request ([0261](../permapress/docs/imprint/decisions/0261-a-support-request-is-one-press-by-the-owner.md)) or null: `{ id, createdAt, seenAt, actions }`, each action in the owner's words with its `done`. Reading re-runs each action's check, so a request the owner already settled closes and reads null |
+| `POST` | `/api/support-requests/:id/seen` | Bearer JWT (owner only) — the app opened the request, for the admin's status: `{ seenAt }`. 404 for an id that isn't this wallet's request on this chain (0261) |
+| `POST` | `/api/support-requests/:id/report` | Bearer JWT (owner only) — `{ action, ok, error? }`, what the owner's app did with one action: `{ done, requestDone }`. `done` is the server's own check, not the report. 400 for an action not in the request, a non-boolean `ok` or a non-string `error`, 404 as for `seen` (0261) |
+| `GET`/`PUT` | `/api/notifications` | Bearer JWT (owner only) — `{ address, preferences: { supportChanges } }`; the address is the Stripe customer's, read live ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md)) |
+| `GET`/`POST` | `/notifications/off/<token>`, `POST /notifications/on/<token>` | none — the unsubscribe link's page ([0223](../permapress/docs/imprint/decisions/0223-a-notification-is-turned-off-by-its-own-link.md)). `GET` never changes anything; `POST` (the button, or the mail client's `List-Unsubscribe-Post`) turns the email off |
+| `POST` | `/api/portfolio/resolve` | Bearer JWT, no premium — probe a link for a portfolio clip: `state` (`ok`, `unreadable`, `gone`), `kind`, title, outlet, date, image and file behind the resolve-media proxy, html for the saved copy (0197, 0199). A page to visit is `kind: site`: no html, no date, the host as outlet, its icon when it has no og:image (0210) |
+| `POST` | `/api/portfolio/images` | Bearer JWT, no premium — the images a clip's page offers, for *Change image* (0266): `candidates` (at most eight, each `imageUrl` behind the resolve-media proxy, `source`, `icon`, `width`, `height`) and `skipped`, the smaller images left out. Previews, then icons of 64px or more, then body images of 200px or more; the host's home page (`source: home-page`) only when the page offers nothing |
+| `GET` | `/api/fetch-text?url=` | Bearer JWT, no premium: any wallet that signs in ([0235](../permapress/docs/imprint/decisions/0235-web-bring-in-fetches-through-permapress-api-signed-in.md)). Throttled per wallet (`FETCH_TEXT_THROTTLE_RATE`, default 60/hour) and per IP as a backstop (`FETCH_TEXT_IP_THROTTLE_RATE`, 600/hour; behind Vercel the IP is Vercel's) — a page's HTML as `text/plain` for the web app's Bring-in (desktop fetches it itself). Connects only to public addresses: every address the host resolves to is checked, the socket opens to the checked address, and each redirect hop is checked again. 5 MB decoded, 20 s total; 400 for a refused URL, 413, 504, 502 with `upstreamStatus` |
+| `GET` | `/api/handles/check?handle=` | Bearer JWT, no premium — `{ handle, answer, reason }`: `available`, `taken`, `reserved` or `invalid`, lowercased as typed ([0283](../permapress/docs/imprint/decisions/0283-a-handle-is-never-given-to-another-account.md)). Taken says nothing about who holds it. Every handles endpoint answers 404 where the `handles` flag is off |
+| `GET`/`POST` | `/api/handles` | Bearer JWT — list `{ handles, included, used, purchaseAvailable }`, each row with `kind` (`included` or `bought`), `changesLeft` and `nextChangeOn`; `used` counts the included claim, retired or not. POST `{ handle, seedUid }` makes Premium's one included claim per account: 201, 400 invalid or reserved, 402 `purchase_required` without Premium or once the included claim is used (any other handle is bought through `/api/billing/checkout`), 409 taken, 422 the target fails, 503 a chain read failed ([0281](../permapress/docs/imprint/decisions/0281-a-handle-is-a-short-address-the-account-holds.md), [0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
+| `PATCH`/`DELETE` | `/api/handles/:handle` | Bearer JWT, no premium — PATCH `{ seedUid }` points it elsewhere, same target check; three counted changes in any 365 days, else 409 `no_changes_left` with `nextChangeOn`. A move back to the previous page inside 60 s is the toast's Undo and uncounts that change; a move away from a page that no longer checks out isn't counted. DELETE is Undo of an included claim, only in its first 60 s (else 409 `undo_expired`); a bought claim answers 409 `bought` ([0285](../permapress/docs/imprint/decisions/0285-handles-live-in-settings-and-on-the-page.md), [0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
+| `GET` | `/api/handles/:handle/resolve` | none — `{ seedUid, schema }` for the site's `/@` route; 404 for an unknown handle, another chain's, or one retired over a year ago ([0284](../permapress/docs/imprint/decisions/0284-a-retired-handle-keeps-its-page-for-a-year.md)). Answers after Premium ends |
+| `POST` | `/api/handles/:handle/retire` | Bearer JWT, no premium — any handle: sets `retiredAt`; it opens its page for a year and is never claimable again. No refund, and the included claim isn't given back. The webhook also retires a bought handle when its payment is fully refunded or a dispute is lost ([0284](../permapress/docs/imprint/decisions/0284-a-retired-handle-keeps-its-page-for-a-year.md), [0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
+| `*` | `/api/seed-gateway/*` | none — CORS allowlist (`SEED_GATEWAY_CORS_ORIGINS`); Node Path B proxy |
+| `GET` | `{ADMIN_URL}support/open/:id/` | Django staff session — **Open in app**: mints a one-hour support token for the pipeline's owner and redirects to the app's `/auto-publish/:id` with it in the URL fragment ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md)). 403 while the owner's Support access is off, 404 for a pipeline not on this chain, 503 while `SUPPORT_JWT_SECRET` is unset |
+| `GET` | `{ADMIN_URL}support/new/:wallet/` | Django staff session — **New Auto-publish for this wallet**: the same, to the app's `/auto-publish/new`; also 403 without `canCreate` (0219) |
+
+**Support access** ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md),
+[0224](../permapress/docs/imprint/decisions/0224-support-access-ships-first-for-feeds-that-are-off.md)).
+Staff open an owner's pipeline from the admin (**Open in app**, `{ADMIN_URL}support/open/<id>/`),
+which mints a one-hour support token (`SUPPORT_JWT_SECRET`, refused in production while unset) and
+hands it to the app in the URL fragment. The list, detail, authors, test, preview, resolve and
+runs endpoints accept it for an owner whose Support access is on, checked on every request along
+with the staff user. Create needs `can_create`; off → on needs `can_turn_on` and the owner's active
+grant. A feed that is on is read-only to support apart from authors and Turn off
+(`409 support_feed_is_on`). Retry and Release also need `can_turn_on` and the owner's active grant
+([0250](../permapress/docs/imprint/decisions/0250-try-again-is-turn-ons-trust.md)). Every support
+write is a `FeedPipelineChange`. Grants, Check now, Cancel, delete and billing take only the owner's
+JWT. `SUPPORT_ACCESS_DEFAULT_ON` turns all three
+switches on for a first subscription; keep it false until the app's checkout says so. A superuser can change an
+owner's switches on the `SupportAccess` admin page, with a required reason; each change is a
+`SupportAccessChange` naming them ([0241](../permapress/docs/imprint/decisions/0241-a-superuser-may-turn-on-support-access-with-the-owners-agreement.md)).
+Other staff see the switches read-only.
+
+**Owner notifications** ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md),
+[0223](../permapress/docs/imprint/decisions/0223-a-notification-is-turned-off-by-its-own-link.md)). Each
+support write schedules `send_support_changes_email` `SUPPORT_CHANGES_EMAIL_DELAY_SECONDS` (15
+minutes) out; only the send for support's newest change to that pipeline goes out, with every
+change not yet emailed, so a session of edits is one email. It goes to the Stripe customer's
+address, with `Reply-To: SUPPORT_INBOX_EMAIL` (none when empty), a link to its unsubscribe page
+under `API_PUBLIC_URL`, and `List-Unsubscribe` / `List-Unsubscribe-Post` headers. Nothing reads
+replies. A `NotificationPreference` row, with its unsubscribe token, is made the first time a
+kind is sent or set; no row means on.
+
+JWT lives in the SPA as `permapress_billing_jwt`. Beta unlock uses `permapress_beta_jwt` and
+`BETA_JWT_SECRET`. `AUTH_DOMAIN` / CORS must match the SPA origin
+(`https://app.permapress.xyz` or `https://app.local.permapress.xyz:<port>`). Restricted Stripe keys
+(`rk_…`), Price ids (`price_…`), never ship `sk_*` into this service if the Bun README policy
+carries over.
+
+Path B gateway: Traefik routes `/api/seed-gateway` on the API host to the
+`seed-gateway-proxy` Compose service (not Django). SPA sets absolute
+`VITE_SEED_GATEWAY_PROXY_BASE_URL` (`https://api.permapress.xyz/api/seed-gateway` or
+`https://api.local.permapress.xyz/api/seed-gateway`). Keep `SEED_GATEWAY_HYPER_KEY` server-only;
+never ship it as `VITE_*` for web. The same goes for `SEED_PUBLISH_API_KEY`, the operator's publish
+key, which the proxy adds to upload requests.
+
+## Premium / RSS rules of thumb
+
+- **Save** persists the map with `enabled: false` (no poll/seal). **Turn on** sets `enabled:
+  true` after automation enroll; each new item starts a publish run without a second confirm
+  ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)).
+- **Turn on publishes only what arrives while on**
+  ([0149](../permapress/docs/imprint/decisions/0149-off-means-missed.md)). Off → on (and a new
+  feed URL while on) stores every current `item_key` in `baseline_item_keys`, regardless of
+  When; poll skips them. Items that arrive while off are missed. If the feed can't be read,
+  Turn on is refused (502) and the pipeline stays off.
+- **Each feed is polled in its own task.** Every 10 minutes beat's `poll_all_feed_pipelines`
+  queues a `poll_feed_pipeline` per enabled feed on this chain, least recently polled first,
+  spread over 90% of the interval; a task still queued at the next cycle expires. Each task
+  claims its slot as Check now does, so a feed polled within `FEED_CHECK_NOW_COOLDOWN_SECONDS`,
+  turned off or deleted is skipped. A feed that takes more than 90 s to read gets that as
+  `last_error` and is tried again next cycle.
+- **A name nobody assigned** follows `unassignedAuthor` on the pipeline (`hold` default,
+  `as_identity` + `unassignedAuthorRef` / `unassignedAuthorName`, or `name_only`)
+  ([0184](../permapress/docs/imprint/decisions/0184-a-name-nobody-assigned-holds-its-item.md)).
+  Hold writes a `held` run with `heldAuthor` before any mapping. Nothing releases a held run but
+  the author: assigning a name or leaving Hold changes no run; `…/release` and Retry do
+  ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)). Author matching lives in
+  `authors.py` (`author_key`: NFC, collapsed spaces, any case), not the sidecar's exact match.
+  An entry is `{ value, refs }`, refs in byline order (a stored `{ value, ref }` reads as one ref,
+  [0244](../permapress/docs/imprint/decisions/0244-an-authors-entry-names-a-list-of-identities.md)).
+  With `split` on the authors edge, a name with no entry of its own is looked up part by part, and
+  a held run waits on its first unknown part
+  ([0245](../permapress/docs/imprint/decisions/0245-split-then-lookup.md)).
+- **Run test** (`POST …/pipelines/:uid/test`) applies the saved map + resolve and writes a
+  `Tested` run with `seedUid` null — it must not seal.
+- Resolve jobs (`resolve` extract|file on mapping edges) run inside `map_run` / test after
+  ordinary `applyMapping`. There is no silent thin-html extract
+  ([0113](../permapress/docs/imprint/decisions/0113-feed-map-resolve-is-a-source.md)).
+- Lapsed premium **stops new automatic seals**; it does not unpublish or “delete” sealed posts
+  ([0085](../permapress/docs/imprint/decisions/0085-publish-unpublish.md)). While `past_due` the
+  poll skips the feed and leaves it on. When the subscription has **ended** (`canceled`,
+  `unpaid`, `incomplete_expired`) the Stripe webhook turns every pipeline the wallet has on, on
+  this chain, off (`off_reason = premium_ended`), and the poll does the same in case the webhook
+  was missed. The owner gets one `premium-ended` email naming up to five feeds, at the Stripe
+  customer's address. Nothing turns back on by itself
+  ([0222](../permapress/docs/imprint/decisions/0222-premium-ending-turns-auto-publish-off.md)).
+- **One publish at a time** ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)).
+  `publish_feed_item` is routed to the `feed_publish` queue (`CELERY_TASK_ROUTES`), which only
+  `celerypublishworker` consumes, with `-c 1 --prefetch-multiplier=1`. `awaiting_signer` means
+  queued (`queued_at` is its place in line); `publish_run` claims the run as `publishing`, and
+  stamps `publishing_at`, with a conditional update, so a run cancelled while queued is skipped. The only other
+  task on that queue is `anchor_feed_item` (below); never route another to it, and don't raise its concurrency:
+  parallel publishes share one managed account.
+- **Try again lands once** (Seed 0.8.1 host nonce key). Every publish of a run, the first
+  included, goes out under `run:<id>:<publish_try>`, from a ManagedAccount wallet that pins its
+  nonce, so of all its tries one UserOp can land. `publish_run` saves `nonce_from_block` (from
+  feed-publish `/block`) and `nonce_sender` before the first send under a key. Try again asks
+  feed-publish `/lookup` what landed, in `map_run` before mapping: nothing → publish under the
+  same key; a seal → `sealed` with its Seed uid; a landed revert → `publish_try + 1`, new key, new
+  block. A timeout or an unknown outcome never raises the try. `/publish` answers a spent key the
+  same way. A landing Django can't match (several Posts, or none) sets `needs_check`, and Try again
+  is refused until a person edits the run in the admin.
+- **Each seal gets a preserved copy** ([0264](../permapress/docs/imprint/decisions/0264-a-preserved-copy-sits-beside-the-record.md)),
+  behind the `preserved-copy` flag; runs sealed before it shipped get none. Where `_apply_landed` sets
+  `sealed`, `anchors.mark_pending` sets `anchor_status = pending` and queues one `anchor_feed_item`;
+  beat's `sweep_anchors` (every 5 minutes, `setup_anchor_schedule`) queues each pending run that is due.
+  A try claims the run with a conditional update and calls feed-publish `/anchor`, which bags the
+  Publish found under the run's nonce key, with every attestation the ManagedAccount made in that
+  transaction as `expectedAttestations` and `asOf` the latest of their indexer `timeCreated` (Seed's
+  clock for "as of"; the block's time is seconds earlier and finds no Version), and calls Seed's
+  `anchorArchive`. A lookup right after the seal can miss the UserOp (Seed 0.8.2 reads logs up to a
+  cached head block), so `none` and `needs_check` answer `retry`. `retry` backs
+  off 1, 2, 5, 15, 60 minutes, then hourly, and becomes `gave_up` after 24 tries; a timeout, a 5xx or
+  an interrupted anchor waits at least 5 minutes, so a sent anchor is indexed before the next try
+  (a duplicate anchor is accepted, SDK ADR 0029). An inactive grant waits; `no_publish`,
+  `unpublished`, `schema_missing` and `attester_changed` stop. An anchor never changes a run's
+  `status` or pauses a feed. Admin's *Try the preserved copy again* action requeues stopped and
+  given-up anchors.
+- Publication claim lookup for the public tier is fail-open
+  ([0055](../permapress/docs/imprint/decisions/0055-claim-fails-open.md)): unknown → default
+  (non-premium) theme.
+- Theme overlay ([0057](../permapress/docs/imprint/decisions/0057-premium-restyles-this-page.md))
+  is deferred; do not build it ahead of the feed map.
+
+Client Imprint UI rules (seal blue, `--press`, etc.) apply to the SPA/site, not this API. Read
+`../permapress/AGENTS.md` and `docs/imprint/` when a change touches client-facing copy or
+entitlement UX.
+
+## Branches: `staging` is where work lands; `main` is production
+
+[`../permapress/docs/imprint/decisions/0172-main-is-production.md`](../permapress/docs/imprint/decisions/0172-main-is-production.md)
+applies here as in `permapress`.
+
+- **Base work on `staging` and merge into `staging`.** Feature branches and worktrees branch from
+  `staging` and merge back into it. `origin/staging` is what the staging environment
+  (`api.staging.permapress.xyz`) runs.
+- **`main` is the commit production runs. Never commit, merge or push to it.** Promotion moves it,
+  by fast-forward only, to a commit already on `staging` and tested there, and only after
+  production runs it. A person runs `scripts/promote [<sha>]`
+  ([0187](../permapress/docs/imprint/decisions/0187-promote-runs-off-github.md)): it checks the
+  commit (on `staging`, CI passed, deployed to staging) and 0171's Seed gate through
+  `../permapress/scripts/release-gate`, asks for `y`, runs
+  the production deploy for that commit, then `git push origin <sha>:refs/heads/main`
+  (no `--force`). With `--wait` it asks for `y` first, then waits for CI, a staging deploy that
+  is already running and a parked gate before deploying. Agents may run `scripts/promote --check`, which stops before approval. Every
+  deploy is one exact commit (`$BOUNDARY_DEPLOY_SHA` on the box), recorded as a GitHub
+  Deployment.
+- **Deploys are hands-off.** Nothing a feature needs may depend on someone running a command on
+  the box. Schema and data changes go in a migration. Setup that is not a migration (a beat
+  `PeriodicTask`, say) goes in an idempotent management command listed in `SETUP_COMMANDS` in
+  `permapress_api/users/management/commands/deploy_setup.py`, in the same change that needs it.
+  `scripts/update.sh` and the boot script run `deploy_setup` after `migrate` on every deploy and
+  promote. A one-off command that is destructive or needs a backup first (like
+  `drop_legacy_feeds_app`) does not go there; raise it with the user instead. A new variable a
+  service needs in `.envs/.production/.django` goes in `scripts/required-django-env` in the same
+  change (`.postgres` has `scripts/required-postgres-env`): both scripts check those lists before
+  `compose up` and stop the deploy if a synced file lacks one. That includes a variable whose
+  default lets the service start but breaks a feature, such as a Stripe key; the list's header
+  says which variables are left out and why. Changing an env value needs no restart step, because `compose up -d` recreates every
+  container whose environment changed.
+- **`main` is always an ancestor of `staging`.** Don't merge `main` into `staging`, except the
+  back-merge after a hotfix (`hotfix/*` from `main`, tested on staging, promoted).
+- **Rollback** is a revert on `staging` (or a hotfix), promoted like anything else. `main` never
+  moves backwards.
+- Both environments attest on OP Sepolia and keep their own Postgres, Redis and secrets
+  (`.envs/.staging/`). Auto-publish grants are per environment.
+- **Work testers should see but production shouldn't can land on `staging` dark**, behind an entry
+  in the root `features.json`
+  ([0291](../permapress/docs/imprint/decisions/0291-a-feature-can-ship-dark-per-environment.md)).
+  To add one, add `"name": { "on": ["development", "staging"], "decision": "NNNN" }` and check
+  `feature_on("name")` from `permapress_api.features`: list the feature's capability in
+  `capabilities()` only where it is on, and have its views answer 404 elsewhere. A feature the web
+  shows uses the same name in `../permapress/features.json`, with the capability in its `api`. To
+  ship it, add `production` to `on` and promote. To remove it, in the next change after it ships,
+  delete the entry and its `feature_on` calls in both repos. The environment is `PERMAPRESS_ENV`,
+  which the deploy passes to `scripts/update.sh`; unset
+  is `development` under `DEBUG`, otherwise `production`, and `/health` reports it as `environment`.
+  A flag doesn't hold back a migration or a change to an existing endpoint.
+- **A flag can be on for testers only**
+  ([0305](../permapress/docs/imprint/decisions/0305-a-flag-can-be-on-for-testers-only.md)). Its
+  optional `testers` list names environments, never also in `on`, where it is on only for wallets
+  staff tick it for under **Testers** in Django Admin. There, `feature_on("name", wallet)` is true
+  only for such a wallet (lowercase, the JWT's `sub`) and `feature_on("name")` is false;
+  `feature_served("name")` is true in either list and gates `capabilities()` and views anyone may
+  call. A view behind a tester-only flag answers 404 where it isn't served, 401 without a valid
+  token, then 404 for a wallet that isn't a tester. `GET /api/auth/features` gives the web the
+  caller's tester flags. The web's entry carries the same `testers` list. Opening the feature to
+  everyone is moving the environment from `testers` to `on`.
+- **Install the hooks once per clone:** `git config core.hooksPath .githooks` (it also runs
+  pre-commit). `pre-push` refuses any update to `main` unless `scripts/promote` is making it. Agents
+  get the same rule from `.claude/hooks/guard-main.sh`, which also keeps them from running
+  `scripts/promote`: a person starting it is the production approval.
+- **`main` is watched.** `.github/workflows/main-guard.yml` checks every push to `main` against
+  promote's rules and opens a `main-guard` issue for one that breaks them
+  ([0190](../permapress/docs/imprint/decisions/0190-main-is-watched-by-a-workflow.md)).
+  `scripts/main-guard` is the same file as in `../permapress`; change both.
+
+## Issues: tracked in permapress, on board 4
+
+Work here is tracked as issues in `JournoLabs/permapress` on
+[board 4](https://github.com/orgs/JournoLabs/projects/4). Every commit names its issue in full
+(`Refs JournoLabs/permapress#N`, `Completes JournoLabs/permapress#N`; a bare `#N` is an issue in
+this repo) or says `Refs: none`. `.githooks/commit-msg` checks it through
+`scripts/check-commit-message.mjs`, a copy of the one in permapress: change both. Statuses, flags
+and the reconcile script are in
+[`docs/issue-tracking.md`](../permapress/docs/issue-tracking.md) in permapress.
+
+## Conventions
+
+- Prefer **Docker + just** (`just up`, `just manage`, `just pytest`) for the full stack.
+  Local edge is Traefik (`api` / `flower` / `traefik` / `fixtures.local.permapress.xyz`); run
+  `sudo ./add_local_hosts.sh` once and install [mkcert](https://github.com/FiloSottile/mkcert)
+  (`just up` writes `.local-ssl/` for trusted HTTPS). Ops UIs use Django **staff** ForwardAuth,
+  not wallet JWT.
+- New apps: `permapress_api/<name>/`, add to `LOCAL_APPS`, expose via `config/api_router.py`.
+- Match surrounding Django/DRF idiom; prefer editing an existing module over adding layers.
+- Test Auto-publish locally with `services/feed-fixture` (on by default in `just up`; `just feed-item`,
+  `just feeds-poll`); see its README.
+- Long work → **Celery** tasks (and beat for polling), not request-thread loops.
+- Python 3.14, **uv**, **Ruff**, **mypy**, **pytest** (`--ds=config.settings.test`).
+- Tests can't reach the network. The root `conftest.py` blocks any host that isn't loopback or in
+  `tests/network_allowlist.json` (each entry needs a reason), and fails the test even if the code
+  catches the error. Mock the client instead. Postgres connects through libpq and isn't affected.
+- Secrets and `.envs/` stay out of git. Never commit Stripe live keys or JWT secrets.

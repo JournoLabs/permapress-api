@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Check pushes to main against promote's rules (0172), and open an issue for one that breaks them
+# (0190, in JournoLabs/permapress). Run by .github/workflows/main-guard.yml; runs locally with gh's
+# login. The same file in every deployable repo.
+#
+#   scripts/main-guard [--dry-run] push <before> <after> <forced> <actor>   one push (push event)
+#   scripts/main-guard [--dry-run] recent                                   main's pushes in the last day
+#
+# A push breaks the rules when it was forced, when its commit isn't on staging or a hotfix/* branch,
+# or when its commit has no successful production Deployment. Deleting main breaks them too.
+# One issue per commit, labelled main-guard; --dry-run prints instead of opening it.
+# Exit 0: nothing new to report. 1: opened an issue, or GitHub couldn't be asked. Silence means
+# checked and fine.
+set -euo pipefail
+
+REPO=${REPO:-${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}}
+INTEGRATION_BRANCH=staging
+HOTFIX_PREFIX=hotfix/
+PRODUCTION_ENVIRONMENT=production
+LABEL=main-guard
+NOTIFY=${MAIN_GUARD_NOTIFY:-} # e.g. "@someone", mentioned in each issue
+ZERO=0000000000000000000000000000000000000000
+DECISIONS=https://github.com/JournoLabs/permapress/blob/staging/docs/imprint/decisions
+
+dry_run=false
+if [ "${1:-}" = --dry-run ]; then dry_run=true; shift; fi
+
+say() { printf '%s\n' "$*"; }
+fail() { say "❌ $*" >&2; exit 1; }
+
+# sha → the branch it's on (staging or hotfix/*), or nothing
+tested_on() {
+  local sha=$1 branches branch status
+  branches=$(gh api --paginate "repos/$REPO/branches?per_page=100" \
+    --jq ".[].name | select(startswith(\"$HOTFIX_PREFIX\"))") || return 1
+  for branch in "$INTEGRATION_BRANCH" $branches; do
+    status=$(gh api "repos/$REPO/compare/$sha...$branch" --jq .status) || return 1
+    case "$status" in ahead|identical) say "$branch"; return 0 ;; esac
+  done
+}
+
+# sha → yes if a production Deployment for it has a latest status of success, else no
+deployed() {
+  local ids id state
+  ids=$(gh api "repos/$REPO/deployments?sha=$1&per_page=100" \
+    --jq ".[] | select(.environment | ascii_downcase == \"$PRODUCTION_ENVIRONMENT\") | .id") || return 1
+  for id in $ids; do
+    state=$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""') || return 1
+    if [ "$state" = success ]; then say yes; return 0; fi
+  done
+  say no
+}
+
+# key title body → 1 if it opened an issue, 0 if one for key already exists
+report() {
+  local key=$1 title=$2 body=$3 titles
+  titles=$(gh api --paginate "repos/$REPO/issues?labels=$LABEL&state=all&per_page=100" --jq '.[].title') \
+    || fail "Couldn't list $LABEL issues."
+  if printf '%s\n' "$titles" | grep -qF "$key"; then
+    say "Already reported: $title"
+    return 0
+  fi
+  if [ -n "$NOTIFY" ]; then body="$body"$'\n\n'"$NOTIFY"; fi
+  if $dry_run; then
+    say "Would open: $title"
+    printf '%s\n' "$body" | sed 's/^/   /'
+  else
+    gh label create "$LABEL" --repo "$REPO" --color B60205 \
+      --description "main moved outside scripts/promote (0190)" --force >/dev/null
+    gh issue create --repo "$REPO" --label "$LABEL" --title "$title" --body "$body" >/dev/null \
+      || fail "Couldn't open the issue: $title"
+    say "Opened: $title"
+  fi
+  return 1
+}
+
+footer="Promote's rules are [0172]($DECISIONS/0172-main-is-production.md); \
+roll back with a revert on staging, or a hotfix. If main is right after all (a promote finished by \
+hand), close this issue."
+
+check_push() { # before after forced actor → report's status
+  local before=$1 after=$2 forced=$3 actor=$4 rules="" on state compare
+  [ "$forced" = true ] && rules+="- **Forced:** main was rewritten, not fast-forwarded."$'\n'
+  on=$(tested_on "$after") || fail "Couldn't check whether ${after:0:7} is on a tested branch."
+  [ -n "$on" ] || rules+="- **Not tested:** \`${after:0:7}\` isn't on \`$INTEGRATION_BRANCH\` or a \`$HOTFIX_PREFIX*\` branch."$'\n'
+  state=$(deployed "$after") || fail "Couldn't read ${after:0:7}'s deployments."
+  if [ "$state" = no ]; then # the Deployment can lag the push it preceded
+    sleep "${MAIN_GUARD_RETRY_SECONDS:-30}"
+    state=$(deployed "$after") || fail "Couldn't read ${after:0:7}'s deployments."
+  fi
+  [ "$state" = yes ] || rules+="- **Not deployed:** \`${after:0:7}\` has no successful \`$PRODUCTION_ENVIRONMENT\` Deployment."$'\n'
+  if [ -z "$rules" ]; then
+    say "✅ ${after:0:7} (by $actor): forced=$forced, on $on, deployed"
+    return 0
+  fi
+  compare="https://github.com/$REPO/compare/${before:0:12}...${after:0:12}"
+  [ "$before" = "$ZERO" ] && compare="https://github.com/$REPO/commit/$after"
+  report "main moved outside promote: ${after:0:7}" \
+    "main moved outside promote: ${after:0:7}" \
+    "**$actor** moved \`main\` from \`${before:0:7}\` to \`${after:0:7}\` ($compare)."$'\n\n'"$rules"$'\n'"$footer"
+}
+
+check_deletion() { # before actor → report's status
+  report "main was deleted at ${1:0:7}" "main was deleted at ${1:0:7}" \
+    "**$2** deleted \`main\`. It was at \`${1:0:7}\`."$'\n\n'"$footer"
+}
+
+mode=${1:-}
+case "$mode" in
+  push)
+    [ $# -eq 5 ] || fail "Usage: scripts/main-guard [--dry-run] push <before> <after> <forced> <actor>"
+    check_push "$2" "$3" "$4" "$5"
+    ;;
+  recent)
+    activity=$(gh api --paginate "repos/$REPO/activity?ref=refs/heads/main&time_period=day&per_page=100" \
+      --jq '.[] | [.activity_type, .before, .after, .actor.login] | @tsv') \
+      || fail "Couldn't read main's activity."
+    [ -n "$activity" ] || { say "No pushes to main in the last day."; exit 0; }
+    status=0
+    while IFS=$'\t' read -r type before after actor; do
+      case "$type" in
+        branch_deletion) check_deletion "$before" "$actor" || status=1 ;;
+        force_push) check_push "$before" "$after" true "$actor" || status=1 ;;
+        *) check_push "$before" "$after" false "$actor" || status=1 ;;
+      esac
+    done <<< "$activity"
+    exit "$status"
+    ;;
+  -h|--help|"") sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; [ -n "$mode" ] ;;
+  *) fail "Unknown mode: $mode" ;;
+esac

@@ -1,0 +1,18 @@
+services:
+  docs:
+    image: permapress_api_local_docs
+    container_name: permapress_api_local_docs
+    build:
+      context: .
+      dockerfile: ./compose/local/docs/Dockerfile
+    env_file:
+      - path: ./.envs/.local/.django
+        required: false
+    volumes:
+      - /app/.venv
+      - ./docs:/docs:z
+      - ./config:/app/config:z
+      - ./permapress_api:/app/permapress_api:z
+    ports:
+      - '9000:9000'
+    command: /start-docs

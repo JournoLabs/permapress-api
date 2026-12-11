@@ -1,0 +1,22 @@
+You're in.
+
+PermaPress is a local-first writing app that publishes to Arweave, so what
+you post keeps its own record. It's early, and we'd like your read on it.
+
+Your invite code: {{ code }}
+
+Open this link to unlock (or type the code on the invite screen):
+{{ deep_link }}
+
+The code works once.
+
+What to expect
+- Connect a wallet. No account and no password.
+- Write locally. Drafts stay on your device until you decide to publish.
+- Publish to a record. Each post is written to Arweave and attested, so it
+  can be verified without us.
+
+If you weren't expecting this, ignore it — the code does nothing until
+someone redeems it.
+
+PermaPress — https://permapress.xyz

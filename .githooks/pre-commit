@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Runs .pre-commit-config.yaml, as `pre-commit install` would. `pre-commit install` refuses to run
+# while core.hooksPath is set, and core.hooksPath is how .githooks/pre-push guards main (0187).
+# One-time: git config core.hooksPath .githooks
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ARGS=(hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit --hook-dir "$HERE" -- "$@")
+
+# The venv lives in the main checkout; worktrees share it.
+main_checkout="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+for python in "$(git rev-parse --show-toplevel)/.venv/bin/python" "$main_checkout/.venv/bin/python"; do
+  if [ -x "$python" ] && "$python" -c 'import pre_commit' 2>/dev/null; then
+    exec "$python" -mpre_commit "${ARGS[@]}"
+  fi
+done
+if command -v pre-commit > /dev/null; then
+  exec pre-commit "${ARGS[@]}"
+fi
+echo '`pre-commit` not found. Run `uv sync` in the main checkout.' 1>&2
+exit 1

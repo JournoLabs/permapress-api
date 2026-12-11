@@ -1,0 +1,44 @@
+# Variables .envs/.production/.django must set on staging and production. scripts/update.sh and
+# the boot script check them before compose up, through scripts/check-required-env.sh, so a deploy
+# with a secret missing stops while the old containers keep serving. When a change needs a new
+# variable on the box, add it here in the same change. One name per line; # starts a comment.
+# NAME? means the line must be there but may be empty.
+#
+# Left out on purpose: SUPPORT_JWT_SECRET (production refuses support tokens without it and still
+# starts, 0219); AUTOMATION_KEY_SECRET (unset, automation keys are encrypted under
+# DJANGO_SECRET_KEY, and setting it now would orphan the keys already stored); BILLING_CORS_ORIGINS
+# (defaults to any origin); DATABASE_URL (Django builds it from .postgres when unset).
+
+# Django, at startup: settings read these with no default.
+DJANGO_SECRET_KEY
+DJANGO_ADMIN_URL
+MAILGUN_API_KEY
+MAILGUN_DOMAIN
+# Empty turns Sentry off.
+SENTRY_DSN?
+# flower's start script reads it under set -o nounset.
+REDIS_URL
+
+# Django, per feature: these default to empty or to dev values, so a deploy without them starts
+# and the feature fails when used.
+# Links in owner email and support handoffs; the default is the local dev app.
+AUTH_DOMAIN
+# Billing sign-in and checkout.
+THIRDWEB_CLIENT_ID
+BILLING_JWT_SECRET
+STRIPE_API_KEY
+STRIPE_PRICE_ID
+STRIPE_WEBHOOK_SECRET
+# Private beta invite unlock.
+BETA_JWT_SECRET
+
+# feed-publish: requireEnv when sealing.
+THIRDWEB_SECRET_KEY
+MODULAR_ACCOUNT_MODULE_CONTRACT
+
+# seed-gateway-proxy: the operator's z32 key; the proxy exits without it.
+SEED_GATEWAY_HYPER_KEY
+# seed-gateway-proxy: our key from the operator's SEED_PUBLISH_API_KEYS; without it uploads get 401.
+SEED_PUBLISH_API_KEY
+# seed-gateway-proxy: the app's origin; without it the browser's preflight gets 403.
+SEED_GATEWAY_CORS_ORIGINS
