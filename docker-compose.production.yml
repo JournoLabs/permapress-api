@@ -138,7 +138,7 @@ services:
       - "traefik.http.middlewares.admin-auth.forwardauth.authRequestHeaders=X-Forwarded-Proto,X-Forwarded-Host,X-Forwarded-Uri,X-Forwarded-For,X-Forwarded-Port,Cookie,Host,User-Agent,Accept,Accept-Language,Accept-Encoding,Connection,Referer,Origin"
 
   redis:
-    image: docker.io/redis:7.2
+    image: docker.io/redis:8.0
     volumes:
       - production_redis_data:/data
     networks:
