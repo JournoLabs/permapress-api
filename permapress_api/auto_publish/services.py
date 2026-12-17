@@ -588,9 +588,7 @@ def turn_off_for_ended_subscription(wallet: str) -> list[int]:
             wallet,
             len(turned_off),
         )
-        from permapress_api.auto_publish.tasks import (  # noqa: PLC0415
-            send_premium_ended_email,
-        )
+        from permapress_api.auto_publish.tasks import send_premium_ended_email  # noqa: PLC0415
 
         transaction.on_commit(
             lambda: send_premium_ended_email.delay(

@@ -178,9 +178,7 @@ def send_premium_ended_email(*, wallet: str, pipeline_ids: list[int]) -> bool:
 @shared_task()
 def send_support_changes_email(*, pipeline_id: int, change_id: int) -> bool:
     """One email per batch of support changes to a pipeline (0221)."""
-    from permapress_api.auto_publish.notifications import (  # noqa: PLC0415
-        send_support_changes,
-    )
+    from permapress_api.auto_publish.notifications import send_support_changes  # noqa: PLC0415
 
     return send_support_changes(pipeline_id, change_id)
 
@@ -188,8 +186,6 @@ def send_support_changes_email(*, pipeline_id: int, change_id: int) -> bool:
 @shared_task()
 def send_support_request_email(*, request_id: int) -> bool:
     """Tell the owner a support request is waiting in the app (0261)."""
-    from permapress_api.auto_publish.support_requests import (  # noqa: PLC0415
-        send_support_request,
-    )
+    from permapress_api.auto_publish.support_requests import send_support_request  # noqa: PLC0415
 
     return send_support_request(request_id)

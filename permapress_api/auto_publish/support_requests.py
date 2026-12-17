@@ -647,9 +647,7 @@ def request_to_owner_dict(request: SupportRequest) -> dict[str, Any] | None:
 
 
 def schedule_support_request_email(request: SupportRequest) -> None:
-    from permapress_api.auto_publish.tasks import (  # noqa: PLC0415
-        send_support_request_email,
-    )
+    from permapress_api.auto_publish.tasks import send_support_request_email  # noqa: PLC0415
 
     request_id = request.pk
     transaction.on_commit(

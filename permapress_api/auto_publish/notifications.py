@@ -104,9 +104,7 @@ def schedule_support_changes_email(change: FeedPipelineChange) -> None:
     stopped for a while (0221). Each change schedules a send; only the newest one's
     send goes out, so a session of edits is one email.
     """
-    from permapress_api.auto_publish.tasks import (  # noqa: PLC0415
-        send_support_changes_email,
-    )
+    from permapress_api.auto_publish.tasks import send_support_changes_email  # noqa: PLC0415
 
     delay = int(settings.SUPPORT_CHANGES_EMAIL_DELAY_SECONDS)
     pipeline_id, change_id = change.pipeline_id, change.pk
