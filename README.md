@@ -306,6 +306,6 @@ second, through `scripts/promote`.
 ## Licence
 
 The code is MIT-licensed; see [`LICENSE`](./LICENSE). The PermaPress name and logo are covered by
-[`TRADEMARK.md`](./TRADEMARK.md). Contributing, including the DCO sign-off, is in
+[`TRADEMARK.md`](./TRADEMARK.md). Contributing is in
 [`CONTRIBUTING.md`](./CONTRIBUTING.md); report vulnerabilities as [`SECURITY.md`](./SECURITY.md)
 says.
