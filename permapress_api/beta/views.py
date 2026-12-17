@@ -20,6 +20,7 @@ from permapress_api.beta.models import BetaInvite
 from permapress_api.beta.services import InviteRedeemError
 from permapress_api.beta.services import redeem_invite
 from permapress_api.billing.auth import bearer_token
+from permapress_api.billing.auth import json_object
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
@@ -46,7 +47,7 @@ class BetaRedeemView(APIView):
     throttle_classes = [BetaRedeemThrottle]
 
     def post(self, request: Request) -> Response:
-        code = request.data.get("code") if isinstance(request.data, dict) else None
+        code = json_object(request).get("code")
         if not isinstance(code, str) or not code.strip():
             return Response(
                 {"error": "Missing invite code"},

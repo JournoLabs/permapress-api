@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from permapress_api.billing import services
+from permapress_api.billing.auth import json_object
 from permapress_api.billing.auth import wallet_from_request
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.siwe import generate_login_payload
@@ -111,8 +112,9 @@ class AuthLoginView(APIView):
     authentication_classes = []
 
     def post(self, request: Request) -> Response:
-        payload = request.data.get("payload")
-        signature = request.data.get("signature")
+        data = json_object(request)
+        payload = data.get("payload")
+        signature = data.get("signature")
         if not payload or not signature:
             return Response(
                 {"error": "Missing payload or signature"},
@@ -202,14 +204,15 @@ class BillingCheckoutView(APIView):
         if err:
             return err
         assert wallet is not None
-        buying_handle = request.data.get("purchase") == purchase.PURCHASE_HANDLE
+        data = json_object(request)
+        buying_handle = data.get("purchase") == purchase.PURCHASE_HANDLE
         if buying_handle:
             # A non-tester where handles are tester-only: 404 before all else (0305).
             off = purchase.handles_off_for(wallet)
             if off:
                 return off
-        success_url = request.data.get("successUrl")
-        cancel_url = request.data.get("cancelUrl")
+        success_url = data.get("successUrl")
+        cancel_url = data.get("cancelUrl")
         if not success_url or not cancel_url:
             return Response(
                 {"error": "Missing successUrl or cancelUrl"},
@@ -275,8 +278,9 @@ def _handle_checkout(
             {"error": "Handles can't be bought here."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    seed_uid = request.data.get("seedUid")
-    handle, err = purchase.check_purchase(wallet, request.data.get("handle"), seed_uid)
+    data = json_object(request)
+    seed_uid = data.get("seedUid")
+    handle, err = purchase.check_purchase(wallet, data.get("handle"), seed_uid)
     if err:
         return err
     assert handle is not None
@@ -301,7 +305,7 @@ class BillingPortalView(APIView):
         if err:
             return err
         assert wallet is not None
-        return_url = request.data.get("returnUrl")
+        return_url = json_object(request).get("returnUrl")
         if not return_url:
             return Response(
                 {"error": "Missing returnUrl"},

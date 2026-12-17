@@ -18,6 +18,16 @@ if TYPE_CHECKING:
     from rest_framework.request import Request
 
 
+def json_object(request: Request) -> dict:
+    """The request's JSON body when it is an object, else an empty dict.
+
+    A body of ``[]`` or ``null`` reaches a view as a list or None, so reading it with
+    ``.get`` would answer 500 where the view means its own 400 for a missing field.
+    """
+    data = request.data
+    return data if isinstance(data, dict) else {}
+
+
 def bearer_token(request: Request | HttpRequest) -> str | None:
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer "):
