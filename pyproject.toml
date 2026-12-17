@@ -34,6 +34,8 @@ dependencies = [
   "gunicorn==26.2.0",
   "hiredis==3.5.0",
   "httpx==0.29.0",
+  # kombu 5.7.0's Redis transport imports packaging without declaring it. Drop once kombu does.
+  "packaging>=26.3",
   "pillow==12.3.0",
   "psycopg[c,pool]==3.3.10",
   "pyjwt>=2.13.0",
