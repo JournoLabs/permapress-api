@@ -31,7 +31,7 @@ dependencies = [
   "drf-spectacular==0.30.0",
   "eth-account>=0.14.0",
   "flower==2.1.0",
-  "gunicorn==26.2.0",
+  "gunicorn==27.0.1",
   "hiredis==3.4.1",
   "httpx==0.28.1",
   "pillow==12.3.0",
