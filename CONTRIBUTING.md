@@ -1,10 +1,9 @@
 # Contributing to the PermaPress API
 
-## Sign off your commits
+## License of contributions
 
-Contributions are accepted under the [Developer Certificate of Origin](https://developercertificate.org/).
-Each commit carries a `Signed-off-by` line with your name and email, which `git commit -s` adds. The
-DCO check on pull requests fails a commit without one. There is no CLA.
+A contribution is licensed under the MIT license in [`LICENSE`](./LICENSE), as the rest of the code
+is. There is no sign-off and no CLA.
 
 ## Branches
 
