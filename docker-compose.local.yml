@@ -70,7 +70,7 @@ services:
       - "traefik.enable=false"
 
   redis:
-    image: docker.io/redis:7.2
+    image: docker.io/redis:8.12
     container_name: permapress_api_local_redis
     volumes:
       - permapress_api_local_redis_data:/data
