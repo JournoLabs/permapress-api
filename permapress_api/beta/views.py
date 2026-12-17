@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from typing import Never
 from uuid import UUID
 
 import jwt
@@ -67,7 +68,7 @@ class BetaRedeemView(APIView):
             },
         )
 
-    def throttled(self, request: Request, wait: float | None) -> None:
+    def throttled(self, request: Request, wait: float | None) -> Never:
         raise Throttled(
             wait=wait,
             detail="Too many attempts. Try again later.",
