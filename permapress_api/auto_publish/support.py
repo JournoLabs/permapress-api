@@ -272,9 +272,7 @@ def _record(
         after=after,
     )
     # The owner hears about it by email, batched (0221).
-    from permapress_api.auto_publish.notifications import (  # noqa: PLC0415
-        schedule_support_changes_email,
-    )
+    from permapress_api.auto_publish.notifications import schedule_support_changes_email  # noqa: PLC0415
 
     schedule_support_changes_email(change)
     return change

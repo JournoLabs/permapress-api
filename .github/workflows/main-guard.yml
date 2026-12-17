@@ -35,7 +35,7 @@ jobs:
       REPO: ${{ github.repository }}
       MAIN_GUARD_NOTIFY: ${{ vars.MAIN_GUARD_NOTIFY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts/main-guard
           sparse-checkout-cone-mode: false

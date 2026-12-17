@@ -126,9 +126,7 @@ def upsert_subscription(  # noqa: PLR0913
     if status in PREMIUM_STATUSES:
         # Support access is made at the first active subscription and never
         # changed by billing again (0219).
-        from permapress_api.auto_publish.support import (  # noqa: PLC0415
-            create_support_access_if_missing,
-        )
+        from permapress_api.auto_publish.support import create_support_access_if_missing  # noqa: PLC0415
 
         create_support_access_if_missing(wallet)
     return sub
