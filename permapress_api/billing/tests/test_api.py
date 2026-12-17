@@ -205,3 +205,26 @@ def test_checkout_requires_auth(api_client: APIClient) -> None:
         format="json",
     )
     assert res.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("body", ["[]", "null", '"text"'])
+@pytest.mark.parametrize(
+    ("path", "authed"),
+    [
+        ("/api/auth/login", False),
+        ("/api/billing/checkout", True),
+        ("/api/billing/portal", True),
+    ],
+)
+def test_a_body_that_is_not_an_object_is_400(
+    api_client: APIClient,
+    wallet: str,
+    path: str,
+    authed: bool,  # noqa: FBT001
+    body: str,
+) -> None:
+    if authed:
+        api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {sign_billing_jwt(wallet)}")
+    res = api_client.post(path, body, content_type="application/json")
+    assert res.status_code == status.HTTP_400_BAD_REQUEST

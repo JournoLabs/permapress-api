@@ -16,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from permapress_api.auto_publish.models import current_chain_id
+from permapress_api.billing.auth import json_object
 from permapress_api.billing.auth import wallet_from_request
 from permapress_api.billing.entitlement import wallet_is_premium
 from permapress_api.billing.models import Subscription
@@ -168,13 +169,13 @@ class HandleListView(HandlesView):
         if err:
             return err
         assert wallet is not None
-        handle, handle_err = free_handle(request.data.get("handle"))
+        handle, handle_err = free_handle(json_object(request).get("handle"))
         if handle_err:
             return handle_err
         assert handle is not None
         if not wallet_is_premium(wallet) or _used(wallet) >= INCLUDED_WITH_PREMIUM:
             return _purchase_required()
-        target, target_err = check_target(wallet, request.data.get("seedUid"))
+        target, target_err = check_target(wallet, json_object(request).get("seedUid"))
         if target_err:
             return target_err
         assert target is not None
@@ -221,7 +222,7 @@ class HandleDetailView(HandlesView):
         row = _owned(wallet, handle)
         if row.retired_at:
             return error("retired", RETIRED, status.HTTP_409_CONFLICT)
-        target, target_err = check_target(wallet, request.data.get("seedUid"))
+        target, target_err = check_target(wallet, json_object(request).get("seedUid"))
         if target_err:
             return target_err
         assert target is not None

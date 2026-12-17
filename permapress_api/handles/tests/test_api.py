@@ -422,3 +422,22 @@ def test_resolve_another_chains_handle_is_404(handles_on, settings) -> None:
         APIClient().get("/api/handles/kaxline/resolve").status_code
         == status.HTTP_404_NOT_FOUND
     )
+
+
+@pytest.mark.parametrize("body", ["[]", "null"])
+def test_a_claim_body_that_is_not_an_object_is_400(client, premium, body) -> None:
+    res = client.post("/api/handles", body, content_type="application/json")
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.parametrize("body", ["[]", "null"])
+def test_a_point_body_that_is_not_an_object_is_refused(
+    client,
+    premium,
+    fake_chain,
+    body,
+) -> None:
+    _row()
+    res = client.patch("/api/handles/kaxline", body, content_type="application/json")
+    assert res.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert fake_chain.calls == []
