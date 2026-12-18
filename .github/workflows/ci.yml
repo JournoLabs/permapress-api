@@ -101,6 +101,35 @@ jobs:
       - name: Tear down the Stack
         run: docker compose -f docker-compose.local.yml down
 
+  # The production image installs without dev dependencies and runs config.settings.production,
+  # which pytest never loads. This starts its Django, Celery and gunicorn without a database, so a
+  # runtime dependency only dev pulled in fails here instead of on staging.
+  production-image:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code Repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build production Django image
+        uses: docker/bake-action@v7
+        env:
+          # The compose file refuses to parse without it; the build doesn't use it.
+          PERMAPRESS_DOMAIN: example.com
+        with:
+          push: false
+          load: true
+          files: docker-compose.production.yml
+          targets: django
+          set: |
+            django.cache-from=type=gha,scope=django-production
+            django.cache-to=type=gha,scope=django-production,mode=max
+
+      - name: Start Django, Celery and gunicorn under production settings
+        run: scripts/check-production-image permapress_api_production_django
+
   # The Node sidecars' own tests, including feed-ingest's half of the shared SSRF vectors
   # (services/feed-ingest/test/ssrf-vectors.json; pytest runs the Python half).
   sidecars:

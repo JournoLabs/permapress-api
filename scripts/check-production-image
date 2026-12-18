@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Starts the production Django image the way the deploy runs it, minus Postgres and Redis, and
+# fails if any process it starts would exit at startup: a runtime dependency installed only with
+# dev, a settings change that breaks under config.settings.production, a Celery transport that
+# can't import, an ASGI app gunicorn can't load. Tests run in the local image, which has the dev
+# dependencies and other settings, so they can't catch these.
+#
+# Every variable in scripts/required-django-env and scripts/required-postgres-env gets a
+# placeholder, so a setting that needs a variable the lists leave out fails here too. Nothing
+# connects to a database, Redis or any other host.
+#
+#   docker build -f compose/production/django/Dockerfile -t permapress_api_production_django .
+#   scripts/check-production-image permapress_api_production_django
+set -euo pipefail
+
+IMAGE="${1:?usage: check-production-image <image>}"
+SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+
+env_file="$(mktemp)"
+trap 'rm -f "${env_file}"' EXIT
+
+# Names from a required list, without comments, blank lines or the optional marker.
+names() {
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' -e 's/?$//' "$1" | grep -v '^$'
+}
+
+{
+  for name in $(names "${SCRIPTS}/required-django-env") $(names "${SCRIPTS}/required-postgres-env"); do
+    case "${name}" in
+      DJANGO_ADMIN_URL) echo "${name}=check-admin/" ;;
+      REDIS_URL) echo "${name}=redis://redis:6379/0" ;;
+      AUTH_DOMAIN | SEED_GATEWAY_CORS_ORIGINS) echo "${name}=https://app.example.com" ;;
+      POSTGRES_PORT) echo "${name}=5432" ;;
+      # Empty turns Sentry off, as on a box without a DSN; init still checks its options.
+      SENTRY_DSN) echo "${name}=" ;;
+      *) echo "${name}=check-placeholder" ;;
+    esac
+  done
+  echo "DJANGO_SETTINGS_MODULE=config.settings.production"
+  echo "PERMAPRESS_DOMAIN=example.com"
+} >"${env_file}"
+
+# The entrypoint waits for Postgres, so run the checks without it.
+docker run --rm --env-file "${env_file}" --network none --entrypoint bash "${IMAGE}" -c '
+set -euo pipefail
+
+echo "check-production-image: Django system checks under production settings"
+python manage.py check
+
+echo "check-production-image: Celery app, its tasks and its broker transport"
+python - <<"EOF"
+import django
+
+django.setup()
+
+from config.celery_app import app
+
+app.loader.import_default_modules()
+# Resolves the broker transport class (kombu.transport.redis) without connecting.
+transport = app.connection_for_write().transport
+print(f"  broker transport: {type(transport).__module__}")
+wanted = {
+    "permapress_api.auto_publish.tasks.poll_all_feed_pipelines",
+    "permapress_api.auto_publish.tasks.sweep_anchors",
+    "permapress_api.auto_publish.tasks.publish_feed_item",
+}
+missing = sorted(wanted - set(app.tasks))
+if missing:
+    raise SystemExit(f"tasks not registered: {missing}")
+ours = [name for name in app.tasks if name.startswith("permapress_api.")]
+print(f"  {len(ours)} permapress_api tasks registered")
+EOF
+
+echo "check-production-image: gunicorn loads the ASGI app"
+gunicorn config.asgi --chdir=/app -k uvicorn_worker.UvicornWorker --check-config
+
+echo "check-production-image: ok"
+'
