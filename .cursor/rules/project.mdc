@@ -17,7 +17,7 @@ Companion server for the local-first client at `../permapress` ([permapress.xyz]
 ## Does not own
 
 - Drafts, in-app editor, or sealing initiated from the SPA
-- Public page HTML (`../permapress/apps/site`)
+- Public page HTML (`../permapress/apps/reader`)
 - Operator Hyper tunnel serve / desktop Path A sidecar
 
 ## Rules

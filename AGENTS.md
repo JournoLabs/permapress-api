@@ -24,7 +24,7 @@ Server companion to the PermaPress client at [`../permapress`](../permapress)
 ## Product boundary
 
 The client is **local-first**: wallet connect (Thirdweb), drafts, and publish runs (Arweave + EAS)
-happen in the browser or Electron. Public pages are rendered by `apps/site` via
+happen in the browser or Electron. Public pages are rendered by the Reader, `apps/reader`, via
 `@seedprotocol/query`.
 
 **This API handles what cannot stay in the client:**
