@@ -13,7 +13,7 @@ Arweave / EAS). This repo owns accounts that need a durable server, webhooks, po
 | --- | --- |
 | Stripe Checkout / Customer Portal / webhooks | Local drafts or the in-app editor |
 | Premium entitlement for a wallet (and later a publication) | Sealing a post the author already published from the SPA |
-| RSS feed maps → poll → applyMapping → session-key seal | Public page rendering (`apps/site` in the client) |
+| RSS feed maps → poll → applyMapping → session-key seal | Public page rendering (the Reader, `apps/reader`, in the client) |
 | Long-running jobs (Celery): feed poll, ingest, newsletter send later | Mixed-content HTTP from the HTTPS SPA — serve TLS locally too |
 | Seed gateway Hyper Path B proxy (`/api/seed-gateway`) for the hosted SPA | Operator Hyper tunnel serve / desktop Path A sidecar |
 | Internal `feed-ingest` + `feed-publish` sidecars | Traefik-public exposure of those sidecars |
