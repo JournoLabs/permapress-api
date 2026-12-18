@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.14.*"
 
 [[package]]
@@ -1648,6 +1648,7 @@ dependencies = [
     { name = "gunicorn" },
     { name = "hiredis" },
     { name = "httpx" },
+    { name = "packaging" },
     { name = "pillow" },
     { name = "psycopg", extra = ["c", "pool"] },
     { name = "pyjwt" },
@@ -1707,6 +1708,7 @@ requires-dist = [
     { name = "gunicorn", specifier = "==26.2.0" },
     { name = "hiredis", specifier = "==3.5.0" },
     { name = "httpx", specifier = "==0.29.0" },
+    { name = "packaging", specifier = ">=26.3" },
     { name = "pillow", specifier = "==12.3.0" },
     { name = "psycopg", extras = ["c", "pool"], specifier = "==3.3.10" },
     { name = "pyjwt", specifier = ">=2.13.0" },
