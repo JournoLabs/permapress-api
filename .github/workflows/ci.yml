@@ -113,19 +113,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      # Built from the Dockerfile, as docker-compose.production.yml's django service does. Bake
+      # would parse that compose file, whose env files exist only on the box.
       - name: Build production Django image
-        uses: docker/bake-action@v7
-        env:
-          # The compose file refuses to parse without it; the build doesn't use it.
-          PERMAPRESS_DOMAIN: example.com
+        uses: docker/build-push-action@v7
         with:
+          context: .
+          file: compose/production/django/Dockerfile
+          tags: permapress_api_production_django
           push: false
           load: true
-          files: docker-compose.production.yml
-          targets: django
-          set: |
-            django.cache-from=type=gha,scope=django-production
-            django.cache-to=type=gha,scope=django-production,mode=max
+          cache-from: type=gha,scope=django-production
+          cache-to: type=gha,scope=django-production,mode=max
 
       - name: Start Django, Celery and gunicorn under production settings
         run: scripts/check-production-image permapress_api_production_django
