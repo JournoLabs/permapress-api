@@ -258,8 +258,9 @@ applies here as in `permapress`.
   ([0187](../permapress/docs/imprint/decisions/0187-promote-runs-off-github.md)): it checks the
   commit (on `staging`, CI passed, deployed to staging) and 0171's Seed gate through
   `../permapress/scripts/release-gate`, asks for `y`, runs
-  the production deploy for that commit, then `git push origin <sha>:refs/heads/main`
-  (no `--force`). With `--wait` it asks for `y` first, then waits for CI, a staging deploy that
+  the production deploy for that commit, then `git push <remote> <sha>:refs/heads/main`
+  (no `--force`), where `<remote>` is the clone's remote for this repository, whatever its name
+  ([0324](../permapress/docs/imprint/decisions/0324-promote-uses-the-clones-remote-for-this-repository.md)). With `--wait` it asks for `y` first, then waits for CI, a staging deploy that
   is already running and a parked gate before deploying. Agents may run `scripts/promote --check`, which stops before approval. Every
   deploy is one exact commit (`$BOUNDARY_DEPLOY_SHA` on the box), recorded as a GitHub
   Deployment.

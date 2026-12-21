@@ -2,17 +2,23 @@
 # Promote one tested commit to production, then fast-forward main onto it
 # (permapress decisions 0172, 0187). Running this is the production approval.
 #
-#   scripts/promote [--check] [--wait[=<minutes>]] [<commit>]     default commit: origin/staging
+#   scripts/promote [--check] [--wait[=<minutes>]] [<commit>]     default commit: <remote>/staging
 #
-# 1. Eligible: on origin/staging (or an origin/hotfix/* branch), origin/main is its ancestor,
-#    every check run on it passed, and it has a successful `staging` GitHub Deployment.
+# <remote> is this clone's one remote whose URL is JournoLabs/permapress-api, whatever its name
+# (permapress decision 0324). The scripts/promote being run must match <remote>/staging's or the
+# commit's, and the permapress checkout's release gate must match its own public remote's staging.
+#
+# 1. Eligible: on <remote>/staging (or a <remote>/hotfix/* branch), which GitHub's compare
+#    confirms; <remote>/main is its ancestor; a dry-run push of it to main passes this clone's
+#    pre-push hook; every check run on it passed; and it has a successful `staging` GitHub
+#    Deployment.
 # 2. Gates (0171): every @seedprotocol/* in the sidecar lockfiles is a verified build of a commit on
 #    SDK main. Uses ../permapress/scripts/release-gate. The API needs no capabilities from the web.
 # 3. Prints what changes and asks for a typed y on the terminal. --check stops before this.
 # 4. boundary update production vultr --var ref=<sha>, which records the `production` Deployment.
 #    Boundary runs in HOSTING_DIR, the directory that holds the hosting config, which defaults to
-#    this clone's main checkout. Everything else runs against this checkout and its origin.
-# 5. git push origin <sha>:refs/heads/main, without force; then upstream-deployed to permapress.
+#    this clone's main checkout. Everything else runs against this checkout and <remote>.
+# 5. git push <remote> <sha>:refs/heads/main, without force; then upstream-deployed to permapress.
 #
 # --wait asks for the y first, then waits on 1 and 2 instead of refusing: it checks CI and the
 # staging deployment every 30 s and re-runs a parked gate every 2 min, for up to <minutes>
@@ -36,7 +42,7 @@ GATE_POLL_SECONDS=120
 check_only=false
 wait=false
 wait_minutes=120
-target=origin/staging
+target=""
 for arg in "$@"; do
   case "$arg" in
     --check) check_only=true ;;
@@ -58,8 +64,8 @@ refuse() { say "❌ $*" >&2; exit 1; }
 approved=false
 approve() { # $1: what the deploy still waits on, if anything
   say "Changes since main:"
-  git log --oneline "origin/main..$sha" | sed 's/^/   /'
-  git diff --stat "origin/main...$sha" | tail -1 | sed 's/^/  /'
+  git log --oneline "$remote/main..$sha" | sed 's/^/   /'
+  git diff --stat "$remote/main...$sha" | tail -1 | sed 's/^/  /'
   say
 
   [ -r /dev/tty ] || refuse "No terminal to approve on. A person runs promote (0187)."
@@ -73,6 +79,25 @@ for tool in git gh jq node boundary; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH."
 done
 
+# The one remote whose URL is $1 (owner/name): ssh or https, any case, .git optional.
+public_remote() {
+  local want name url found=""
+  want=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  for name in $(git remote); do
+    url=$(git remote get-url "$name" | tr '[:upper:]' '[:lower:]' | sed -E 's#/+$##; s#\.git$##')
+    case "$url" in
+      */"$want" | *:"$want")
+        [ -z "$found" ] || { say "❌ Two remotes are $1: $found and $name." >&2; return 1; }
+        found=$name ;;
+    esac
+  done
+  [ -n "$found" ] || { say "❌ No remote of this clone is $1." >&2; return 1; }
+  say "$found"
+}
+
+# The checkout this script is from, before promote moves to the main checkout.
+script_checkout=$(cd "$(dirname "$0")/.." && pwd)
+
 # Git work runs in the main checkout. Boundary reads the hosting config from HOSTING_DIR, else from
 # the main checkout too, never a worktree.
 checkout=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
@@ -83,31 +108,51 @@ permapress=${PERMAPRESS_DIR:-$(cd "$checkout/../permapress" 2>/dev/null && pwd)}
 gate="$permapress/scripts/release-gate"
 [ -f "$gate/index.mjs" ] || refuse "No release gate at $gate. Set PERMAPRESS_DIR to a permapress checkout that has it."
 
-git fetch --quiet origin
+remote=$(public_remote "$REPO") || exit 1
+git fetch --quiet "$remote"
+target=${target:-$remote/staging}
 sha=$(git rev-parse --verify --quiet "$target^{commit}") || refuse "Unknown commit: $target"
 short=${sha:0:7}
-say "Promoting $short ($(git log -1 --format=%s "$sha"))"
+say "Promoting $short ($(git log -1 --format=%s "$sha")) from $remote"
 say
+
+# What runs is this script and the permapress checkout's gate, so each must be a reviewed copy.
+(cd "$script_checkout" \
+  && { git diff --quiet "$remote/staging" -- scripts/promote || git diff --quiet "$sha" -- scripts/promote; }) \
+  || refuse "This checkout's scripts/promote differs from both $remote/staging's and $short's. Run promote from a checkout that matches one."
+gate_remote=$(cd "$permapress" && public_remote "$UPSTREAM_REPO") || exit 1
+git -C "$permapress" diff --quiet "$gate_remote/staging" -- scripts/release-gate \
+  || refuse "$permapress's scripts/release-gate differs from its $gate_remote/staging. Use a permapress checkout that matches it."
 
 # ---------------------------------------------------------------------------------------------
 # 1. Eligible
 
 on=""
-if git merge-base --is-ancestor "$sha" origin/staging; then
+if git merge-base --is-ancestor "$sha" "$remote/staging"; then
   on=staging
 else
-  on=$(git for-each-ref --format='%(refname:short)' --contains "$sha" 'refs/remotes/origin/hotfix/*' | head -1)
+  on=$(git for-each-ref --format='%(refname:lstrip=3)' --contains "$sha" "refs/remotes/$remote/hotfix/*" | head -1)
 fi
-[ -n "$on" ] || refuse "$short isn't on origin/staging or an origin/hotfix/* branch."
+[ -n "$on" ] || refuse "$short isn't on $remote/staging or a $remote/hotfix/* branch."
+# The remote-tracking refs are this clone's; GitHub's compare is the repository's.
+case "$(gh api "repos/$REPO/compare/$sha...$on" --jq .status 2>/dev/null)" in
+  ahead|identical) ;;
+  *) refuse "GitHub doesn't show $short on $REPO's $on." ;;
+esac
 say "✅ on $on"
 
-git merge-base --is-ancestor origin/main "$sha" \
-  || refuse "origin/main isn't an ancestor of $short, so main can't fast-forward to it."
-if [ "$(git rev-parse origin/main)" = "$sha" ]; then
+git merge-base --is-ancestor "$remote/main" "$sha" \
+  || refuse "$remote/main isn't an ancestor of $short, so main can't fast-forward to it."
+if [ "$(git rev-parse "$remote/main")" = "$sha" ]; then
   say "Nothing to promote: main is already $short."
   exit 0
 fi
 say "✅ main is its ancestor"
+
+# Step 5's push, tried now: a hook that would refuse it must stop promote before production changes.
+PROMOTE_SHA=$sha git push --dry-run --quiet "$remote" "$sha:refs/heads/main" \
+  || refuse "This clone's pre-push hook refuses moving main to $short, so promote would deploy and then not move main."
+say "✅ the push to main is allowed"
 
 # --wait takes the approval now, so the deploy can follow the wait without anyone at the terminal.
 if $wait && ! $check_only; then
@@ -215,7 +260,7 @@ $approved || approve ""
 # ---------------------------------------------------------------------------------------------
 # 4. Deploy. Boundary records the production Deployment and its status.
 
-(cd "$hosting" && boundary update production vultr --var "ref=$sha") || refuse "Deploy failed. main stays at $(git rev-parse --short origin/main)."
+(cd "$hosting" && boundary update production vultr --var "ref=$sha") || refuse "Deploy failed. main stays at $(git rev-parse --short "$remote/main")."
 
 ok=false
 for id in $(gh api "repos/$REPO/deployments?environment=production&sha=$sha" --jq '.[].id'); do
@@ -227,8 +272,8 @@ $ok || refuse "Boundary finished, but there's no successful production Deploymen
 # ---------------------------------------------------------------------------------------------
 # 5. Fast-forward main, then tell permapress
 
-PROMOTE_SHA=$sha git push origin "$sha:refs/heads/main" \
-  || refuse "Production runs $short, but main didn't move. Fix the cause and run: PROMOTE_SHA=$sha git push origin $sha:refs/heads/main"
+PROMOTE_SHA=$sha git push "$remote" "$sha:refs/heads/main" \
+  || refuse "Production runs $short, but main didn't move. Fix the cause and run: PROMOTE_SHA=$sha git push $remote $sha:refs/heads/main"
 say "✅ main is $short"
 
 gh api "repos/$UPSTREAM_REPO/dispatches" -f event_type=upstream-deployed \
