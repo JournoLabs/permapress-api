@@ -223,6 +223,33 @@ test('a fresh publish under the key is a 200 sealed', async () => {
   assert.deepEqual(answer, { status: 200, body: { outcome: 'sealed', seedUid: UID } })
 })
 
+test('a fresh seal answers bytesSent', async () => {
+  const answer = await publishUnderKey({
+    publish: async () => ({ seedUid: UID }),
+    find: async () => assert.fail('no lookup for a fresh publish'),
+    sender: SENDER,
+    nonceKey: 'run:7:1',
+    fromBlock: 40n,
+    bytesSent: 1234,
+  })
+  assert.deepEqual(answer, { status: 200, body: { outcome: 'sealed', seedUid: UID, bytesSent: 1234 } })
+})
+
+test('a spent key answers without bytesSent', async () => {
+  const answer = await publishUnderKey({
+    publish: async () => {
+      throw nonceKeyError('NONCE_KEY_SPENT')
+    },
+    find: async () => ({ sequence: 1n, userOp: { transactionHash: TX, success: true, seedUids: [UID] } }),
+    sender: SENDER,
+    nonceKey: 'run:7:1',
+    fromBlock: 40n,
+    bytesSent: 1234,
+  })
+  assert.equal(answer.status, 200)
+  assert.equal('bytesSent' in answer.body, false)
+})
+
 test('a spent key that sealed answers 200 with the landed Seed uid', async () => {
   const answer = await publishUnderKey({
     publish: async () => {

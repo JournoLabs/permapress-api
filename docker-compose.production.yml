@@ -34,6 +34,8 @@ services:
       PERMAPRESS_DOMAIN: "${PERMAPRESS_DOMAIN:?PERMAPRESS_DOMAIN is unset; run boundary update or set it in .env}"
       FEED_INGEST_URL: "http://feed-ingest:1986"
       FEED_PUBLISH_URL: "http://feed-publish:1987"
+      # The fixture sites, as feed-ingest has them: migration_dry_run reads only these.
+      FEED_INGEST_ALLOW_HOSTS: "fixtures.${PERMAPRESS_DOMAIN},ghost.fixtures.${PERMAPRESS_DOMAIN},substack.fixtures.${PERMAPRESS_DOMAIN},wordpress.fixtures.${PERMAPRESS_DOMAIN},plain.fixtures.${PERMAPRESS_DOMAIN}"
       # The deployed commit, its version and Seed SDK, for /health. update.sh writes
       # them to .env.
       DEPLOY_SHA: "${DEPLOY_SHA:-}"
@@ -103,6 +105,10 @@ services:
         # leaving through the host's public IP.
         aliases:
           - fixtures.${PERMAPRESS_DOMAIN}
+          - ghost.fixtures.${PERMAPRESS_DOMAIN}
+          - substack.fixtures.${PERMAPRESS_DOMAIN}
+          - wordpress.fixtures.${PERMAPRESS_DOMAIN}
+          - plain.fixtures.${PERMAPRESS_DOMAIN}
     labels:
       - "traefik.enable=true"
 
@@ -246,7 +252,7 @@ services:
       FEED_INGEST_PORT: "1986"
       # The fixture resolves to Traefik's container address through its network
       # alias, which the outbound guard refuses for every other host (src/ssrf.js).
-      FEED_INGEST_ALLOW_HOSTS: "fixtures.${PERMAPRESS_DOMAIN}"
+      FEED_INGEST_ALLOW_HOSTS: "fixtures.${PERMAPRESS_DOMAIN},ghost.fixtures.${PERMAPRESS_DOMAIN},substack.fixtures.${PERMAPRESS_DOMAIN},wordpress.fixtures.${PERMAPRESS_DOMAIN},plain.fixtures.${PERMAPRESS_DOMAIN}"
     expose:
       - "1986"
     networks:
@@ -290,6 +296,8 @@ services:
       - production_feed_fixture:/var/lib/feed-fixture
     environment:
       FEED_FIXTURE_BASE_URL: "https://fixtures.${PERMAPRESS_DOMAIN}"
+      # Generated sites for archive migration, one per host (services/feed-fixture README).
+      FEED_FIXTURE_SITES: "ghost=ghost.fixtures.${PERMAPRESS_DOMAIN},substack=substack.fixtures.${PERMAPRESS_DOMAIN},wordpress=wordpress.fixtures.${PERMAPRESS_DOMAIN},plain=plain.fixtures.${PERMAPRESS_DOMAIN}"
     expose:
       - "1988"
     networks:
@@ -309,3 +317,19 @@ services:
       - "traefik.http.routers.feed-fixture.tls.certresolver=letsencrypt"
       - "traefik.http.routers.feed-fixture.service=feed-fixture"
       - "traefik.http.routers.feed-fixture.middlewares=admin-auth"
+
+      # Site hosts: every GET is open except the staff routes under /_ (truth, control).
+      - "traefik.http.routers.feed-fixture-sites-read.rule=(Host(`ghost.fixtures.${PERMAPRESS_DOMAIN}`) || Host(`substack.fixtures.${PERMAPRESS_DOMAIN}`) || Host(`wordpress.fixtures.${PERMAPRESS_DOMAIN}`) || Host(`plain.fixtures.${PERMAPRESS_DOMAIN}`)) && (Method(`GET`) || Method(`HEAD`)) && !PathPrefix(`/_`)"
+      - "traefik.http.routers.feed-fixture-sites-read.entrypoints=websecure"
+      - "traefik.http.routers.feed-fixture-sites-read.priority=120"
+      - "traefik.http.routers.feed-fixture-sites-read.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.feed-fixture-sites-read.service=feed-fixture"
+
+      - "traefik.http.routers.feed-fixture-sites.rule=Host(`ghost.fixtures.${PERMAPRESS_DOMAIN}`) || Host(`substack.fixtures.${PERMAPRESS_DOMAIN}`) || Host(`wordpress.fixtures.${PERMAPRESS_DOMAIN}`) || Host(`plain.fixtures.${PERMAPRESS_DOMAIN}`)"
+      - "traefik.http.routers.feed-fixture-sites.entrypoints=websecure"
+      - "traefik.http.routers.feed-fixture-sites.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.feed-fixture-sites.service=feed-fixture"
+      - "traefik.http.routers.feed-fixture-sites.middlewares=admin-auth"
+      # Below the read router: unset, Traefik ranks a router by its rule's length, and
+      # this one is longer than the read rule's 120, so every request would need a login.
+      - "traefik.http.routers.feed-fixture-sites.priority=10"

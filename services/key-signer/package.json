@@ -1,0 +1,22 @@
+{
+  "name": "@permapress/key-signer",
+  "private": true,
+  "license": "MIT",
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-kms": "^3.1193.0",
+    "viem": "^2.31.0"
+  },
+  "devDependencies": {
+    "@noble/curves": "^1.9.0",
+    "@seedprotocol/publish": "0.8.4"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

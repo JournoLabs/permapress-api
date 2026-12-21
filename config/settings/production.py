@@ -2,6 +2,7 @@
 import logging
 
 import sentry_sdk
+from django.core.exceptions import ImproperlyConfigured
 from sentry_sdk.integrations.celery import CeleryIntegration
 from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -22,6 +23,25 @@ SECRET_KEY = env("DJANGO_SECRET_KEY")
 # No dev default: support tokens act for owners, so they are refused until this is
 # set (auto_publish.support), and a deploy without it still starts.
 SUPPORT_JWT_SECRET = env("SUPPORT_JWT_SECRET", default="")
+
+# The key signer (services/key-signer). Until KEY_SIGNER_REQUIRED is on, an unset
+# KEY_SIGNER_URL makes local session keys; once every environment has the signer, it's
+# turned on so a missing variable stops startup instead of quietly making local keys.
+KEY_SIGNER_REQUIRED = env.bool("KEY_SIGNER_REQUIRED", default=False)
+if KEY_SIGNER_REQUIRED:
+    _missing = [
+        name
+        for name in (
+            "KEY_SIGNER_URL",
+            "KEY_SIGNER_REGION",
+            "KEY_SIGNER_CREATE_ACCESS_KEY_ID",
+            "KEY_SIGNER_CREATE_SECRET_ACCESS_KEY",
+        )
+        if not env(name, default="")
+    ]
+    if _missing:
+        msg = f"KEY_SIGNER_REQUIRED is on but {', '.join(_missing)} is unset"
+        raise ImproperlyConfigured(msg)
 # https://docs.djangoproject.com/en/dev/ref/settings/#allowed-hosts
 ALLOWED_HOSTS = env.list(
     "DJANGO_ALLOWED_HOSTS",
@@ -30,6 +50,11 @@ ALLOWED_HOSTS = env.list(
         f"flower.{PERMAPRESS_DOMAIN}",
         f"traefik.{PERMAPRESS_DOMAIN}",
         f"fixtures.{PERMAPRESS_DOMAIN}",
+        # Archive migration site fixtures; ForwardAuth sees their Host on /_ routes.
+        f"ghost.fixtures.{PERMAPRESS_DOMAIN}",
+        f"substack.fixtures.{PERMAPRESS_DOMAIN}",
+        f"wordpress.fixtures.{PERMAPRESS_DOMAIN}",
+        f"plain.fixtures.{PERMAPRESS_DOMAIN}",
     ],
 )
 CSRF_TRUSTED_ORIGINS = env.list(

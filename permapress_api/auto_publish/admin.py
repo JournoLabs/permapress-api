@@ -3,8 +3,10 @@ from __future__ import annotations
 from django import forms
 from django.contrib import admin
 from django.contrib import messages
+from django.db import transaction
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.html import format_html_join
 
@@ -13,12 +15,17 @@ from permapress_api.auto_publish.grants import revoke_for_exposure
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
+from permapress_api.auto_publish.models import Migration
+from permapress_api.auto_publish.models import MigrationApproval
+from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.models import PublishAutomationGrant
 from permapress_api.auto_publish.models import SessionKeyRemoval
 from permapress_api.auto_publish.models import SupportAccess
 from permapress_api.auto_publish.models import SupportAccessChange
 from permapress_api.auto_publish.models import SupportRequest
 from permapress_api.auto_publish.services import feed_label
+from permapress_api.auto_publish.site_migration.discovery import start_discovery
+from permapress_api.auto_publish.site_migration.views import counts
 from permapress_api.auto_publish.support import SWITCHES
 from permapress_api.auto_publish.support import support_access_for
 from permapress_api.auto_publish.support import update_support_access
@@ -182,7 +189,7 @@ class PublishAutomationGrantAdmin(admin.ModelAdmin):
         "session_key_address",
         "authorization_uid",
     )
-    readonly_fields = ("session_key_private_key_encrypted",)
+    readonly_fields = ("session_key_private_key_encrypted", "key_id")
     actions = ("ask_owner_to_remove_key",)
 
     @admin.action(
@@ -583,3 +590,109 @@ class SupportRequestAdmin(admin.ModelAdmin):
             request,
             f"Withdrew {count} request{'s' if count != 1 else ''}.",
         )
+
+
+@admin.register(Migration)
+class MigrationAdmin(ReadOnlyAdmin):
+    list_display = (
+        "id",
+        "scope",
+        "wallet_address",
+        "status",
+        "linkback_state",
+        "platform",
+        "dry_run",
+        "created_at",
+    )
+    list_filter = ("status", "linkback_state", "platform", "dry_run")
+    search_fields = ("scope", "source_url", "wallet_address", "publication_seed_uid")
+    readonly_fields = ("candidate_counts",)
+
+    @admin.display(description="Candidates")
+    def candidate_counts(self, obj: Migration) -> str:
+        c = counts(obj)
+        url = (
+            reverse("admin:auto_publish_migrationcandidate_changelist")
+            + f"?migration__id__exact={obj.pk}"
+        )
+        parts = [
+            ("found", c["found"]),
+            ("inspected", c["inspected"]),
+            *sorted(c["excluded"].items()),
+        ]
+        return format_html(
+            '<a href="{}">{} candidates</a>: {}',
+            url,
+            c["total"],
+            ", ".join(f"{name or 'excluded'} {n}" for name, n in parts),
+        )
+
+    actions = ("start_discovery_again", "inspect_unreadable_again")
+
+    @admin.action(description="Start discovery again")
+    def start_discovery_again(self, request, queryset) -> None:
+        """A discovery that failed, on a site whose link-back passed: read it again."""
+        started = 0
+        for m in queryset.filter(
+            status=Migration.Status.FAILED,
+            linkback_state=Migration.LinkbackState.PASSED,
+        ):
+            m.failure = ""
+            m.save(update_fields=["failure", "updated_at"])
+            start_discovery(m)
+            started += 1
+        self.message_user(request, f"Started discovery again for {started}.")
+
+    @admin.action(description="Inspect unreadable again")
+    def inspect_unreadable_again(self, request, queryset) -> None:
+        """A ready Re-publish's unreadable pages back to found, and Inspect queued."""
+        from permapress_api.auto_publish import tasks  # noqa: PLC0415
+
+        queued = 0
+        for m in queryset.filter(status=Migration.Status.READY):
+            with transaction.atomic():
+                m.candidates.filter(
+                    state=MigrationCandidate.State.EXCLUDED,
+                    excluded_reason=MigrationCandidate.Reason.UNREADABLE,
+                ).update(
+                    state=MigrationCandidate.State.FOUND,
+                    excluded_reason=MigrationCandidate.Reason.NONE,
+                    inspect_tries=0,
+                    inspect_error="",
+                    inspected_at=None,
+                )
+                moved = Migration.objects.filter(
+                    pk=m.pk,
+                    status=Migration.Status.READY,
+                ).update(status=Migration.Status.INSPECTING, updated_at=timezone.now())
+            if moved:
+                tasks.inspect_migration.delay(m.pk)
+                queued += 1
+        self.message_user(request, f"Queued Inspect again for {queued}.")
+
+
+@admin.register(MigrationApproval)
+class MigrationApprovalAdmin(ReadOnlyAdmin):
+    list_display = ("id", "migration", "list_hash", "signer", "issued_at", "created_at")
+    list_filter = ("created_at",)
+    search_fields = ("list_hash", "signer")
+    list_select_related = ("migration",)
+    raw_id_fields = ("migration",)
+
+
+@admin.register(MigrationCandidate)
+class MigrationCandidateAdmin(ReadOnlyAdmin):
+    list_display = (
+        "id",
+        "migration",
+        "canonical_url",
+        "state",
+        "excluded_reason",
+        "access",
+        "discovered_by",
+        "date_published",
+    )
+    list_filter = ("state", "excluded_reason", "access", "discovered_by")
+    search_fields = ("url", "canonical_url", "title")
+    list_select_related = ("migration",)
+    raw_id_fields = ("migration", "duplicate_of_run", "duplicate_of_candidate", "run")

@@ -15,6 +15,8 @@ repos:
       - id: check-toml
       - id: check-xml
       - id: check-yaml
+        # CloudFormation's !Ref / !GetAtt tags (services/key-signer/template.yaml); syntax only.
+        args: [--unsafe]
       - id: debug-statements
       - id: check-builtin-literals
       - id: check-case-conflict

@@ -2,6 +2,7 @@ import { fetchPage } from './fetchPage.js'
 import { JSDOM } from 'jsdom'
 import { extractPageImages, processHtml } from './extractArticle.js'
 import { materializeImages } from './materializeImages.js'
+import { ARCHIVE_UA } from './fetchText.js'
 import { assertSafeHttpUrl } from './ssrf.js'
 
 function withMetadata(out, metadata) {
@@ -23,14 +24,19 @@ function withMetadata(out, metadata) {
  *
  * With `allowEmpty`, a page whose body can't be extracted returns `html: ''` and the page's own
  * metadata instead of a 422 (portfolio resolve: a player page, or a paywall's teaser shell).
+ * With `archive`, the page is read as Re-publish reads it, under `ARCHIVE_UA`, which the
+ * site's robots.txt names.
  *
  * @param {string} url
- * @param {{ allowEmpty?: boolean }} [opts]
+ * @param {{ allowEmpty?: boolean, archive?: boolean }} [opts]
  * @returns {Promise<{ html: string, finalUrl: string, title?: string, summary?: string, featureImageUrl?: string, siteName?: string, datePublished?: string, ogType?: string, jsonLdTypes?: string[], icons?: Array<{ url: string, sizes?: string }>, manifestUrl?: string }>}
  */
 export async function extractFromUrl(url, opts = {}) {
   assertSafeHttpUrl(url)
-  const { html: rawHtml, finalUrl } = await fetchPage(url)
+  const { html: rawHtml, finalUrl } = await fetchPage(
+    url,
+    opts.archive ? { userAgent: ARCHIVE_UA } : {},
+  )
   let processed
   try {
     processed = processHtml(rawHtml, finalUrl)

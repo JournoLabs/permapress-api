@@ -6,10 +6,12 @@ import re
 import uuid
 from datetime import datetime
 from datetime import timedelta
+from typing import TYPE_CHECKING
 from typing import Any
 from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import IntegrityError
 from django.db import transaction
 from django.db.models import F
@@ -39,9 +41,9 @@ from permapress_api.auto_publish.constants import REQUIRED_POST_TARGETS
 from permapress_api.auto_publish.derive_assemble import apply_derive_assemble
 from permapress_api.auto_publish.derive_assemble import source_value
 from permapress_api.auto_publish.derive_assemble import with_item_date
-from permapress_api.auto_publish.grants import decrypted_session_key
 from permapress_api.auto_publish.grants import get_grant_for_wallet
 from permapress_api.auto_publish.grants import is_grant_active
+from permapress_api.auto_publish.grants import session_key_for_publish
 from permapress_api.auto_publish.ingest_client import apply_mapping
 from permapress_api.auto_publish.ingest_client import classify_url
 from permapress_api.auto_publish.ingest_client import extract_article
@@ -51,6 +53,8 @@ from permapress_api.auto_publish.ingest_client import parse_feed_xml
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
+from permapress_api.auto_publish.models import Migration
+from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.models import current_chain_id
 from permapress_api.auto_publish.publish_client import lookup_nonce_key
 from permapress_api.auto_publish.publish_client import publish_property_bag
@@ -60,6 +64,9 @@ from permapress_api.auto_publish.publish_when import item_matches_when
 from permapress_api.auto_publish.publish_when import parse_publish_when
 from permapress_api.billing.entitlement import subscription_has_ended
 from permapress_api.billing.entitlement import wallet_is_premium
+
+if TYPE_CHECKING:
+    from django.db.models import QuerySet
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +207,28 @@ def normalize_mapping_document(doc: dict[str, Any]) -> dict[str, Any]:
     return {**doc, "mappings": cleaned}
 
 
+def _without_lookup_entries(doc: Any) -> Any:
+    if not isinstance(doc, dict):
+        return doc
+    doc = normalize_mapping_document(doc)
+    mappings = doc.get("mappings")
+    if not isinstance(mappings, list):
+        return doc
+    out = [
+        {**edge, "lookup": {**edge["lookup"], "entries": None}}
+        if isinstance(edge, dict) and isinstance(edge.get("lookup"), dict)
+        else edge
+        for edge in mappings
+    ]
+    return {**doc, "mappings": out}
+
+
+def mapping_changed(before: Any, after: Any) -> bool:
+    """Whether a save changes the map. The authors entries alone are not a map edit
+    (0185): Assign writes them on a running feed and a running Re-publish."""
+    return _without_lookup_entries(before) != _without_lookup_entries(after)
+
+
 def validate_mapping_document(raw: Any) -> dict[str, Any] | None:  # noqa: PLR0911
     if not isinstance(raw, dict):
         return None
@@ -295,6 +324,27 @@ def _support_changed_at(pipeline: FeedPipeline) -> str | None:
     return last.isoformat() if last else None
 
 
+MIGRATION_FINISHED = (
+    Migration.Status.DONE,
+    Migration.Status.CANCELLED,
+    Migration.Status.FAILED,
+)
+
+
+def _republish_on(pipeline: FeedPipeline) -> dict[str, Any] | None:
+    """The newest Re-publish on the pipeline that isn't finished, so the list can say
+    why a pipeline that is off is there."""
+    m = (
+        Migration.objects.filter(pipeline=pipeline)
+        .exclude(status__in=MIGRATION_FINISHED)
+        .order_by("-created_at", "-pk")
+        .first()
+    )
+    if m is None:
+        return None
+    return {"id": m.pk, "status": m.status, "pausedReason": m.paused_reason or None}
+
+
 def pipeline_to_dict(pipeline: FeedPipeline) -> dict[str, Any]:
     mapping_document = pipeline.mapping_document
     if isinstance(mapping_document, dict):
@@ -303,7 +353,8 @@ def pipeline_to_dict(pipeline: FeedPipeline) -> dict[str, Any]:
         "id": pipeline.id,
         "publicationSeedUid": pipeline.publication_seed_uid,
         "publicationName": pipeline.publication_name or None,
-        "feedUrl": pipeline.feed_url,
+        # Null for a Re-publish's pipeline on a site with no feed.
+        "feedUrl": pipeline.feed_url or None,
         "mappingDocument": mapping_document,
         "publishWhen": parse_publish_when(pipeline.publish_when)
         if pipeline.publish_when
@@ -336,6 +387,7 @@ def pipeline_to_dict(pipeline: FeedPipeline) -> dict[str, Any]:
         .count(),
         "pollIntervalMinutes": poll_interval_minutes(),
         "checkCooldownSeconds": check_cooldown_seconds(),
+        "republish": _republish_on(pipeline),
     }
 
 
@@ -352,6 +404,7 @@ def run_to_dict(run: FeedItemRun) -> dict[str, Any]:
         "queuedAt": run.queued_at.isoformat() if run.queued_at else None,
         "publishingAt": run.publishing_at.isoformat() if run.publishing_at else None,
         "needsCheck": run.needs_check,
+        "migrationId": run.migration_id,
     }
 
 
@@ -432,11 +485,15 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
     bag: dict[str, Any],
     raw_item: dict[str, Any],
     mapping_document: dict[str, Any],
+    prefetched: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Apply FieldMapping.resolve extract|file edges (0114).
     Lookup edges are applied by the ingest sidecar (mapping 0.7 sync apply).
     Raises ValueError with a run sentence on failure / type mismatch.
+
+    `prefetched` maps a page URL to an extract body already read (a Re-publish post,
+    read at its turn): an extract edge on that URL uses it instead of fetching again.
     """
     doc = normalize_mapping_document(mapping_document)
     mappings = doc.get("mappings")
@@ -474,6 +531,10 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
             if property_name != "html":
                 msg = "Extract resolve only maps onto html."
                 raise ValueError(msg)
+            ready = (prefetched or {}).get(page_url)
+            if ready is not None and isinstance(ready.get("html"), str):
+                bag["html"] = ready["html"]
+                continue
             try:
                 classified = classify_url(page_url)
             except Exception as exc:
@@ -566,44 +627,63 @@ def turn_off_for_ended_subscription(wallet: str) -> list[int]:
     is claimed with a conditional update, so when the webhook and a poll race,
     only one of them counts a pipeline and the email goes out once.
     """
+    from permapress_api.auto_publish.site_migration.control import pause  # noqa: PLC0415
+
     wallet = wallet.lower()
     now = timezone.now()
-    candidates = list(
-        FeedPipeline.objects.on_this_chain()
-        .filter(wallet_address=wallet, enabled=True)
-        .values_list("pk", flat=True),
-    )
-    turned_off = [
-        pk
-        for pk in candidates
-        if FeedPipeline.objects.filter(pk=pk, enabled=True).update(
-            enabled=False,
-            off_reason=OFF_PREMIUM_ENDED,
-            turned_off_at=now,
+    with transaction.atomic():
+        candidates = list(
+            FeedPipeline.objects.on_this_chain()
+            .filter(wallet_address=wallet, enabled=True)
+            .values_list("pk", flat=True),
         )
-    ]
-    if turned_off:
-        logger.info(
-            "Premium ended for %s: turned off %d pipeline(s)",
-            wallet,
-            len(turned_off),
-        )
-        from permapress_api.auto_publish.tasks import send_premium_ended_email  # noqa: PLC0415
+        turned_off = [
+            pk
+            for pk in candidates
+            if FeedPipeline.objects.filter(pk=pk, enabled=True).update(
+                enabled=False,
+                off_reason=OFF_PREMIUM_ENDED,
+                turned_off_at=now,
+            )
+        ]
+        # Its running Re-publishes pause, each claimed the same way, so it's named once.
+        paused = [
+            m.pk
+            for m in Migration.objects.on_this_chain()
+            .filter(wallet_address=wallet, status=Migration.Status.RUNNING)
+            .order_by("pk")
+            if pause(m, Migration.PausedReason.PREMIUM_ENDED)
+        ]
+        if turned_off or paused:
+            logger.info(
+                "Premium ended for %s: %d pipeline(s) off, %d Re-publish(es) paused",
+                wallet,
+                len(turned_off),
+                len(paused),
+            )
+            from permapress_api.auto_publish.tasks import send_premium_ended_email  # noqa: PLC0415
 
-        transaction.on_commit(
-            lambda: send_premium_ended_email.delay(
-                wallet=wallet,
-                pipeline_ids=turned_off,
-            ),
-        )
+            kwargs: dict[str, Any] = {"wallet": wallet, "pipeline_ids": turned_off}
+            if paused:
+                kwargs["migration_ids"] = paused
+            transaction.on_commit(lambda: send_premium_ended_email.delay(**kwargs))
     return turned_off
 
 
-def premium_ended_email_context(pipeline_ids: list[int]) -> dict[str, Any]:
+def premium_ended_email_context(
+    pipeline_ids: list[int],
+    migration_ids: list[int] | None = None,
+) -> dict[str, Any]:
     """
     Five or fewer feeds are all named. Six or more: the three with the newest
-    runs, then "And {n - 3} more" (0222).
+    runs, then "And {n - 3} more" (0222). Paused Re-publishes follow, each named.
     """
+    from permapress_api.auto_publish.site_migration.urls import site_label  # noqa: PLC0415
+
+    republishes = [
+        f"Re-publish from {site_label(m.scope)}"
+        for m in Migration.objects.filter(pk__in=migration_ids or []).order_by("pk")
+    ]
     pipelines = list(
         FeedPipeline.objects.filter(pk__in=pipeline_ids)
         .annotate(latest_run=Max("runs__created_at"))
@@ -619,11 +699,18 @@ def premium_ended_email_context(pipeline_ids: list[int]) -> dict[str, Any]:
         (p.turned_off_at for p in pipelines if p.turned_off_at),
         default=timezone.now(),
     )
+    phrases = []
+    if count:
+        phrases.append(f"{count} Auto-publish {'feed' if count == 1 else 'feeds'}")
+    if republishes:
+        n = len(republishes)
+        phrases.append(f"{n} {'Re-publish' if n == 1 else 'Re-publishes'}")
     return {
         "ended_on": dateformat.format(ended_at, "j M Y"),
-        "count_phrase": f"{count} Auto-publish {'feed' if count == 1 else 'feeds'}",
+        "count_phrase": " and ".join(phrases),
         "feeds": [feed_label(p) for p in named],
         "more_count": count - len(named),
+        "republishes": republishes,
         "auto_publish_url": f"{settings.AUTH_DOMAIN.rstrip('/')}/auto-publish",
     }
 
@@ -661,15 +748,22 @@ def poll_pipeline(pipeline: FeedPipeline) -> int:
     if _skip_without_premium(pipeline):
         return 0
 
+    from permapress_api.auto_publish.site_migration.ticker import held_by_republish  # noqa: PLC0415
+    from permapress_api.auto_publish.site_migration.ticker import migrated_urls  # noqa: PLC0415
+
     created = 0
     baseline = set(pipeline.baseline_item_keys or [])
     try:
         xml = fetch_feed_xml(pipeline.feed_url)
         items = parse_feed_xml(xml)
+        # A post a Re-publish run holds is left to that run (either side, once).
+        migrated = migrated_urls(pipeline)
         for item in items:
             if not isinstance(item, dict):
                 continue
-            if not item_matches_when(pipeline.publish_when, item):
+            if not item_matches_when(pipeline.publish_when, item) or (
+                migrated and held_by_republish(item, migrated)
+            ):
                 continue
             key = item_key_for(item)
             if key in baseline:
@@ -768,14 +862,21 @@ def feed_item_keys(feed_url: str) -> list[str]:
 def compose_property_bag(
     pipeline: FeedPipeline,
     raw_item: dict[str, Any],
+    *,
+    migration: Migration | None = None,
+    prefetched: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Apply saved map + resolve overlays (same path as production ingest)."""
+    """Apply saved map + resolve overlays (same path as production ingest).
+
+    A Re-publish's post maps under the Re-publish's author rule, and reuses the page
+    it read at its turn (`prefetched`).
+    """
     mapping_document = normalize_mapping_document(
         pipeline.mapping_document
         if isinstance(pipeline.mapping_document, dict)
         else {"version": 1, "sourceKind": "rss", "mappings": []},
     )
-    authors = item_author(pipeline, raw_item, mapping_document)
+    authors = item_author(pipeline, raw_item, mapping_document, migration)
     bag = apply_mapping(
         raw_item=raw_item,
         mapping_document=mapping_document,
@@ -785,7 +886,7 @@ def compose_property_bag(
     bag["publication"] = pipeline.publication_seed_uid
     # The sidecar matches lookup entries exactly; the authors step is the authority.
     bag = apply_author_resolution(bag, authors)
-    bag = apply_resolve_mappings(bag, raw_item, mapping_document)
+    bag = apply_resolve_mappings(bag, raw_item, mapping_document, prefetched)
     bag = with_item_date(bag, raw_item)
     # Derive / assemble last: they read the title and body the steps above produced.
     return apply_derive_assemble(bag, raw_item, mapping_document, authors.byline)
@@ -795,15 +896,20 @@ def item_author(
     pipeline: FeedPipeline,
     raw_item: dict[str, Any],
     mapping_document: dict[str, Any],
+    migration: Migration | None = None,
 ) -> AuthorResolution:
-    """Who this item names, under the pipeline's choice for a name nobody assigned."""
+    """Who this item names, under the choice for a name nobody assigned: the
+    Re-publish's own for its posts when it has one, otherwise the pipeline's."""
     edge = authors_mapping(mapping_document)
+    rule: Any = pipeline
+    if migration is not None and migration.unassigned_author:
+        rule = migration
     return resolve_item_author(
         item_name=source_value(raw_item, edge.get("sourceId")) if edge else "",
         mapping_document=mapping_document,
-        unassigned=pipeline.unassigned_author or UNASSIGNED_HOLD,
-        unassigned_ref=pipeline.unassigned_author_ref,
-        unassigned_name=pipeline.unassigned_author_name,
+        unassigned=rule.unassigned_author or UNASSIGNED_HOLD,
+        unassigned_ref=rule.unassigned_author_ref,
+        unassigned_name=rule.unassigned_author_name,
     )
 
 
@@ -820,31 +926,64 @@ def set_author_entries(pipeline: FeedPipeline, raw_entries: Any) -> None:
     pipeline.save(update_fields=["mapping_document"])
 
 
-def release_held_author(pipeline: FeedPipeline, held_author: str) -> list[FeedItemRun]:
+def release_held_author(
+    pipeline: FeedPipeline,
+    held_author: str,
+    *,
+    include_migration_runs: bool = True,
+) -> list[FeedItemRun]:
     """Try again every run held for this name that the pipeline can now publish.
 
     Only when the author asks (0248). Each joins the publish queue, oldest first.
     A run is held for the name when its `held_author` is that name or its item's
     name splits to a part with it (0245). One still missing another part is not
     tried again: it stays held, now on that part.
+
+    A feed run needs the pipeline on; a Re-publish run needs its Re-publish running
+    or done, and is left out for support (``include_migration_runs=False``). Refused
+    when none may go and some are held for the name, or the pipeline is off.
     """
-    if not pipeline.enabled:
-        msg = "Turn the automation on to try these items again."
-        raise RetryRefusedError(msg)
+    from permapress_api.auto_publish.site_migration.runs import RELEASABLE  # noqa: PLC0415
+
     key = author_key(held_author)
     mapping_document = pipeline_mapping_document(pipeline)
     released = []
     held = (
         FeedItemRun.objects.filter(pipeline=pipeline, status=FeedItemRun.Status.HELD)
         .exclude(held_author="")
+        .select_related("migration")
         .order_by("created_at", "id")
     )
+    matched: list[FeedItemRun] = []
+    left_out = False
     for run in held:
-        authors = item_author(pipeline, run.raw_item, mapping_document)
+        authors = item_author(pipeline, run.raw_item, mapping_document, run.migration)
         if author_key(run.held_author) != key and key not in {
             author_key(part) for part in authors.parts
         }:
             continue
+        if run.migration_id and not include_migration_runs:
+            left_out = True
+            continue
+        matched.append(run)
+    if left_out and not matched:
+        msg = "Support can't try a Re-publish post again."
+        raise SupportRepublishRefusedError(msg)
+    allowed = [
+        run
+        for run in matched
+        if (
+            run.migration.status in RELEASABLE
+            if run.migration is not None
+            else pipeline.enabled
+        )
+    ]
+    # With the pipeline off, Release still answers 409 unless a Re-publish run may go.
+    if not allowed and (matched or not pipeline.enabled):
+        msg = "Turn the automation on to try these items again."
+        raise RetryRefusedError(msg)
+    for run in allowed:
+        authors = item_author(pipeline, run.raw_item, mapping_document, run.migration)
         if authors.held:
             if author_key(authors.held_author) != author_key(run.held_author):
                 run.held_author = authors.held_author
@@ -950,27 +1089,34 @@ IN_FLIGHT_STATUSES = frozenset(
 IN_FLIGHT_GRACE_SECONDS = PUBLISH_TASK_HARD_LIMIT - PUBLISH_TIMEOUT_SECONDS + 60
 
 
+def moved_recently(qs: QuerySet[FeedItemRun]) -> QuerySet[FeedItemRun]:
+    """The runs that queued or started publishing inside the publish timeout and its
+    grace. A run a dead worker left behind drops out once that has passed (0263)."""
+    limit = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS) + IN_FLIGHT_GRACE_SECONDS
+    return qs.annotate(
+        moved_at=Greatest(
+            Coalesce("queued_at", "created_at"),
+            Coalesce("publishing_at", "created_at"),
+        ),
+    ).filter(moved_at__gte=timezone.now() - timedelta(seconds=limit))
+
+
 def has_run_in_flight(pipeline: FeedPipeline) -> bool:
     """
     Whether Delete must wait for a run (0158). A run a dead worker left behind stops
     counting once its time is up, or that pipeline could never be deleted (0263).
     """
-    limit = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS) + IN_FLIGHT_GRACE_SECONDS
-    return (
-        FeedItemRun.objects.filter(pipeline=pipeline, status__in=IN_FLIGHT_STATUSES)
-        .annotate(
-            moved_at=Greatest(
-                Coalesce("queued_at", "created_at"),
-                Coalesce("publishing_at", "created_at"),
-            ),
-        )
-        .filter(moved_at__gte=timezone.now() - timedelta(seconds=limit))
-        .exists()
-    )
+    return moved_recently(
+        FeedItemRun.objects.filter(pipeline=pipeline, status__in=IN_FLIGHT_STATUSES),
+    ).exists()
 
 
 class RetryRefusedError(ValueError):
     """The run cannot be tried again; the message is the author-facing sentence."""
+
+
+class SupportRepublishRefusedError(RetryRefusedError):
+    """Support asked to release only Re-publish runs, which are the owner's alone."""
 
 
 NEEDS_CHECK_REFUSED = (
@@ -1018,6 +1164,8 @@ def _apply_landed(
         run.status = FeedItemRun.Status.SEALED
         run.error = ""
         run.save(update_fields=["seed_uid", "status", "error"])
+        if run.migration_id:
+            _stamp_republish_seal(run, landed)
         # Its preserved copy follows on its own; it never holds up the seal (0264).
         mark_pending(run)
         return True
@@ -1052,6 +1200,19 @@ def _apply_landed(
         run.save(update_fields=["publish_try", "nonce_from_block", "nonce_sender"])
         return False
     return False
+
+
+def _stamp_republish_seal(run: FeedItemRun, landed: dict[str, Any]) -> None:
+    """A Re-publish post sealed: its candidate and the Re-publish say when."""
+    now = timezone.now()
+    sent = landed.get("bytesSent")
+    MigrationCandidate.objects.filter(run=run).update(
+        sealed_at=now,
+        bytes_uploaded=sent if isinstance(sent, int) else None,
+    )
+    migration_id = run.migration_id
+    assert migration_id is not None
+    Migration.objects.filter(pk=migration_id).update(last_published_at=now)
 
 
 def _settle_nonce_key(run: FeedItemRun) -> bool:
@@ -1091,12 +1252,21 @@ def retry_run(run: FeedItemRun) -> FeedItemRun:
         raise RetryRefusedError(msg)
     if run.needs_check:
         raise RetryRefusedError(NEEDS_CHECK_REFUSED)
-    if not pipeline.enabled:
+    if run.migration_id:
+        # A Re-publish run answers to its Re-publish, not to the pipeline's switch or
+        # When: Inspect applied When, and an edit after approval changes nothing.
+        from permapress_api.auto_publish.site_migration import runs  # noqa: PLC0415
+
+        refusal = runs.retry_refusal(run)
+        if refusal:
+            raise RetryRefusedError(refusal)
+        cache.delete(runs.busy_key(run.pk))
+    elif not pipeline.enabled:
         msg = "Turn the automation on to try this item again."
         raise RetryRefusedError(msg)
     # A run that has published under its key may have landed: map_run asks the chain
     # first, then checks When, so a landed seal is never marked Skipped.
-    if run.nonce_from_block is None and not item_matches_when(
+    elif run.nonce_from_block is None and not item_matches_when(
         pipeline.publish_when,
         run.raw_item,
     ):
@@ -1143,6 +1313,61 @@ def _test_item_key(natural_key: str) -> str:
     return f"{prefix}{natural_key[: max(room, 0)]}"
 
 
+def dry_run_raw_item(  # noqa: PLR0913
+    pipeline: FeedPipeline,
+    raw_item: dict[str, Any],
+    *,
+    natural_key: str,
+    migration: Migration | None = None,
+    prefetched: dict[str, dict[str, Any]] | None = None,
+    error: str = "",
+) -> tuple[FeedItemRun, dict[str, Any] | None]:
+    """
+    Map + resolve one item without sealing, and keep it as a Tested run (0118). With
+    `error`, the item couldn't be read: the run carries that sentence and no bag.
+    """
+    bag: dict[str, Any] | None = None
+    held_author = ""
+    if not error:
+        try:
+            bag = compose_property_bag(
+                pipeline,
+                raw_item,
+                migration=migration,
+                prefetched=prefetched,
+            )
+            mapping_document = pipeline_mapping_document(pipeline)
+            missing = missing_required(bag, raw_item, mapping_document)
+            authors = item_author(pipeline, raw_item, mapping_document, migration)
+            if missing:
+                error = held_sentence(missing, raw_item, mapping_document)
+            elif authors.held:
+                # Would hold: the choice working, not a broken map (0184).
+                held_author = authors.held_author
+                error = authors.held_sentence
+        except Exception as exc:  # noqa: BLE001
+            logger.info(
+                "dry run failed for %s: %s",
+                pipeline.publication_seed_uid,
+                exc,
+            )
+            error = str(exc)[:2000]
+            bag = None
+    run = FeedItemRun.objects.create(
+        pipeline=pipeline,
+        item_key=_test_item_key(natural_key),
+        item_title=item_title_for(raw_item),
+        raw_item=raw_item,
+        property_bag=bag,
+        status=FeedItemRun.Status.TESTED,
+        error=error,
+        held_author=held_author,
+        seed_uid="",
+        migration=migration,
+    )
+    return run, bag
+
+
 def dry_run_pipeline_item(
     pipeline: FeedPipeline,
     *,
@@ -1153,13 +1378,8 @@ def dry_run_pipeline_item(
     Dry-run map + resolve for one feed item (0118). Persists a Tested run; never seals.
     """
     url = (feed_url or pipeline.feed_url or "").strip()
-    bag: dict[str, Any] | None = None
     raw_item: dict[str, Any] = {}
-    title = ""
     natural_key = "unknown"
-    error = ""
-    held_author = ""
-
     try:
         if not url:
             msg = "Missing feed URL."
@@ -1174,45 +1394,27 @@ def dry_run_pipeline_item(
             msg = f"No feed item at index {item_index}."
             raise ValueError(msg)  # noqa: TRY301
 
-        raw_item = items[item_index]
-        if not isinstance(raw_item, dict):
+        item = items[item_index]
+        if not isinstance(item, dict):
             msg = "Feed item is not a map."
             raise TypeError(msg)  # noqa: TRY301
-        title = item_title_for(raw_item)
+        raw_item = item
         natural_key = item_key_for(raw_item)
-        if not item_matches_when(pipeline.publish_when, raw_item):
-            return None, None
-        bag = compose_property_bag(pipeline, raw_item)
-        mapping_document = pipeline_mapping_document(pipeline)
-        missing = missing_required(bag, raw_item, mapping_document)
-        authors = item_author(pipeline, raw_item, mapping_document)
-        if missing:
-            error = held_sentence(missing, raw_item, mapping_document)
-        elif authors.held:
-            # Would hold: the choice working, not a broken map (0184).
-            held_author = authors.held_author
-            error = authors.held_sentence
     except Exception as exc:  # noqa: BLE001
         logger.info(
             "dry_run_pipeline_item failed for %s: %s",
             pipeline.publication_seed_uid,
             exc,
         )
-        error = str(exc)[:2000]
-        bag = None
-
-    run = FeedItemRun.objects.create(
-        pipeline=pipeline,
-        item_key=_test_item_key(natural_key),
-        item_title=title,
-        raw_item=raw_item if isinstance(raw_item, dict) else {},
-        property_bag=bag,
-        status=FeedItemRun.Status.TESTED,
-        error=error,
-        held_author=held_author,
-        seed_uid="",
-    )
-    return run, bag
+        return dry_run_raw_item(
+            pipeline,
+            raw_item,
+            natural_key=natural_key,
+            error=str(exc)[:2000],
+        )
+    if not item_matches_when(pipeline.publish_when, raw_item):
+        return None, None
+    return dry_run_raw_item(pipeline, raw_item, natural_key=natural_key)
 
 
 PREMIUM_LAPSED = "Premium lapsed"
@@ -1235,14 +1437,22 @@ def _skip_premium_lapsed(run: FeedItemRun) -> bool:
     """Lapsed Premium stops new seals; it unpublishes nothing (0085)."""
     if wallet_is_premium(run.pipeline.wallet_address):
         return False
-    run.status = FeedItemRun.Status.SKIPPED
+    # A Re-publish post was signed for: it fails, so Try again can publish it once
+    # Premium is back. A feed item that arrived while lapsed is skipped (0222).
+    run.status = (
+        FeedItemRun.Status.FAILED if run.migration_id else FeedItemRun.Status.SKIPPED
+    )
     run.error = PREMIUM_LAPSED
     run.save(update_fields=["status", "error"])
     return True
 
 
-def map_run(run_id: int) -> None:  # noqa: PLR0911
-    run = FeedItemRun.objects.select_related("pipeline").filter(pk=run_id).first()
+def map_run(run_id: int) -> None:
+    run = (
+        FeedItemRun.objects.select_related("pipeline", "migration")
+        .filter(pk=run_id)
+        .first()
+    )
     if run is None:
         # Created in the moment before its pipeline was deleted (0158).
         return
@@ -1255,16 +1465,75 @@ def map_run(run_id: int) -> None:  # noqa: PLR0911
     pipeline = run.pipeline
     if _skip_premium_lapsed(run):
         return
+    if run.migration_id:
+        _map_republish_run(run)
+        return
     if key_was_used and not item_matches_when(pipeline.publish_when, run.raw_item):
         # retry_run left this check to us for a run that had published (see there).
         run.status = FeedItemRun.Status.SKIPPED
         run.error = "This item no longer passes When."
         run.save(update_fields=["status", "error"])
         return
+    _map_and_queue(run)
 
+
+def _map_republish_run(run: FeedItemRun) -> None:
+    """A Re-publish's post at its turn: read the page now, then map it as a feed item.
+
+    No When check: Inspect applied it, and an edit after approval changes nothing
+    approved. A paused Re-publish's run still maps: it had started.
+    """
+    from permapress_api.auto_publish.site_migration import runs  # noqa: PLC0415
+    from permapress_api.auto_publish.site_migration.extract import ExtractFailedError  # noqa: PLC0415
+    from permapress_api.auto_publish.site_migration.fetching import HostBusyError  # noqa: PLC0415
+    from permapress_api.auto_publish.site_migration.urls import site_label  # noqa: PLC0415
+
+    migration = run.migration
+    assert migration is not None
+    if migration.status == Migration.Status.CANCELLED:
+        _settle(run, FeedItemRun.Status.SKIPPED, runs.CANCELLED)
+        return
+    candidate = runs.candidate_for(run)
+    if candidate is None:
+        _settle(run, FeedItemRun.Status.FAILED, runs.NO_CANDIDATE)
+        return
+    try:
+        raw, prefetched = runs.read_page(candidate)
+    except ExtractFailedError as exc:
+        _settle(run, FeedItemRun.Status.FAILED, exc.sentence)
+        return
+    except HostBusyError as exc:
+        if not runs.requeue_busy(run, exc):
+            site = site_label(migration.scope)
+            _settle(run, FeedItemRun.Status.FAILED, f"{site} kept asking us to wait.")
+        return
+    except Exception as exc:
+        logger.exception("Re-publish run %s: reading the page failed", run.pk)
+        _settle(run, FeedItemRun.Status.FAILED, str(exc))
+        return
+    run.raw_item = raw
+    run.item_title = item_title_for(raw)
+    run.save(update_fields=["raw_item", "item_title"])
+    _map_and_queue(run, migration=migration, prefetched=prefetched)
+
+
+def _settle(run: FeedItemRun, status: str, error: str) -> None:
+    run.status = status
+    run.error = error[:2000]
+    run.save(update_fields=["status", "error"])
+
+
+def _map_and_queue(
+    run: FeedItemRun,
+    *,
+    migration: Migration | None = None,
+    prefetched: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    """Map the run's item and queue its publish, or hold it (0184, 0248)."""
+    pipeline = run.pipeline
     try:
         mapping_document = pipeline_mapping_document(pipeline)
-        authors = item_author(pipeline, run.raw_item, mapping_document)
+        authors = item_author(pipeline, run.raw_item, mapping_document, migration)
         if authors.held:
             # Nothing is published under a name nobody chose; Assign releases it (0184).
             run.status = FeedItemRun.Status.HELD
@@ -1272,7 +1541,12 @@ def map_run(run_id: int) -> None:  # noqa: PLR0911
             run.held_author = authors.held_author
             run.save(update_fields=["status", "error", "held_author"])
             return
-        bag = compose_property_bag(pipeline, run.raw_item)
+        bag = compose_property_bag(
+            pipeline,
+            run.raw_item,
+            migration=migration,
+            prefetched=prefetched,
+        )
         run.property_bag = bag
         missing = missing_required(bag, run.raw_item, mapping_document)
         if missing:
@@ -1289,7 +1563,7 @@ def map_run(run_id: int) -> None:  # noqa: PLR0911
 
         publish_feed_item.delay(run.id)
     except Exception as exc:
-        logger.exception("map_run failed for run %s", run_id)
+        logger.exception("map_run failed for run %s", run.pk)
         run.status = FeedItemRun.Status.FAILED
         run.error = str(exc)[:2000]
         run.save(update_fields=["status", "error"])
@@ -1329,14 +1603,14 @@ def publish_run(run_id: int) -> None:
     assert grant is not None
 
     try:
-        private_key = decrypted_session_key(grant)
+        session_key = session_key_for_publish(grant)
         # Twice at most: a key found spent by a landed revert moves to the next key,
         # which nothing has used.
         for _ in range(2):
             from_block = _pin_nonce_key(run, grant.managed_address)
             landed = publish_property_bag(
                 managed_address=grant.managed_address,
-                session_key_private_key=private_key,
+                session_key=session_key,
                 property_bag=run.property_bag,
                 nonce_key=run.nonce_key,
                 from_block=from_block,

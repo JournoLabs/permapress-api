@@ -2248,3 +2248,32 @@ def test_poll_survives_a_delete_during_the_fetch(premium_wallet: str) -> None:
         ),
     ):
         assert poll_pipeline(pipeline) == 0
+
+
+@pytest.mark.django_db
+def test_delete_pipeline_a_re_publish_is_using_is_409(
+    api_client: APIClient,
+    premium_wallet: str,
+) -> None:
+    from permapress_api.auto_publish.models import Migration  # noqa: PLC0415
+
+    pipeline = _saved_pipeline(premium_wallet)
+    migration = Migration.objects.create(
+        wallet_address=premium_wallet,
+        pipeline=pipeline,
+        publication_seed_uid=PUB_UID,
+        source_url="https://example.com/",
+        scope="https://example.com/",
+        status=Migration.Status.INSPECTING,
+    )
+    res = _delete_pipeline(api_client, premium_wallet, pipeline.pk)
+    assert res.status_code == status.HTTP_409_CONFLICT
+    assert "Re-publish" in res.json()["error"]
+
+    # A finished Re-publish lets go of it.
+    migration.status = Migration.Status.CANCELLED
+    migration.save()
+    res = _delete_pipeline(api_client, premium_wallet, pipeline.pk)
+    assert res.status_code == status.HTTP_204_NO_CONTENT
+    migration.refresh_from_db()
+    assert migration.pipeline is None

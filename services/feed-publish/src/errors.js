@@ -8,6 +8,55 @@
  */
 export function publishErrorResponse(err) {
   const message = err instanceof Error ? err.message : String(err)
+  // The key signer (src/remoteSigner.js) signs before anything it signs is sent, so a signer that
+  // didn't answer or hit its hourly limit published nothing, and Try again sends it again under the
+  // run's key. A key it no longer has was disabled when the grant was renewed or revoked.
+  const signerCode = signerErrorCode(err)
+  // The signer's policy refused the UserOp (permapress 0319). Over the hour's spending budget, a
+  // later hour publishes it; any other rule refuses the same UserOp again, and the signer's alarm
+  // has already gone to support.
+  if (signerCode === 'KEY_SIGNER_REFUSED') {
+    const { rule } = signerError(err)
+    if (rule === 'policy_budget') {
+      return {
+        status: 503,
+        body: {
+          error: 'This feed reached the hourly spending limit, so nothing was published. Try again after the hour.',
+          code: signerCode,
+          rule,
+        },
+      }
+    }
+    return {
+      status: 422,
+      body: {
+        error: 'The key signer refused this publish. Support has been alerted.',
+        code: signerCode,
+        rule,
+      },
+    }
+  }
+  if (signerCode === 'KEY_SIGNER_KEY_GONE') {
+    return {
+      status: 409,
+      body: {
+        error: 'This feed’s publish automation needs renewing. Pause the feed and Turn on again to renew it.',
+        code: signerCode,
+      },
+    }
+  }
+  if (signerCode) {
+    return {
+      status: 503,
+      body: {
+        error:
+          signerCode === 'KEY_SIGNER_RATE_LIMITED'
+            ? 'This feed reached its hourly signing limit, so nothing was published. Try again after the hour.'
+            : 'Publishing couldn’t reach the key signer, so nothing was published. Try again sends it again.',
+        code: signerCode,
+      },
+    }
+  }
   // The session key can't register EAS schemas, and Seed checks before any UserOp. Turn on
   // registers them with the owner's wallet; the wording matches index.js's executor 409.
   if (isSchemasNotRegistered(err)) {
@@ -171,4 +220,24 @@ export function isServiceUnreachable(err) {
 /** Seed 0.8.4's PublishGasError GAS_ESTIMATE_UNAVAILABLE: nothing was sent. */
 export function isGasEstimateUnavailable(err) {
   return err?.code === 'GAS_ESTIMATE_UNAVAILABLE'
+}
+
+const SIGNER_CODES = new Set([
+  'KEY_SIGNER_UNAVAILABLE',
+  'KEY_SIGNER_RATE_LIMITED',
+  'KEY_SIGNER_KEY_GONE',
+  'KEY_SIGNER_REFUSED',
+])
+
+/** A key signer error, on the error or in its cause chain (Seed's actor may wrap it). */
+export function signerError(err) {
+  for (let e = err, depth = 0; e && typeof e === 'object' && depth < 5; e = e.cause, depth++) {
+    if (SIGNER_CODES.has(e.code)) return e
+  }
+  return undefined
+}
+
+/** A key signer error's code, on the error or in its cause chain. */
+export function signerErrorCode(err) {
+  return signerError(err)?.code
 }

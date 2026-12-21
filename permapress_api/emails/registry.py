@@ -35,6 +35,7 @@ _PREMIUM_ENDED_FIXTURES: dict[str, Any] = {
         "The Ferry Line · ferryline.example/feed",
     ],
     "more_count": 11,
+    "republishes": ["Re-publish from saltline.press"],
     "auto_publish_url": "https://app.permapress.xyz/auto-publish",
 }
 
@@ -53,6 +54,30 @@ _SUPPORT_REQUEST_FIXTURES: dict[str, Any] = {
     "asked_on": "30 Oct 2026",
     "actions": ["Reconnect automation", "Try 3 failed items again"],
     "request_url": "https://app.permapress.xyz/support-request",
+    "unsubscribe_url": "https://api.permapress.xyz/notifications/off/sample-token",
+}
+
+_REPUBLISH_FINISHED_FIXTURES: dict[str, Any] = {
+    "site": "saltline.press",
+    "sentences": [
+        "212 posts from saltline.press are on Saltline Press.",
+        "9 were already published.",
+        "3 didn't publish. They're waiting for you on the Re-publish tab.",
+    ],
+    "pipeline_url": "https://app.permapress.xyz/auto-publish/12",
+    "unsubscribe_url": "https://api.permapress.xyz/notifications/off/sample-token",
+}
+
+_REPUBLISH_PAUSED_FIXTURES: dict[str, Any] = {
+    "site": "saltline.press",
+    "sentences": [
+        (
+            "The Auto-publish key isn't active, so the Re-publish from "
+            "saltline.press stopped after 40 of 212 posts."
+        ),
+        "Set the key up again, then resume. Nothing else publishes until you do.",
+    ],
+    "pipeline_url": "https://app.permapress.xyz/auto-publish/12",
     "unsubscribe_url": "https://api.permapress.xyz/notifications/off/sample-token",
 }
 
@@ -101,6 +126,30 @@ EMAIL_TEMPLATES: tuple[EmailTemplateSpec, ...] = (
         html_template="emails/support-request.html",
         text_template="emails/support-request.txt",
         fixture_context=_SUPPORT_REQUEST_FIXTURES,
+    ),
+    EmailTemplateSpec(
+        slug="republish-finished",
+        title="Re-publish finished",
+        description=(
+            "Sent when a Re-publish has nothing approved left and no post on its way. "
+            "Counts what published, what Auto-publish had already published and what "
+            "waits on the author. Switchable; links to its unsubscribe page (0223)."
+        ),
+        html_template="emails/republish-finished.html",
+        text_template="emails/republish-finished.txt",
+        fixture_context=_REPUBLISH_FINISHED_FIXTURES,
+    ),
+    EmailTemplateSpec(
+        slug="republish-paused",
+        title="Re-publish paused",
+        description=(
+            "Sent when the queue pauses a Re-publish because the Auto-publish key "
+            "isn't active. Never for the author's own pause or a map change. "
+            "Switchable; links to its unsubscribe page (0223)."
+        ),
+        html_template="emails/republish-paused.html",
+        text_template="emails/republish-paused.txt",
+        fixture_context=_REPUBLISH_PAUSED_FIXTURES,
     ),
     EmailTemplateSpec(
         slug="component-kit",

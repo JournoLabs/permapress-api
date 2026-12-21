@@ -137,3 +137,14 @@ test('a service that didn’t respond reaches the caller with its code', async (
     (err) => err === error,
   )
 })
+
+test('a key signer failure reaches the caller whole, code and all', async () => {
+  const error = Object.assign(new Error('The key signer is unavailable: HTTP 503'), {
+    name: 'SignerUnavailable',
+    code: 'KEY_SIGNER_UNAVAILABLE',
+  })
+  await assert.rejects(
+    waitForPublishDone(fakeActor([{ value: 'failure', context: { error } }]), 'L1', 1000),
+    (err) => err === error,
+  )
+})

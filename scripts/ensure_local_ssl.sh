@@ -18,6 +18,10 @@ REQUIRED_HOSTS=(
   "flower.local.permapress.xyz"
   "traefik.local.permapress.xyz"
   "fixtures.local.permapress.xyz"
+  "ghost.fixtures.local.permapress.xyz"
+  "substack.fixtures.local.permapress.xyz"
+  "wordpress.fixtures.local.permapress.xyz"
+  "plain.fixtures.local.permapress.xyz"
 )
 
 cert_covers_required_hosts() {

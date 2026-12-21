@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+from datetime import UTC
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -76,3 +80,149 @@ def fake_rpc(monkeypatch, settings) -> FakeRpc:
     fake = FakeRpc()
     monkeypatch.setattr(chain_rpc.httpx, "post", fake.post)
     return fake
+
+
+# --- Re-publish (archive migration) ------------------------------------------------
+
+MIGRATION_WALLET = "0x00000000000000000000000000000000000000b1"
+MIGRATION_PUBLICATION = "0x" + "b2" * 32
+
+
+@pytest.fixture
+def migration(db):
+    from permapress_api.auto_publish.models import Migration  # noqa: PLC0415
+
+    return Migration.objects.create(
+        wallet_address=MIGRATION_WALLET,
+        publication_seed_uid=MIGRATION_PUBLICATION,
+        source_url="https://ghost.test/",
+        scope="https://ghost.test/",
+    )
+
+
+OTHER_MIGRATION_WALLET = "0x00000000000000000000000000000000000000b3"
+OTHER_MIGRATION_PUBLICATION = "0x" + "b4" * 32
+FIXTURES = Path(__file__).parent / "fixtures"
+SITES = FIXTURES / "sites"
+REPUBLISH_MAP = json.loads((FIXTURES / "republish-map.json").read_text())
+
+
+def load_site(profile: str) -> dict:
+    return json.loads((SITES / f"{profile}.json").read_text())
+
+
+@pytest.fixture
+def site_dump(request):
+    return load_site(getattr(request, "param", "ghost"))
+
+
+def make_ready_migration(wallet: str, publication: str, host: str):
+    """A Re-publish with its pipeline, ready, with six inspected posts (one undated)."""
+    from permapress_api.auto_publish.models import FeedPipeline  # noqa: PLC0415
+    from permapress_api.auto_publish.models import Migration  # noqa: PLC0415
+    from permapress_api.auto_publish.models import MigrationCandidate  # noqa: PLC0415
+
+    pipeline = FeedPipeline.objects.create(
+        wallet_address=wallet,
+        publication_seed_uid=publication,
+        publication_name="Field Notes",
+        feed_url=f"https://{host}/rss/",
+        mapping_document=json.loads(json.dumps(REPUBLISH_MAP)),
+    )
+    m = Migration.objects.create(
+        wallet_address=wallet,
+        publication_seed_uid=publication,
+        pipeline=pipeline,
+        source_url=f"https://{host}/",
+        scope=f"https://{host}/",
+        status=Migration.Status.READY,
+        linkback_state=Migration.LinkbackState.PASSED,
+        verified_at=datetime(2026, 12, 1, tzinfo=UTC),
+        verified_by_url=f"https://{host}/about/",
+    )
+    for day in range(1, 6):
+        MigrationCandidate.objects.create(
+            migration=m,
+            url=f"https://{host}/post-{day}/",
+            canonical_url=f"https://{host}/post-{day}",
+            discovered_by=MigrationCandidate.Source.SITEMAP,
+            title=f"Post {day}",
+            date_published=datetime(2021, 1, day, 9, tzinfo=UTC),
+            date_published_raw=f"2021-01-0{day}T09:00:00Z",
+            author_names=["Ada Lovelace"],
+            word_estimate=100 * day,
+            access=MigrationCandidate.Access.PUBLIC,
+            state=MigrationCandidate.State.INSPECTED,
+            inspected_ms=40,
+            inspected_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+    MigrationCandidate.objects.create(
+        migration=m,
+        url=f"https://{host}/undated/",
+        canonical_url=f"https://{host}/undated",
+        discovered_by=MigrationCandidate.Source.CRAWL,
+        title="Undated",
+        author_names=["Ada Lovelace"],
+        word_estimate=50,
+        access=MigrationCandidate.Access.PUBLIC,
+        state=MigrationCandidate.State.INSPECTED,
+        inspected_ms=40,
+        inspected_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    return m
+
+
+@pytest.fixture
+def ready_migration(db):
+    return make_ready_migration(MIGRATION_WALLET, MIGRATION_PUBLICATION, "ghost.test")
+
+
+@pytest.fixture
+def other_ready_migration(db):
+    return make_ready_migration(
+        OTHER_MIGRATION_WALLET,
+        OTHER_MIGRATION_PUBLICATION,
+        "other.test",
+    )
+
+
+def fake_apply(*, raw_item, mapping_document, targets):
+    """feed-ingest /apply for plain edges: each ``rss-{field}`` edge copies it."""
+    bag: dict[str, Any] = {}
+    for edge in mapping_document.get("mappings") or []:
+        source = edge.get("sourceId") or ""
+        if edge.get("resolve") or not source.startswith("rss-"):
+            continue
+        value = raw_item.get(source[4:])
+        if value not in (None, ""):
+            bag[edge["propertyName"]] = value
+    return bag
+
+
+@pytest.fixture
+def sidecar():
+    """The mapping sidecar, in process."""
+    with mock.patch(
+        "permapress_api.auto_publish.services.apply_mapping",
+        side_effect=fake_apply,
+    ) as apply:
+        yield apply
+
+
+def make_grant(wallet: str, **fields):
+    from permapress_api.auto_publish.models import PublishAutomationGrant  # noqa: PLC0415
+
+    defaults = {
+        "wallet_address": wallet.lower(),
+        "managed_address": MANAGED,
+        "session_key_address": SESSION_KEY,
+        "authorization_uid": "0x" + "ab" * 32,
+        "status": PublishAutomationGrant.Status.ACTIVE,
+    }
+    return PublishAutomationGrant.objects.create(**{**defaults, **fields})
+
+
+@pytest.fixture
+def grant(db):
+    """The Re-publish wallet's active automation grant."""
+    return make_grant(MIGRATION_WALLET)

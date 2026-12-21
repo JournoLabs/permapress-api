@@ -64,6 +64,57 @@ Override any of `title category author description html guid pubDate` as `key=va
 `just feed-item demo no-body category=sports`. Over HTTP, `authors` also takes a list of names or
 `{ name, email?, uri? }` objects.
 
+## Sites
+
+Generated websites for archive migration (permapress's archive migration design), one per host.
+Each is shaped like the platform it names, and `/_truth.json` lists every post it holds, so
+discovery, Inspect and extraction can be scored against a known answer.
+
+| Profile | Local host | Post URL | Discovery routes |
+| --- | --- | --- | --- |
+| `ghost` | `ghost.fixtures.local.permapress.xyz` | `/{slug}/` | `/sitemap.xml` → `/sitemap-posts.xml`; `/rss/` (newest 15) |
+| `substack` | `substack.fixtures.local.permapress.xyz` | `/p/{slug}` | `/api/v1/archive?sort=new&offset=N&limit=M` (at most 50); `/sitemap.xml`; `/feed` (newest 20) |
+| `wordpress` | `wordpress.fixtures.local.permapress.xyz` | `/{yyyy}/{mm}/{slug}/` | `/wp-json/wp/v2/posts?page=N&per_page=M` (`X-WP-Total`, `X-WP-TotalPages`; named by `<link rel="https://api.w.org/">`); `/wp-sitemap.xml` → `/wp-sitemap-posts-post-N.xml` (100 each); `/feed/?paged=N` (10 each) |
+| `plain` | `plain.fixtures.local.permapress.xyz` | `/posts/{slug}.html` | `/` and `/page/N/` (10 links each); `/feed.xml` (newest 10); no sitemap |
+
+The production stack serves the same profiles at `{profile}.fixtures.{domain}`. Every site has
+`/robots.txt`, an about page linked from its home page, a generator sign and its platform's paywall
+markup (plain has none: a paywalled post there is only cut short).
+
+A site is a config: `posts` (1 to 2,000, default 40), `seed` (default 1), `authors` (default 3),
+`defects` and `linkBack`. Posts, dates (about five years, newest first), bodies and where each
+defect lands all follow from it, so the same config is always the same site. Changing one defect
+doesn't move the others.
+
+| Defect | Value | Effect |
+| --- | --- | --- |
+| `paywalled` | fraction | the post serves 2 paragraphs and the paywall marker |
+| `missingFromSitemap` | fraction | left out of sitemaps and the Substack archive; still on listing pages |
+| `noDate` | count | no `datePublished` anywhere on the page |
+| `redirects` | count | `/old/{slug}` answers 301 to the post |
+| `duplicateCanonical` | count | a copy at `{slug}-copy` whose canonical names the original |
+| `notAPost` | count | a page that looks like a post but has `og:type` `website` |
+| `brokenImages`, `hugeImages` | count | an image that is 404, or over 5 MB |
+| `slowMs` | ms | every response waits this long |
+| `rateLimitEvery` | n | every nth request answers 429 with `Retry-After: 1` |
+| `robotsDisallow` | path | a `Disallow:` line in `robots.txt` |
+
+`linkBack` is `{ url?, phrase?, on }` with `on` one of `about`, `footer` or `post` (the newest
+public post): the page carries `<a href="{url}">` and the phrase.
+
+```bash
+just fixture-site substack posts=120 paywalled=0.1 noDate=3
+just fixture-site ghost linkBack=https://app.local.permapress.xyz/@ada
+just fixture-site wordpress reset
+```
+
+The CLI sets `linkBack` on the about page; for `footer`, `post` or a phrase, `POST` the config to
+`/_control/site`. Staff routes on each site host, behind `admin-auth` like the control page:
+`GET /_truth.json`, `POST /_control/site` (a partial config, merged; defects key by key) and
+`POST /_control/reset`. Truth gives each post its `url`, `canonicalUrl`, `aliases` (redirects and
+copies), `title`, `datePublished`, `authors`, `access`, `kind`, `inSitemap`, `words`, `text` and
+`images`. A config is kept in the state volume; a host never set serves the defaults.
+
 ## Authors
 
 Without settings, every item is by `Fixture Author`. On the control page (or

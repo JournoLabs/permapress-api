@@ -146,6 +146,7 @@ jobs:
           cache-dependency-path: |
             services/feed-ingest/package-lock.json
             services/feed-publish/package-lock.json
+            services/key-signer/package-lock.json
 
       - name: Run sidecar tests
         run: scripts/test-sidecars

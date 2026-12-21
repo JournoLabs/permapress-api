@@ -57,6 +57,8 @@ def capabilities() -> list[str]:
             names.append("handles.buy")
     if feature_served("owner-removes-key"):
         names.append("keys-to-remove")
+    if feature_served("archive-migration"):
+        names.append("archive-migration")
     return sorted(names)
 
 

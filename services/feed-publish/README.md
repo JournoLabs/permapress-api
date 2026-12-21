@@ -21,6 +21,13 @@
 #   FEED_PUBLISH_FILES_DIR — the Seed database, kept in a subdirectory per chain id. The
 #     compose files mount a named volume here, so a Try again of a split publish sends the
 #     parts left after a restart (src/resume.js). Unset, each process starts a fresh temp dir.
+#   KEY_SIGNER_URL, KEY_SIGNER_REGION, KEY_SIGNER_SIGN_ACCESS_KEY_ID,
+#     KEY_SIGNER_SIGN_SECRET_ACCESS_KEY — the key signer (services/key-signer) and its sign user's
+#     access key, for grants whose session key is in KMS (`sessionKey` in the body). Without them
+#     such a publish answers 503; grants with a local key don't need them. A UserOp goes to the
+#     signer as the UserOp itself, after checking it hashes to what thirdweb asks to sign
+#     (src/remoteSigner.js, permapress 0319); a policy refusal is a 422 with its rule, or a 503
+#     for the hourly spending budget.
 #   FEED_PUBLISH_WAIT_MS / FEED_PUBLISH_MAX_WAIT_MS (optional) — a publish stops after 240 s
 #     without a new part recorded, and after 285 s in all (under Django's 300 s).
 #
@@ -31,7 +38,7 @@
 #   Set them in .envs/.<env>/.django like the thirdweb keys. Django reads the same
 #   CHAIN_ID and sends it with every /publish; a different chain is a 409.
 #
-# Routes: POST /publish, /block, /lookup and /anchor (src/index.js's header). Every /publish goes out
+# Routes: POST /publish, /block, /lookup, /gas and /anchor (src/index.js's header). Every /publish goes out
 # under the run's nonce key from Django (Seed 0.8.1 CreatePublishOptions.nonceKey), through a
 # wallet whose getAccountNonce is seedAccountNonce, wrapped with pinsNonce. /lookup reads what
 # landed under a key (findPublishByNonceKey, modelName Post); src/nonceKey.js maps it to one

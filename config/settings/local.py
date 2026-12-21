@@ -22,6 +22,10 @@ ALLOWED_HOSTS = [
     "flower.local.permapress.xyz",
     "traefik.local.permapress.xyz",
     "fixtures.local.permapress.xyz",  # ForwardAuth sees the fixture Host
+    "ghost.fixtures.local.permapress.xyz",
+    "substack.fixtures.local.permapress.xyz",
+    "wordpress.fixtures.local.permapress.xyz",
+    "plain.fixtures.local.permapress.xyz",
 ]
 CSRF_TRUSTED_ORIGINS = [
     "https://api.local.permapress.xyz",

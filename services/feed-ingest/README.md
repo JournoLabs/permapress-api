@@ -12,10 +12,12 @@ Docker network (`http://feed-ingest:1986`). **Not** exposed via Traefik.
 | `POST` | `/sources` | `{ xml }` | flattened items → `rssItemToSources` |
 | `POST` | `/apply` | `{ rawItem, mappingDocument, targets }` | `{ propertyBag }` (skips `resolve:*` mappings) |
 | `POST` | `/archive` | `{ head, body }` | `{ html }`: the 0174 h-entry archive (see below) |
-| `POST` | `/extract` | `{ url, allowEmpty? }` | `{ html, finalUrl, title?, summary?, featureImageUrl?, siteName?, datePublished?, ogType?, jsonLdTypes?, icons?, manifestUrl? }` |
+| `POST` | `/extract` | `{ url, allowEmpty?, archive? }` | `{ html, finalUrl, title?, summary?, featureImageUrl?, siteName?, datePublished?, ogType?, jsonLdTypes?, icons?, manifestUrl? }` |
 | `POST` | `/page-images` | `{ url }` | `{ finalUrl, images: [{ url, source, width?, height?, sizes? }], manifestUrl? }`: every image the page names, for the clip image picker (permapress 0266) |
 | `POST` | `/classify` | `{ url }` | `{ class, contentType, finalUrl, error? }` |
 | `POST` | `/fetch-file` | `{ url }` | `{ contentType, finalUrl, base64, byteLength }` |
+| `POST` | `/fetch-text` | `{ url, accept? }` | `{ status, finalUrl, contentType, retryAfter, body }`: Re-publish's raw reads (robots.txt, sitemaps, feeds, archive JSON) |
+| `POST` | `/inspect` | `{ url }` | `{ status, finalUrl, retryAfter, page }`: what a post page says about itself, for Re-publish |
 
 ### `/archive`
 
@@ -40,18 +42,45 @@ thin-html fill.
 declared `sizes`) and `manifestUrl` are for the portfolio resolve, which uses them to tell a Site
 from an Article and to pick a Site's icon (permapress 0210).
 
+With `archive: true` (a Re-publish reading a post at its turn) the page is fetched under the
+`PermaPressArchive/1` user agent, which the site's robots.txt names. An upstream failure is a 502
+with `upstreamStatus`, `finalUrl` and the page's `retryAfter`, so Django keeps the host's turn as
+it does for `/inspect`.
+
 ### `/classify` + `/fetch-file`
 
 HEAD / Range probe for MIME class (`html` / `image` / `audio` / `video`), and byte
 fetch for file resolve jobs / sample media proxy.
 
+### `/fetch-text` + `/inspect`
+
+Re-publish's reads, sent as `PermaPressArchive/1 (+https://permapress.xyz)`, the agent
+`robots.txt` rules name by the token `PermaPressArchive`. Any upstream status answers 200 with
+that `status` and the `Retry-After` header as `retryAfter` (or null), so Django can space and retry
+requests per host; `body` is `''` and `page` is null unless the status is 2xx. Errors are only a
+refused URL (400), a body past 5 MB (413) and a read past 20 s (504). Redirects are followed, at
+most 8 hops, and `finalUrl` names where they ended.
+
+`page` is `{ canonicalUrl, ogType, jsonLdTypes, isPost, title, datePublished, authors,
+featureImageUrl, tags, wordEstimate, statedWords, imageCount, access, accessSignal, feedUrls }`.
+`datePublished` is JSON-LD `datePublished`, then `article:published_time`, then the first
+`<time datetime>` inside `<article>`. `isPost` is true when `og:type` is `article` or a JSON-LD
+type is an article type, false when either names something else, and true with neither.
+`access` is `paywalled` when a Ghost, Substack or WordPress membership marker is on the page
+(`accessSignal` names the selector); `unknown` when the page states a length (JSON-LD `wordCount`,
+`timeRequired` or a `twitter:data*` reading time) at least three times `wordEstimate`
+(`short-body`), or the body is under 300 words and its last block asks the reader to subscribe or
+sign in (`subscribe-end`); otherwise `public`. `wordEstimate` counts the words Readability reads;
+`imageCount` counts the `<img>` in `<article>`, or in Readability's body without one.
+
 ### Outbound fetches
 
-`/extract`, `/page-images`, `/classify` and `/fetch-file` connect only to public addresses. `src/ssrf.js` resolves
+`/extract`, `/page-images`, `/classify`, `/fetch-file`, `/fetch-text` and `/inspect` connect only to public addresses. `src/ssrf.js` resolves
 the host, refuses it if any address it resolves to is loopback, private, link-local, CGNAT,
 reserved or multicast (an IPv4-mapped IPv6 address is judged as its IPv4 address), and opens the
 socket to the checked address. Every redirect hop connects the same way. Bodies stream and stop
 at the size limit. `FEED_INGEST_ALLOW_HOSTS` lists hostnames exempt from the address check; both
-stacks set it to the feed fixture, which resolves to Traefik's container address.
+stacks set it to the feed fixture, which resolves to Traefik's container address. Django gets the
+same list, and `manage.py migration_dry_run` reads only those hosts.
 
 Uses `@seedprotocol/mapping` from npm (headless entry — React is not required).

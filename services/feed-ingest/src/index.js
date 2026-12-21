@@ -1,7 +1,8 @@
 /**
  * Internal feed-ingest sidecar: parse RSS, applyMapping, article HTML extract,
- * URL classify / file fetch for PermaPress feed map resolve (0113), and the archive
- * document an assembled html is written as (0174, 0177).
+ * URL classify / file fetch for PermaPress feed map resolve (0113), the archive
+ * document an assembled html is written as (0174, 0177), and Re-publish's polite reads
+ * (`/fetch-text`, `/inspect`).
  * Not exposed on public Traefik — Django reaches it on the Docker network.
  *
  *   FEED_INGEST_PORT=1986 node src/index.js
@@ -17,6 +18,7 @@ import { assembleArchive } from './archive.generated.js'
 import { classifyUrl } from './classifyUrl.js'
 import { extractFromUrl, pageImagesFromUrl } from './extractFromUrl.js'
 import { fetchFile } from './fetchFile.js'
+import { fetchText, inspectUrl } from './fetchText.js'
 import { flattenRssItemMedia } from './flattenRssItem.js'
 
 const DEFAULT_PORT = 1986
@@ -203,13 +205,19 @@ const server = createServer(async (req, res) => {
         return
       }
       try {
-        const result = await extractFromUrl(pageUrl.trim(), { allowEmpty: body.allowEmpty === true })
+        const result = await extractFromUrl(pageUrl.trim(), {
+          allowEmpty: body.allowEmpty === true,
+          archive: body.archive === true,
+        })
         sendJson(res, 200, result)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         const status = typeof err?.statusCode === 'number' ? err.statusCode : 500
         const out = { error: message }
         if (typeof err?.upstreamStatus === 'number') out.upstreamStatus = err.upstreamStatus
+        // Re-publish keeps the host's turn by these (archive reads).
+        if (typeof err?.finalUrl === 'string') out.finalUrl = err.finalUrl
+        if (typeof err?.retryAfter === 'string') out.retryAfter = err.retryAfter
         sendJson(res, status, out)
       }
       return
@@ -245,6 +253,27 @@ const server = createServer(async (req, res) => {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         const status = typeof err?.statusCode === 'number' ? err.statusCode : 500
+        sendJson(res, status, { error: message })
+      }
+      return
+    }
+
+    if (pathname === '/fetch-text' || pathname === '/inspect') {
+      const pageUrl = body.url
+      if (typeof pageUrl !== 'string' || !pageUrl.trim()) {
+        sendJson(res, 400, { error: 'Missing url' })
+        return
+      }
+      const accept = typeof body.accept === 'string' ? body.accept : undefined
+      try {
+        const result =
+          pathname === '/inspect'
+            ? await inspectUrl(pageUrl.trim())
+            : await fetchText(pageUrl.trim(), { accept })
+        sendJson(res, 200, result)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const status = typeof err?.statusCode === 'number' ? err.statusCode : 502
         sendJson(res, status, { error: message })
       }
       return

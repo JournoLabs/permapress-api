@@ -41,6 +41,10 @@ DOMAINS=(
     "flower.local.permapress.xyz"
     "traefik.local.permapress.xyz"
     "fixtures.local.permapress.xyz"
+    "ghost.fixtures.local.permapress.xyz"
+    "substack.fixtures.local.permapress.xyz"
+    "wordpress.fixtures.local.permapress.xyz"
+    "plain.fixtures.local.permapress.xyz"
 )
 
 # Whole hostname on a 127.0.0.1 line: local.permapress.xyz must not match app.local.permapress.xyz.

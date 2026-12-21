@@ -6,9 +6,11 @@ import {
   anchorErrorResponse,
   anchorInputs,
   anchoredResponse,
+  anchorRunRef,
   attestedFromReceipt,
   runAnchor,
 } from '../src/anchor.js'
+import { SignerKeyGone, SignerRefused } from '../src/remoteSigner.js'
 
 const EAS = '0x4200000000000000000000000000000000000021'
 const OTHER_CONTRACT = '0x00000000000000000000000000000000000000ee'
@@ -144,6 +146,49 @@ test('a missing anchor schema stops', () => {
     status: 200,
     body: { outcome: 'stopped', reason: 'schema_missing' },
   })
+})
+
+test('a key the signer no longer has stops, wrapped or not', () => {
+  const wrapped = new Error('UserOp signing failed', { cause: new SignerKeyGone() })
+  const interrupted = new Error('anchorArchive stopped after uploading', { cause: new SignerKeyGone() })
+  interrupted.code = 'ARCHIVE_ANCHOR_INTERRUPTED'
+  interrupted.resume = RESUME
+  for (const err of [new SignerKeyGone(), wrapped, interrupted]) {
+    assert.deepEqual(anchorErrorResponse(err), {
+      status: 200,
+      body: { outcome: 'stopped', reason: 'key_gone' },
+    })
+  }
+})
+
+test('over the signer’s spending budget retries with KEY_SIGNER_BUDGET, keeping paid uploads', () => {
+  const plain = anchorErrorResponse(new SignerRefused('policy_budget'))
+  assert.equal(plain.body.outcome, 'retry')
+  assert.equal(plain.body.code, 'KEY_SIGNER_BUDGET')
+  assert.equal(plain.body.resume, undefined)
+  const interrupted = new Error('anchorArchive stopped after uploading', { cause: new SignerRefused('policy_budget') })
+  interrupted.code = 'ARCHIVE_ANCHOR_INTERRUPTED'
+  interrupted.resume = RESUME
+  const kept = anchorErrorResponse(interrupted)
+  assert.equal(kept.body.code, 'KEY_SIGNER_BUDGET')
+  assert.deepEqual(kept.body.resume, RESUME)
+})
+
+test('any other signer refusal stops the anchor as signer_refused', () => {
+  const wrapped = new Error('UserOp signing failed', { cause: new SignerRefused('policy_call') })
+  for (const err of [new SignerRefused('policy_call'), wrapped]) {
+    assert.deepEqual(anchorErrorResponse(err), {
+      status: 200,
+      body: { outcome: 'stopped', reason: 'signer_refused', rule: 'policy_call' },
+    })
+  }
+})
+
+test('an anchor’s runRef names the run and the anchor try under anchor:', () => {
+  assert.equal(anchorRunRef('run:51:2', 3), 'anchor:51:3')
+  assert.equal(anchorRunRef('run:51:2', undefined), 'anchor:51')
+  assert.equal(anchorRunRef('run:51:2', 0), 'anchor:51')
+  assert.equal(anchorRunRef('odd-key', 1), 'anchor:odd-key:1')
 })
 
 test('anything else is thrown for a 500', () => {

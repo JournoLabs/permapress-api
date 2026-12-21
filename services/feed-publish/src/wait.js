@@ -9,6 +9,7 @@ import {
   isSchemasNotRegistered,
   isServiceUnreachable,
   isSessionKeyRefused,
+  signerErrorCode,
 } from './errors.js'
 
 function stateLabel(value) {
@@ -43,7 +44,8 @@ function keepsItsType(err) {
     isPublishNonceKeyError(err) ||
     isAttestationOutcomeUnknown(err) ||
     isServiceUnreachable(err) ||
-    isGasEstimateUnavailable(err)
+    isGasEstimateUnavailable(err) ||
+    Boolean(signerErrorCode(err))
   )
 }
 

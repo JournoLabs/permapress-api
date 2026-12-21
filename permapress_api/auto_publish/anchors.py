@@ -18,9 +18,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from permapress_api.auto_publish.constants import PUBLISH_TASK_HARD_LIMIT
-from permapress_api.auto_publish.grants import decrypted_session_key
 from permapress_api.auto_publish.grants import get_grant_for_wallet
 from permapress_api.auto_publish.grants import is_grant_active
+from permapress_api.auto_publish.grants import session_key_for_publish
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import current_chain_id
 from permapress_api.auto_publish.publish_client import anchor_publish
@@ -44,6 +44,10 @@ ANCHOR_SWEEP_TASK_NAME = "auto_publish.sweep_anchors"
 # feed-publish's code for an anchor that stopped after paying for uploads; its last step
 # may have been the attestation.
 INTERRUPTED = "ARCHIVE_ANCHOR_INTERRUPTED"
+# feed-publish's code for an anchor the key signer refused because the key's or the
+# environment's spending budget for this clock hour is spent (permapress 0319). The
+# budget resets with the hour, so the next try waits for it.
+SIGNER_BUDGET = "KEY_SIGNER_BUDGET"
 
 # How long a claim holds a run: anchor_feed_item's hard limit, plus a margin.
 ANCHOR_CLAIM_SECONDS = PUBLISH_TASK_HARD_LIMIT + 60
@@ -131,12 +135,17 @@ def _stop(run: FeedItemRun, reason: str) -> None:
     run.save(update_fields=_FIELDS)
 
 
+def _next_clock_hour(now: datetime) -> datetime:
+    return now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+
+
 def _retry(
     run: FeedItemRun,
     error: str,
     *,
     may_have_sent: bool = False,
     resume: dict[str, Any] | None = None,
+    not_before: datetime | None = None,
 ) -> None:
     run.anchor_tries += 1
     run.anchor_error = error[:2000]
@@ -156,6 +165,8 @@ def _retry(
         if may_have_sent:
             minutes = max(minutes, ANCHOR_SENT_MIN_WAIT_MINUTES)
         run.anchor_next_at = timezone.now() + timedelta(minutes=minutes)
+        if not_before is not None:
+            run.anchor_next_at = max(run.anchor_next_at, not_before)
     run.save(update_fields=_FIELDS)
 
 
@@ -186,11 +197,12 @@ def anchor_run(run_id: int) -> None:  # noqa: PLR0911
         answer = anchor_publish(
             seed_uid=run.seed_uid,
             managed_address=grant.managed_address,
-            session_key_private_key=decrypted_session_key(grant),
+            session_key=session_key_for_publish(grant),
             nonce_key=run.nonce_key,
             from_block=run.nonce_from_block,
             executor_address=grant.executor_address,
             resume_from=run.anchor_resume,
+            anchor_try=run.anchor_tries + 1,
         )
     except Exception as exc:
         # A timeout or a 5xx may come after the attestation was sent.
@@ -208,6 +220,15 @@ def anchor_run(run_id: int) -> None:  # noqa: PLR0911
         run.save(update_fields=_FIELDS)
         return
     if outcome == "stopped":
+        # signer_refused: the key signer's policy refused the anchor's UserOp for a rule
+        # a later try can't change. Its alarm has gone to support; admin's requeue
+        # tries again once the cause is fixed.
+        if answer.get("reason") == "signer_refused":
+            logger.warning(
+                "run %s: the key signer refused the anchor (%s)",
+                run.pk,
+                answer.get("rule"),
+            )
         _stop(run, str(answer.get("reason") or "stopped"))
         return
     code = str(answer.get("code") or "retry")
@@ -217,4 +238,5 @@ def anchor_run(run_id: int) -> None:  # noqa: PLR0911
         code,
         may_have_sent=code == INTERRUPTED,
         resume=resume if isinstance(resume, dict) else None,
+        not_before=_next_clock_hour(timezone.now()) if code == SIGNER_BUDGET else None,
     )

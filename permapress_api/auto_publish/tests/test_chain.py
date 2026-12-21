@@ -211,7 +211,7 @@ def test_publish_client_names_the_chain() -> None:
     ):
         result = publish_property_bag(
             managed_address=MANAGED,
-            session_key_private_key="0x" + ("ab" * 32),
+            session_key={"sessionKeyPrivateKey": "0x" + ("ab" * 32)},
             property_bag={"title": "T"},
             nonce_key="run:1:1",
             from_block=1,
@@ -235,7 +235,7 @@ def test_publish_client_names_the_executor_only_when_known() -> None:
         for executor in ("0x0000000000000000000000000000000000000e02", ""):
             publish_property_bag(
                 managed_address=MANAGED,
-                session_key_private_key="0x" + ("ab" * 32),
+                session_key={"sessionKeyPrivateKey": "0x" + ("ab" * 32)},
                 property_bag={"title": "T"},
                 nonce_key="run:1:1",
                 from_block=1,

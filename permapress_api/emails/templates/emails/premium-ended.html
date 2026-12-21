@@ -28,11 +28,17 @@
     </p> <div style="border-bottom: 1px solid #eff3f4; margin-bottom: 24px;">
       {% for feed in feeds %}<div style="border-top: 1px solid #eff3f4; padding-top: 12px; padding-bottom: 12px;"> <p style="color: #536471; margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 14px; line-height: 1.55;">{{ feed }}</p></div>{% endfor %}
       {% if more_count %}<div style="border-top: 1px solid #eff3f4; padding-top: 12px; padding-bottom: 12px;"> <p style="color: #536471; margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 14px; line-height: 1.55;">And {{ more_count }} more</p></div>{% endif %}
+      {% for republish in republishes %}<div style="border-top: 1px solid #eff3f4; padding-top: 12px; padding-bottom: 12px;"> <p style="color: #536471; margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 14px; line-height: 1.55;">{{ republish }}</p></div>{% endfor %}
     </div> <p style="color: #0f1419; margin: 0 0 16px; text-align: left; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 16px; line-height: 1.65;">
       New items in these feeds won't be published. Turning a feed back on
       doesn't publish what arrived while it was off. Everything already
       published stays published.
-    </p> <p style="color: #0f1419; margin: 0 0 16px; text-align: left; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 16px; line-height: 1.65;">
+    </p>
+    {% if republishes %}<p style="color: #0f1419; margin: 0 0 16px; text-align: left; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 16px; line-height: 1.65;">
+      A paused Re-publish publishes nothing more. Once you subscribe again,
+      resume it and it carries on with the posts you approved.
+    </p>{% endif %}
+    <p style="color: #0f1419; margin: 0 0 16px; text-align: left; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 16px; line-height: 1.65;">
       To turn them back on, subscribe again, then turn each one on in
       PermaPress.
     </p> <div style="text-align: left;"><a style="background-color: #c026d3; display: inline-block; border-radius: 9999px; padding: 16px 28px; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 15px; line-height: 1; font-weight: 600; color: #fffffe; text-decoration: none;" href="{{ auto_publish_url }}"><!--[if mso]><i style="mso-font-width: 150%; mso-text-raise: 31px;" hidden>&emsp;</i><![endif]--> <span style="mso-text-raise: 16px;">Open Auto-publish</span> <!--[if mso]><i style="mso-font-width: 150%;" hidden>&emsp;&#8203;</i><![endif]--></a></div></div> <div style="border-top: 1px solid #eff3f4; padding: 32px;"><p style="color: #0f1419; margin: 0 0 8px; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', sans-serif; font-size: 13px; line-height: 20px; font-weight: 700; letter-spacing: -.02em;">

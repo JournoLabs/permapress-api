@@ -254,7 +254,11 @@ def test_owner_reads_and_changes_notifications() -> None:
         res = client.get("/api/notifications", HTTP_AUTHORIZATION=f"Bearer {token}")
         assert res.json() == {
             "address": ADDRESS,
-            "preferences": {"supportChanges": True, "supportRequests": True},
+            "preferences": {
+                "supportChanges": True,
+                "supportRequests": True,
+                "republish": True,
+            },
         }
         res = client.put(
             "/api/notifications",
@@ -265,6 +269,7 @@ def test_owner_reads_and_changes_notifications() -> None:
     assert res.json()["preferences"] == {
         "supportChanges": False,
         "supportRequests": True,
+        "republish": True,
     }
     assert is_enabled(WALLET, SUPPORT_CHANGES) is False
 

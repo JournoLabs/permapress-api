@@ -12,7 +12,8 @@ a SessionKeyRemoval for its key, so the owner sees a notice to remove it on chai
 It also prints one JSON line per grant with those addresses.
 
 Grants whose key still decrypts are left alone, so running it again later touches
-nothing new.
+nothing new. So are grants whose key the key signer holds in KMS (key_id): they have
+nothing here to decrypt, and a breach of this box exposes none of them.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ class Command(BaseCommand):
         # Every chain: the rotated secret makes every stored key unreadable on this
         # box, whatever chain it was enrolled on.
         for grant in PublishAutomationGrant.objects.order_by("id").iterator():
-            if _decrypts(grant):
+            if grant.key_id or _decrypts(grant):
                 continue
             found += 1
             expires = grant.expires_at.isoformat() if grant.expires_at else None

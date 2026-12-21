@@ -29,8 +29,12 @@ class FeedPipeline(models.Model):
     # Blank on rows made without one. Identifies a create, not a feed: one wallet
     # may map a publication and feed many times (0128).
     create_key = models.CharField(max_length=128, blank=True, default="")
-    feed_url = models.URLField(max_length=2048)
+    # Blank only while off: a Re-publish of a site with no feed has a map and no feed.
+    feed_url = models.URLField(max_length=2048, blank=True)
     mapping_document = models.JSONField(default=dict)
+    # When the map last changed, other than its authors entries (0185). Null on
+    # pipelines saved before Re-publish: any test counts.
+    mapping_updated_at = models.DateTimeField(blank=True, null=True)
     publish_when = models.JSONField(default=dict, blank=True)
     # Every item_key in the feed at the last Turn on. Poll never runs these:
     # an item that arrived while off is missed, not published late (0149).
@@ -141,6 +145,14 @@ class FeedItemRun(models.Model):
     # `resume` from an interrupted anchor, so the next try reuses its paid uploads.
     anchor_resume = models.JSONField(blank=True, null=True)
     created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    # The Re-publish this run came from, when one did (archive migration).
+    migration = models.ForeignKey(
+        "Migration",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="runs",
+    )
 
     class Meta:
         verbose_name = "feed item run"
@@ -182,7 +194,11 @@ class PublishAutomationGrant(models.Model):
     chain_id = models.PositiveBigIntegerField(default=current_chain_id)
     managed_address = models.CharField(max_length=42, db_index=True)
     session_key_address = models.CharField(max_length=42)
-    session_key_private_key_encrypted = models.TextField()
+    # A local key, encrypted with AUTOMATION_KEY_SECRET. Empty when the key signer holds
+    # the key in KMS (key_id).
+    session_key_private_key_encrypted = models.TextField(blank=True, default="")
+    # The key signer's KMS key id (services/key-signer), or empty for a local key.
+    key_id = models.CharField(max_length=256, blank=True, default="")
     authorization_uid = models.CharField(max_length=128, blank=True, default="")
     # The Seed executor the session key was enrolled for: its only approved call
     # target. A key enrolled for another executor can't publish through this one,
@@ -398,6 +414,7 @@ class NotificationPreference(models.Model):
     class Kind(models.TextChoices):
         SUPPORT_CHANGES = "support_changes", "Support changes"
         SUPPORT_REQUESTS = "support_requests", "Support requests"
+        REPUBLISH = "republish", "Re-publish"
 
     wallet_address = models.CharField(max_length=42, db_index=True)
     kind = models.CharField(max_length=32, choices=Kind.choices)
@@ -475,3 +492,297 @@ class SupportRequest(models.Model):
     @property
     def is_open(self) -> bool:
         return self.done_at is None and self.withdrawn_at is None
+
+
+def default_selection() -> dict:
+    return {"mode": "all"}
+
+
+class Migration(models.Model):
+    """
+    A Re-publish: an author's back catalogue on a site they publish on today, read
+    and published to Seed through one pipeline (archive migration). The link-back
+    check proves the site is theirs; discovery and Inspect make its candidates.
+    """
+
+    class Status(models.TextChoices):
+        VERIFYING = "verifying", "Verifying"
+        DISCOVERING = "discovering", "Discovering"
+        INSPECTING = "inspecting", "Inspecting"
+        READY = "ready", "Ready"
+        RUNNING = "running", "Running"
+        PAUSED = "paused", "Paused"
+        DONE = "done", "Done"
+        CANCELLED = "cancelled", "Cancelled"
+        FAILED = "failed", "Failed"
+
+    class PausedReason(models.TextChoices):
+        AUTHOR = "author", "The author"
+        PREMIUM_ENDED = "premium_ended", "Premium ended"
+        GRANT_INACTIVE = "grant_inactive", "The Auto-publish key isn't active"
+        MAP_CHANGED = "map_changed", "The map changed"
+
+    class Platform(models.TextChoices):
+        NONE = "", "Unknown"
+        GHOST = "ghost", "Ghost"
+        SUBSTACK = "substack", "Substack"
+        WORDPRESS = "wordpress", "WordPress"
+
+    class LinkbackState(models.TextChoices):
+        NOT_CHECKED = "not_checked", "Not checked"
+        CHECKING = "checking", "Checking"
+        PASSED = "passed", "Passed"
+        NOT_FOUND = "not_found", "Not found"
+        FAILED = "failed", "Failed"
+
+    chain_id = models.PositiveBigIntegerField(default=current_chain_id, db_index=True)
+    wallet_address = models.CharField(max_length=42, db_index=True)
+    # Made by discovery when none was given: off, and with no feed address when the
+    # site has no feed. Null until then.
+    pipeline = models.ForeignKey(
+        FeedPipeline,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="migrations",
+    )
+    publication_seed_uid = models.CharField(max_length=128)
+    source_url = models.URLField(max_length=2048)
+    scope = models.URLField(max_length=2048)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.VERIFYING,
+    )
+    failure = models.TextField(blank=True, default="")
+    platform = models.CharField(
+        max_length=16,
+        choices=Platform.choices,
+        blank=True,
+        default=Platform.NONE,
+    )
+    linkback_state = models.CharField(
+        max_length=16,
+        choices=LinkbackState.choices,
+        default=LinkbackState.NOT_CHECKED,
+    )
+    linkback_checked_at = models.DateTimeField(blank=True, null=True)
+    # The URLs the last check read.
+    linkback_pages = models.JSONField(default=list, blank=True)
+    linkback_error = models.TextField(blank=True, default="")
+    linkback_phrase = models.CharField(max_length=64, blank=True, default="")
+    linkback_phrase_expires_at = models.DateTimeField(blank=True, null=True)
+    verified_at = models.DateTimeField(blank=True, null=True)
+    # The page whose link (or phrase) passed; blank for a staff dry run.
+    verified_by_url = models.URLField(max_length=2048, blank=True, default="")
+    # One entry per source read: { source, url, found, added, error }.
+    discovery_log = models.JSONField(default=list, blank=True)
+    # Where discovery resumes; null when it is idle.
+    discovery_cursor = models.JSONField(blank=True, null=True)
+    selection = models.JSONField(default=default_selection, blank=True)
+    approved_at = models.DateTimeField(blank=True, null=True)
+    approved_count = models.PositiveIntegerField(default=0)
+    paused_reason = models.TextField(blank=True, default="")
+    paused_at = models.DateTimeField(blank=True, null=True)
+    # The ticker's order: the Re-publish that started a post least recently goes next.
+    last_started_at = models.DateTimeField(blank=True, null=True)
+    last_published_at = models.DateTimeField(blank=True, null=True)
+    finished_at = models.DateTimeField(blank=True, null=True)
+    cancelled_at = models.DateTimeField(blank=True, null=True)
+    # migration_report's last output.
+    report = models.JSONField(blank=True, null=True)
+    reported_at = models.DateTimeField(blank=True, null=True)
+    # Made by staff's migration_dry_run: never approved, never sealed.
+    dry_run = models.BooleanField(default=False)
+    # Blank means the pipeline's setting.
+    unassigned_author = models.CharField(max_length=16, blank=True, default="")
+    unassigned_author_ref = models.CharField(max_length=128, blank=True, default="")
+    unassigned_author_name = models.CharField(max_length=256, blank=True, default="")
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ChainScopedQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = "Re-publish"
+        verbose_name_plural = "Re-publishes"
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.id} {self.scope} ({self.status})"
+
+    def save(self, *args, **kwargs) -> None:
+        self.wallet_address = self.wallet_address.lower()
+        super().save(*args, **kwargs)
+
+
+class MigrationApproval(models.Model):
+    """
+    One batch of a Re-publish's posts the author's wallet signed for. The ticker
+    starts only candidates an approval names; nothing else publishes.
+    """
+
+    migration = models.ForeignKey(
+        Migration,
+        on_delete=models.CASCADE,
+        related_name="approvals",
+    )
+    # SHA-256, lowercase hex, of the batch's canonical URLs sorted, joined by "\n".
+    list_hash = models.CharField(max_length=64)
+    candidate_ids = models.JSONField(default=list)
+    # { name, count } per name the author rule would hold, most posts first.
+    held_names = models.JSONField(default=list, blank=True)
+    # Names this batch may mint as stand-ins (0251); empty until stand-ins ship.
+    stand_in_names = models.JSONField(default=list, blank=True)
+    message = models.TextField()
+    # Blank only for a staff dry run.
+    signature = models.CharField(max_length=132, blank=True, default="")
+    signer = models.CharField(max_length=42, blank=True, default="")
+    issued_at = models.DateTimeField()
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        verbose_name = "Re-publish approval"
+        verbose_name_plural = "Re-publish approvals"
+        ordering = ["created_at", "pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["migration", "list_hash"],
+                name="auto_publish_approval_migration_hash_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.migration_id} {self.list_hash[:12]} ({len(self.candidate_ids)})"
+
+    def save(self, *args, **kwargs) -> None:
+        self.signer = self.signer.lower()
+        super().save(*args, **kwargs)
+
+
+class MigrationCandidate(models.Model):
+    """One URL a Re-publish found on the site, and what Inspect made of it."""
+
+    class Access(models.TextChoices):
+        NONE = "", "Not inspected"
+        PUBLIC = "public", "Public"
+        PAYWALLED = "paywalled", "Paywalled"
+        UNKNOWN = "unknown", "Unknown"
+
+    class State(models.TextChoices):
+        FOUND = "found", "Found"
+        INSPECTED = "inspected", "Inspected"
+        EXCLUDED = "excluded", "Excluded"
+        APPROVED = "approved", "Approved"
+        QUEUED = "queued", "Queued"
+
+    class Reason(models.TextChoices):
+        NONE = "", "None"
+        PAYWALLED = "paywalled", "Paywalled"
+        DUPLICATE = "duplicate", "Duplicate"
+        OUTSIDE_WINDOW = "outside_window", "Outside the window"
+        OUTSIDE_WHEN = "outside_when", "Outside When"
+        ACCESS_UNKNOWN = "access_unknown", "Access unknown"
+        NOT_PICKED = "not_picked", "Not picked"
+        NOT_A_POST = "not_a_post", "Not a post"
+        UNREADABLE = "unreadable", "Unreadable"
+
+    class Source(models.TextChoices):
+        SUBSTACK_ARCHIVE = "substack-archive", "Substack archive"
+        SITEMAP = "sitemap", "Sitemap"
+        FEED_PAGE = "feed-page", "Feed page"
+        CRAWL = "crawl", "Crawl"
+        LISTING = "listing", "Listing"
+        PASTED = "pasted", "Pasted"
+
+    migration = models.ForeignKey(
+        Migration,
+        on_delete=models.CASCADE,
+        related_name="candidates",
+    )
+    # As discovered. Extract reads this one: the canonical may drop a slash the
+    # site needs.
+    url = models.URLField(max_length=2048)
+    canonical_url = models.URLField(max_length=2048)
+    discovered_by = models.CharField(max_length=32, choices=Source.choices, blank=True)
+    title = models.CharField(max_length=1024, blank=True, default="")
+    date_published = models.DateTimeField(blank=True, null=True)
+    # The date as the page wrote it.
+    date_published_raw = models.CharField(max_length=128, blank=True, default="")
+    author_names = models.JSONField(default=list, blank=True)
+    feature_image_url = models.URLField(max_length=2048, blank=True, default="")
+    word_estimate = models.PositiveIntegerField(blank=True, null=True)
+    image_count = models.PositiveIntegerField(blank=True, null=True)
+    tags = models.JSONField(default=list, blank=True)
+    access = models.CharField(
+        max_length=16,
+        choices=Access.choices,
+        blank=True,
+        default=Access.NONE,
+    )
+    # The paywall marker or heuristic that decided `access`.
+    access_signal = models.CharField(max_length=128, blank=True, default="")
+    inspect_error = models.TextField(blank=True, default="")
+    inspect_tries = models.PositiveIntegerField(default=0)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.FOUND)
+    excluded_reason = models.CharField(
+        max_length=32,
+        choices=Reason.choices,
+        blank=True,
+        default=Reason.NONE,
+    )
+    duplicate_of_run = models.ForeignKey(
+        FeedItemRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    duplicate_of_candidate = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    picked = models.BooleanField(default=False)
+    run = models.OneToOneField(
+        FeedItemRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="migration_candidate",
+    )
+    approval = models.ForeignKey(
+        MigrationApproval,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="candidates",
+    )
+    inspected_ms = models.PositiveIntegerField(blank=True, null=True)
+    extracted_ms = models.PositiveIntegerField(blank=True, null=True)
+    sealed_at = models.DateTimeField(blank=True, null=True)
+    bytes_uploaded = models.PositiveBigIntegerField(blank=True, null=True)
+    gas_used = models.PositiveBigIntegerField(blank=True, null=True)
+    discovered_at = models.DateTimeField(default=timezone.now)
+    inspected_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        verbose_name = "Re-publish candidate"
+        verbose_name_plural = "Re-publish candidates"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["migration", "canonical_url"],
+                name="auto_publish_candidate_migration_canonical_uniq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["migration", "state", "excluded_reason"],
+                name="auto_publish_candidate_counts",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.canonical_url} ({self.state})"

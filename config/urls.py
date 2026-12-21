@@ -45,6 +45,8 @@ urlpatterns = [
     path("", include("permapress_api.beta.urls")),
     # Premium RSS feed map pipelines
     path("", include("permapress_api.auto_publish.urls")),
+    # Re-publish: an author's back catalogue, read from their site
+    path("", include("permapress_api.auto_publish.site_migration.api_urls")),
     # Short @ addresses for a Premium account's pages (permapress 0281)
     path("", include("permapress_api.handles.urls")),
     # The page a notification's unsubscribe link opens (0223)

@@ -3,69 +3,27 @@ import { assertSafeHttpUrl, discardBody, readBodyLimited, safeFetch } from './ss
 const DEFAULT_TIMEOUT_MS = 25_000
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 const UA = 'PermapressFeedExtract/1.0 (+https://permapress.xyz)'
+const HTML_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+const MAX_HOPS = 8
 
 /**
- * Fetch HTML for article extract. Follows redirects; every connection, each hop's
- * included, goes through the public-only connector in ssrf.js.
+ * Run `fn` with an abort signal that fires after `timeoutMs`. An abort becomes a 504
+ * with `message`.
  *
- * @param {string} url
- * @param {{ timeoutMs?: number, maxBytes?: number }} [opts]
- * @returns {Promise<{ html: string, finalUrl: string }>}
+ * @template T
+ * @param {number} timeoutMs
+ * @param {string} message
+ * @param {(signal: AbortSignal) => Promise<T>} fn
+ * @returns {Promise<T>}
  */
-export async function fetchPage(url, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES
-  let current = assertSafeHttpUrl(url)
-
+export async function withTimeout(timeoutMs, message, fn) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-
   try {
-    // Manual redirect loop so each hop's scheme and host are checked before connecting.
-    for (let hop = 0; hop < 8; hop++) {
-      const res = await safeFetch(current.href, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          Accept:
-            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'User-Agent': UA,
-        },
-      })
-
-      if (res.status >= 300 && res.status < 400) {
-        await discardBody(res)
-        const loc = res.headers.get('location')
-        if (!loc) {
-          const err = new Error('Redirect without Location')
-          err.statusCode = 502
-          throw err
-        }
-        current = assertSafeHttpUrl(new URL(loc, current).href)
-        continue
-      }
-
-      if (!res.ok) {
-        const err = new Error(`Upstream fetch failed (${res.status})`)
-        err.statusCode = 502
-        // Tells a page that is gone (404/410) from one we may not read (portfolio resolve).
-        err.upstreamStatus = res.status
-        await discardBody(res)
-        throw err
-      }
-
-      const buf = await readBodyLimited(res, maxBytes, 'Page exceeds size limit')
-      const html = new TextDecoder('utf-8').decode(buf)
-      return { html, finalUrl: current.href }
-    }
-
-    const err = new Error('Too many redirects')
-    err.statusCode = 502
-    throw err
+    return await fn(controller.signal)
   } catch (err) {
     if (err?.name === 'AbortError') {
-      const timeoutErr = new Error('Page fetch timed out')
+      const timeoutErr = new Error(message)
       timeoutErr.statusCode = 504
       throw timeoutErr
     }
@@ -73,4 +31,74 @@ export async function fetchPage(url, opts = {}) {
   } finally {
     clearTimeout(timer)
   }
+}
+
+/**
+ * GET `url`, following redirects by hand so each hop's scheme and host are checked before
+ * connecting; every connection goes through the public-only connector in ssrf.js. Returns the
+ * first response that isn't a redirect, whatever its status, with its body unread.
+ *
+ * @param {string} url
+ * @param {{ accept?: string, userAgent?: string, signal?: AbortSignal }} [opts]
+ * @returns {Promise<{ res: Response, finalUrl: string }>}
+ */
+export async function fetchUpstream(url, opts = {}) {
+  let current = assertSafeHttpUrl(url)
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
+    const res = await safeFetch(current.href, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: opts.signal,
+      headers: {
+        Accept: opts.accept ?? HTML_ACCEPT,
+        'User-Agent': opts.userAgent ?? UA,
+      },
+    })
+    if (res.status >= 300 && res.status < 400) {
+      await discardBody(res)
+      const loc = res.headers.get('location')
+      if (!loc) {
+        const err = new Error('Redirect without Location')
+        err.statusCode = 502
+        throw err
+      }
+      current = assertSafeHttpUrl(new URL(loc, current).href)
+      continue
+    }
+    return { res, finalUrl: current.href }
+  }
+  const err = new Error('Too many redirects')
+  err.statusCode = 502
+  throw err
+}
+
+/**
+ * Fetch HTML for article extract. Follows redirects; every connection, each hop's
+ * included, goes through the public-only connector in ssrf.js.
+ *
+ * A failed fetch throws a 502 carrying `upstreamStatus`, the `finalUrl` it reached and the
+ * page's `retryAfter`.
+ *
+ * @param {string} url
+ * @param {{ timeoutMs?: number, maxBytes?: number, userAgent?: string }} [opts]
+ * @returns {Promise<{ html: string, finalUrl: string }>}
+ */
+export async function fetchPage(url, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES
+  return withTimeout(timeoutMs, 'Page fetch timed out', async (signal) => {
+    const { res, finalUrl } = await fetchUpstream(url, { signal, userAgent: opts.userAgent })
+    if (!res.ok) {
+      const err = new Error(`Upstream fetch failed (${res.status})`)
+      err.statusCode = 502
+      // Tells a page that is gone (404/410) from one we may not read (portfolio resolve).
+      err.upstreamStatus = res.status
+      err.finalUrl = finalUrl
+      err.retryAfter = res.headers.get('retry-after')
+      await discardBody(res)
+      throw err
+    }
+    const buf = await readBodyLimited(res, maxBytes, 'Page exceeds size limit')
+    return { html: new TextDecoder('utf-8').decode(buf), finalUrl }
+  })
 }

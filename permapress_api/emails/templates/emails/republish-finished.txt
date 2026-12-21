@@ -1,0 +1,12 @@
+{% autoescape off %}Re-publish from {{ site }} finished
+
+{% for sentence in sentences %}{{ sentence }}
+{% endfor %}
+See it in PermaPress: {{ pipeline_url }}
+
+Don't want these emails? Turn off Re-publish emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}

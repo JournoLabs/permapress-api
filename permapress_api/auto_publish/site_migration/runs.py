@@ -1,0 +1,72 @@
+"""A Re-publish's run at its turn: the page read again, and a busy site waited on."""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+from typing import Any
+
+from django.core.cache import cache
+
+from permapress_api.auto_publish.models import Migration
+from permapress_api.auto_publish.models import MigrationCandidate
+from permapress_api.auto_publish.site_migration.extract import migration_raw_item
+from permapress_api.auto_publish.site_migration.fetching import Fetcher
+
+if TYPE_CHECKING:
+    from permapress_api.auto_publish.models import FeedItemRun
+    from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+
+BUSY_TRIES = 3
+BUSY_CACHE_S = 60 * 60
+CANCELLED = "The Re-publish was cancelled."
+NO_CANDIDATE = "This post is no longer part of the Re-publish."
+RETRY_PAUSED = "Resume the Re-publish to try this post again."
+RETRY_CANCELLED = "This Re-publish was cancelled."
+# A Re-publish whose held runs Release may try again.
+RELEASABLE = (Migration.Status.RUNNING, Migration.Status.DONE)
+
+
+def busy_key(run_id: int) -> str:
+    return f"migration:run:{run_id}:busy"
+
+
+def candidate_for(run: FeedItemRun) -> MigrationCandidate | None:
+    return (
+        MigrationCandidate.objects.select_related("migration").filter(run=run).first()
+    )
+
+
+def read_page(
+    candidate: MigrationCandidate,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """The post read now, every time: Try again reads it again.
+
+    Raises ``ExtractFailedError`` and ``HostBusyError``.
+    """
+    return migration_raw_item(candidate, Fetcher())
+
+
+def requeue_busy(run: FeedItemRun, exc: HostBusyError) -> bool:
+    """Map the run again once the site's turn comes, at most three times a run."""
+    key = busy_key(run.pk)
+    cache.add(key, 0, timeout=BUSY_CACHE_S)
+    tries = cache.incr(key)
+    if tries > BUSY_TRIES:
+        return False
+    from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
+
+    map_feed_item.apply_async((run.pk,), countdown=math.ceil(exc.retry_in))
+    return True
+
+
+def retry_refusal(run: FeedItemRun) -> str | None:
+    """Why Try again can't go for this Re-publish run, or None."""
+    migration = run.migration
+    if migration is None:
+        return None
+    if migration.status == Migration.Status.PAUSED:
+        return RETRY_PAUSED
+    if migration.status == Migration.Status.CANCELLED:
+        return RETRY_CANCELLED
+    return None

@@ -11,6 +11,14 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 
+class FetchRefusedError(Exception):
+    """feed-ingest refused the URL (400): a bad scheme, or a host that isn't public."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _base_url() -> str:
     return str(settings.FEED_INGEST_URL).rstrip("/")
 
@@ -142,3 +150,78 @@ def fetch_feed_xml(feed_url: str) -> str:
         res = client.get(feed_url, headers=headers)
         res.raise_for_status()
         return res.text
+
+
+def _archive_read(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """POST a Re-publish read; a 400 is a refusal, any other error raises."""
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(f"{_base_url()}{path}", json=payload)
+    if res.status_code == httpx.codes.BAD_REQUEST:
+        try:
+            reason = str(res.json().get("error") or "")
+        except ValueError:
+            reason = ""
+        raise FetchRefusedError(reason or "The address was refused.")
+    res.raise_for_status()
+    body = res.json()
+    if not isinstance(body, dict) or not isinstance(body.get("status"), int):
+        msg = f"feed-ingest {path} returned no status"
+        raise TypeError(msg)
+    return body
+
+
+def fetch_text(url: str, accept: str | None = None) -> dict[str, Any]:
+    """Re-publish's raw read via feed-ingest /fetch-text.
+
+    ``{ status, finalUrl, contentType, retryAfter, body }`` for any upstream answer;
+    ``body`` is empty unless the status is 2xx.
+    """
+    payload: dict[str, Any] = {"url": url}
+    if accept:
+        payload["accept"] = accept
+    return _archive_read("/fetch-text", payload)
+
+
+def inspect_page(url: str) -> dict[str, Any]:
+    """Re-publish's Inspect via feed-ingest /inspect: ``{ status, finalUrl, retryAfter,
+    page }``, ``page`` null unless the status is 2xx."""
+    return _archive_read("/inspect", {"url": url})
+
+
+def extract_for_archive(url: str) -> dict[str, Any]:
+    """A Re-publish post's body at its turn, via feed-ingest /extract under the archive
+    user agent: ``{ status, finalUrl, page }``, ``page`` the extract body on 200.
+
+    An upstream failure is ``{ status, finalUrl, retryAfter, page: None }`` with the
+    page's own status; a refused URL (400) raises ``FetchRefusedError``; any other
+    feed-ingest error raises ``httpx.HTTPStatusError``.
+    """
+    with httpx.Client(timeout=60.0) as client:
+        res = client.post(
+            f"{_base_url()}/extract",
+            json={"url": url, "archive": True, "allowEmpty": True},
+        )
+    try:
+        body = res.json()
+    except ValueError:
+        body = {}
+    if res.status_code == httpx.codes.BAD_REQUEST:
+        reason = str(body.get("error") or "") if isinstance(body, dict) else ""
+        raise FetchRefusedError(reason or "The address was refused.")
+    upstream = body.get("upstreamStatus") if isinstance(body, dict) else None
+    if res.is_error and isinstance(upstream, int) and not isinstance(upstream, bool):
+        return {
+            "status": upstream,
+            "finalUrl": str(body.get("finalUrl") or url),
+            "retryAfter": body.get("retryAfter"),
+            "page": None,
+        }
+    res.raise_for_status()
+    if not isinstance(body, dict) or not isinstance(body.get("html"), str):
+        msg = "feed-ingest /extract returned no html"
+        raise TypeError(msg)
+    return {
+        "status": res.status_code,
+        "finalUrl": body.get("finalUrl") or url,
+        "page": body,
+    }

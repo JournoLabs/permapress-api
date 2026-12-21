@@ -34,6 +34,9 @@ ABOUT: dict[str, str] = {
         "You won't get an email when PermaPress support asks you to do something in "
         "the app. The request still waits there."
     ),
+    NotificationPreference.Kind.REPUBLISH.value: (
+        "You won't get an email when a Re-publish finishes or stops for its key."
+    ),
 }
 
 

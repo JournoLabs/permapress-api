@@ -154,3 +154,32 @@ def test_record_keeps_other_chain(stolen_and_fresh) -> None:
     stolen.save()
     _run()
     assert SessionKeyRemoval.objects.get().chain_id == OTHER_CHAIN
+
+
+# --- grants whose key the key signer holds (KMS) ---------------------------------
+
+KMS = "0x00000000000000000000000000000000000000c3"
+
+
+def test_leaves_kms_grants_alone(stolen_and_fresh) -> None:
+    """A KMS key never decrypts here, by design: nothing on this box could leak it."""
+    stolen, _ = stolen_and_fresh
+    kms = _grant(
+        KMS,
+        session_key_address="0x00000000000000000000000000000000000000d4",
+        session_key_private_key_encrypted="",
+        key_id="1234abcd-12ab-34cd-56ef-1234567890ab",
+    )
+    _pipeline(KMS)
+
+    rows = _run()
+
+    assert [row["wallet"] for row in rows] == [STOLEN]
+    kms.refresh_from_db()
+    assert kms.status == PublishAutomationGrant.Status.ACTIVE
+    assert FeedPipeline.objects.get(wallet_address=KMS).enabled
+    assert not SessionKeyRemoval.objects.filter(
+        session_key_address=kms.session_key_address,
+    ).exists()
+    stolen.refresh_from_db()
+    assert stolen.status == PublishAutomationGrant.Status.REVOKED
