@@ -74,6 +74,7 @@ test('a short page ending "Subscribe to keep reading" is unknown, subscribe-end'
 
 test('a long post that mentions subscribing at the end stays public', () => {
   const html = article({
+    head: '<meta name="generator" content="WordPress 6.7">',
     body: `${Array.from({ length: 8 }, () => `<p>${words(50)}.</p>`).join('')}<p>Subscribe for more.</p>`,
   })
   assert.equal(inspectHtml(html, 'https://example.com/a-post/').access, 'public')
@@ -141,4 +142,64 @@ test('authors fall back to meta author, then article:author values that are not 
     body: `<p>${words(80)}</p>`,
   })
   assert.deepEqual(inspectHtml(og, 'https://example.com/a').authors, ['Ida B. Wells'])
+})
+
+test('isAccessibleForFree false is paywalled', () => {
+  for (const value of ['false', '"False"']) {
+    const html = article({
+      head: `<script type="application/ld+json">{"@type":"Article","headline":"A post","isAccessibleForFree":${value}}</script>`,
+      body: `<p>${words(80)}.</p>`,
+    })
+    const got = inspectHtml(html, 'https://example.com/a-post/')
+    assert.equal(got.access, 'paywalled', value)
+    assert.equal(got.accessSignal, 'isAccessibleForFree')
+  }
+})
+
+test('content_tier locked is paywalled', () => {
+  for (const tier of ['locked', 'metered']) {
+    const html = article({
+      head: `<meta property="article:content_tier" content="${tier}">`,
+      body: `<p>${words(80)}.</p>`,
+    })
+    const got = inspectHtml(html, 'https://example.com/a-post/')
+    assert.equal(got.access, 'paywalled', tier)
+    assert.equal(got.accessSignal, 'content-tier')
+  }
+  const free = article({ head: '<meta property="article:content_tier" content="free">', body: `<p>${words(80)}.</p>` })
+  assert.equal(inspectHtml(free, 'https://example.com/a-post/').access, 'public')
+})
+
+const longEndingInSubscribe = (head = '') =>
+  article({
+    head,
+    body: `${Array.from({ length: 8 }, () => `<p>${words(50)}.</p>`).join('')}<p>Subscribe to keep reading.</p>`,
+  })
+
+test('a closing subscribe prompt on a site with no platform is unknown at any length', () => {
+  const got = inspectHtml(longEndingInSubscribe(), 'https://example.com/a-post/')
+  assert.equal(got.access, 'unknown')
+  assert.equal(got.accessSignal, 'subscribe-end')
+})
+
+test('a closing subscribe prompt on a Ghost site over 300 words stays public', () => {
+  const html = longEndingInSubscribe('<meta name="generator" content="Ghost 5.96">')
+  assert.equal(inspectHtml(html, 'https://example.com/a-post/').access, 'public')
+})
+
+test('a plain paywalled post renders one of the three signals', () => {
+  const site = buildSite('plain.test', normalizeSiteConfig('plain', { posts: 30, defects: { paywalled: 0.3 } }))
+  const paid = site.posts.filter((p) => p.access === 'paywalled')
+  assert.ok(paid.length >= 3)
+  const seen = new Set()
+  for (const post of paid) {
+    const url = postUrl(site, post, 'https://plain.test')
+    const { body } = renderSite(site, 'https://plain.test', new URL(url).pathname, new URLSearchParams())
+    const got = inspectHtml(body, url)
+    assert.notEqual(got.access, 'public', url)
+    assert.equal(got.accessSignal, post.accessSignal, url)
+    seen.add(post.accessSignal)
+  }
+  assert.deepEqual([...seen].sort(), ['content-tier', 'isAccessibleForFree', 'subscribe-end'])
+  for (const post of site.posts.filter((p) => p.access === 'public')) assert.equal(post.accessSignal, undefined)
 })

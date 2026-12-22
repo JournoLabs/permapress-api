@@ -93,7 +93,7 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `POST` | `/api/auto-publish/pipelines/:id/release` | Bearer JWT or support token (0250) + premium — `{ heldAuthor }`: try again every run held for that name that the pipeline can now publish, oldest first; only when the author asks (0248); 409 while paused. Support never releases a Re-publish run: 403 `support_republish` when those are the only runs held for the name |
 | `POST` | `/api/auto-publish/pipelines/:id/check` | Bearer JWT + premium — Check now: poll this feed immediately; 409 while paused, 429 + `nextCheckAt` inside `FEED_CHECK_NOW_COOLDOWN_SECONDS` (scheduled polls count) ([0152](../permapress/docs/imprint/decisions/0152-check-now.md)) |
 | `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT + premium — dry-run map+resolve; `Tested` run, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)) |
-| `POST` | `/api/auto-publish/preview` | Bearer JWT + premium |
+| `POST` | `/api/auto-publish/preview` | Bearer JWT + premium — `{ feedUrl }` → `{ xml, channelTitle }`. 400 for an address feed-ingest refuses (not http(s), or not public) or a feed past 20 MB, 502 when the feed can't be read |
 | `POST` | `/api/auto-publish/resolve` | Bearer JWT or support token + premium — probe `{ url }` for the feed map sample ([0113](../permapress/docs/imprint/decisions/0113-feed-map-resolve-is-a-source.md)): `{ class, contentType }`, `class` one of `html`, `image`, `audio`, `video`, `unknown`. A page adds `extractHtml`, a file adds `mediaProxyUrl` (a resolve-media path), and a probe that fails adds `error` and still answers 200. 400 without `url` |
 | `GET` | `/api/auto-publish/resolve-media/:token` | none — the opaque token is the auth, since `<img>` and `<audio>` can't send a Bearer header. The sample's bytes under its content type, `Cache-Control: private, max-age=60`. A token lasts 10 minutes, then 404 |
 | `GET` | `/api/auto-publish/automation` | Bearer JWT — grant status |
@@ -109,7 +109,8 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `GET` | `/api/migrations/:id/candidates` | Bearer JWT + premium — `{ candidates, next }`, newest first (undated last), filtered by `state`, `reason`, `from`, `to` (days); `limit` 1–500, default 100; `cursor` is the last page's `next`. Re-judges When first. Each candidate carries `heldName` and `duplicateOf` (`by`: `auto-publish` or `re-publish`) |
 | `POST` | `/api/migrations/:id/sources` | Bearer JWT + premium — `{ listingUrls?, urls? }`: pages to read for links, and posts to add. 202; 400 `{ refused: [{ url, reason }] }` when any is off the site, adding none; 409 before the link-back has passed or once approved |
 | `PUT` | `/api/migrations/:id/selection` | Bearer JWT + premium — `{ mode, from?, to?, picked?, unassignedAuthor?, unassignedAuthorRef?, unassignedAuthorName? }`: `mode` is `all`, `window` (with `from` and `to` days) or `manual` (with `picked`, candidate ids; a paywalled post is a 400). `unassignedAuthor` (`hold`, `as_identity`, `name_only`; null clears it) overrides the pipeline's rule for this Re-publish. 409 until Inspect has finished |
-| `POST` | `/api/migrations/:id/test` | Bearer JWT + premium — `{ candidateId }`: Run test on one post, reading its page and mapping it as it would publish; `{ run, bag, missing }`, a `Tested` run, nothing sealed. 409 for a page that isn't a post we can read, 503 while the host asks us to wait |
+| `POST` | `/api/migrations/:id/test` | Bearer JWT + premium — `{ candidateId }`: Run test on one post, reading its page and mapping it as it would publish; `{ run, bag, missing, rawItem }`, a `Tested` run, nothing sealed; `rawItem` is the flattened item the map read. 409 for a page that isn't a post we can read, 503 while the host asks us to wait |
+| `GET` | `/api/migrations/:id/sample?index=` | Bearer JWT + premium — `{ rawItem, candidateId, index, count }`: the `index`-th (default 0, clamped to the last) inspected, approved or queued post, newest first with undated last, read as a feed item through the host's turn, for Setup when the pipeline has no feed. Cached per post for 10 minutes. A page that can't be read answers its Inspect fields without `content:encoded`. 409 before Inspect has finished, 404 with no such post, 503 while the host asks us to wait |
 | `GET` | `/api/migrations/:id/tests` | Bearer JWT + premium — `{ tests }`, newest first: each `run`, its `candidateId` and `sinceMapChange` |
 | `GET` | `/api/migrations/:id/approval` | Bearer JWT + premium — the batch the wallet would sign now: `count`, `listHash`, `candidateIds`, `canonicalUrls`, `heldNames`, `message` (the text to `personal_sign`), `issuedAt`, `testedSinceMapChange`, `limits` and `blockers` (`paused`, `nothing_selected`, `needs_test`, `over_limit`, `grant_inactive`) |
 | `POST` | `/api/migrations/:id/approve` | Bearer JWT + premium — `{ expectedCount, listHash, message, signature }`, the batch as `…/approval` gave it, signed by the wallet. Checks the signature first (400 `bad_signature`, 403 `wrong_signer`, 409 `signature_expired` past 30 minutes), then the link-back again (409 `link_gone`, 503 `link_unchecked`), then the batch (409 `paused` while paused, 409 `list_changed` with `added` and `removed`, or a blocker's code). 201 `{ approval, migration }`; the same batch again is 200 |
@@ -275,7 +276,15 @@ key, which the proxy adds to upload requests.
   least recently first), only while no feed's post waits in the publish queue and no Re-publish
   post is on its way, and only for a wallet with Premium and an active key; it pauses the
   Re-publish otherwise. A post starts as a run on the pipeline whose map reads its page through
-  feed-ingest `/extract` (`archive`) and then publishes like any feed item. A post that a run of
+  feed-ingest `/extract` (`archive`) and then publishes like any feed item. When the map leaves
+  `importUrl` empty, the run sets it to the post's address, so the post cites its original page and
+  a title whose `canonicalHome` is `source` points search engines there. A run that fails on an
+  unexpected error says a sentence, never the exception's text. Each tick first settles the runs a
+  dead worker left: a Re-publish run in `detected` or `mapped` that hasn't moved within
+  `moved_recently`'s window fails with *PermaPress stopped while publishing this post. Nothing was
+  attested, so trying again starts clean.*, and `finish_if_done` uses the same window, so the
+  Re-publish can finish. A run in `awaiting_signer` or `publishing` is left to 0263's check, since
+  it may have sealed. A post that a run of
   Auto-publish or another Re-publish holds for the publication (sealed, on its way, or held or
   failed and still open to Try again) is skipped as a duplicate; a run that will never seal
   (skipped, or held or failed in a cancelled Re-publish) gives the post up to the next one. The

@@ -168,11 +168,9 @@ items are dealt from the pool. `link-only` items have no author. `{}` goes back 
 
 ## Why the guards let it through
 
-`fetch_feed_xml` has no host check, and feed-ingest's `assertSafeHttpUrl` checks the
-hostname string only, so the fixture host passes both. Both are production gaps. Note that
-inside either stack the fixture host resolves to Traefik's private address (the network alias),
-so a guard that checks resolved IPs will block it. When they close, allow the fixture host
-explicitly with a setting rather than leaving them open.
+feed-ingest makes every feed and page read, and refuses a host that resolves to a private address.
+Inside either stack the fixture hosts resolve to Traefik's private address (the network alias), so
+`FEED_INGEST_ALLOW_HOSTS` names them in both compose files. A feed on `localhost` is refused.
 
 ## Tests
 

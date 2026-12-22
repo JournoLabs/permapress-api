@@ -299,6 +299,9 @@ def _cost(
             "gas": total_gas // n if n else None,
         },
         "gasMissing": sum(1 for c in sealed if c.gas_used is None),
+        # Seed reports no upload size yet; feed-publish's bytesSent is what it sent,
+        # which a gateway may add to.
+        "bytesUploadedIsLowerBound": True,
     }
 
 

@@ -61,6 +61,12 @@ REPUBLISH_ON_ITS_WAY = (
     Status.AWAITING_SIGNER,
     Status.PUBLISHING,
 )
+# Stages that attest nothing: a run a dead worker left here can fail and start clean.
+NOT_ATTESTING = (Status.DETECTED, Status.MAPPED)
+STALLED = (
+    "PermaPress stopped while publishing this post. Nothing was attested, so trying "
+    "again starts clean."
+)
 # A run in any other status holds its post: neither side starts a second run for it,
 # except a held or failed run of a cancelled Re-publish, which Try again refuses.
 NOT_HOLDING = (Status.SKIPPED, Status.TESTED)
@@ -197,10 +203,15 @@ def finish_if_done(migration: Migration) -> bool:
             return False
         if locked.candidates.filter(state=State.APPROVED).exists():
             return False
-        if FeedItemRun.objects.filter(
-            migration=locked,
-            status__in=REPUBLISH_ON_ITS_WAY,
-        ).exists():
+        on_its_way = FeedItemRun.objects.filter(migration=locked)
+        # A run before the publish that a dead worker left stops holding it open; one
+        # that may have sealed holds it until 0263's check settles it.
+        if (
+            moved_recently(on_its_way.filter(status__in=NOT_ATTESTING)).exists()
+            or on_its_way.filter(
+                status__in=(Status.AWAITING_SIGNER, Status.PUBLISHING),
+            ).exists()
+        ):
             return False
         locked.status = Migration.Status.DONE
         locked.finished_at = timezone.now()
@@ -209,6 +220,18 @@ def finish_if_done(migration: Migration) -> bool:
         migration.status = locked.status
         migration.finished_at = locked.finished_at
         return True
+
+
+def settle_stalled(migration: Migration) -> int:
+    """Fail the Re-publish's runs a dead worker left before the publish.
+
+    Only ``detected`` and ``mapped``: they attest nothing, so Try again starts clean.
+    A run past the window in ``awaiting_signer`` or ``publishing`` may have sealed and
+    is left to 0263's check. The count failed.
+    """
+    runs = FeedItemRun.objects.filter(migration=migration, status__in=NOT_ATTESTING)
+    fresh = moved_recently(runs).values("pk")
+    return runs.exclude(pk__in=fresh).update(status=Status.FAILED, error=STALLED)
 
 
 def _may_start(migration: Migration) -> bool:
@@ -296,6 +319,7 @@ def _tick() -> int | None:
         return None
     finally:
         for migration in running.all():
+            settle_stalled(migration)
             finish_if_done(migration)
 
 

@@ -23,7 +23,8 @@ const PAYWALL = {
   ghost: '<aside class="gh-post-upgrade-cta"><h2>This post is for paying subscribers only</h2><a href="#/portal/signup">Subscribe now</a></aside>',
   substack: '<div class="paywall"><h2>This post is for paid subscribers</h2><a href="/subscribe">Subscribe</a></div>',
   wordpress: '<div class="pmpro_content_message">This content is for members only. <a href="/membership-account/">Join now</a></div>',
-  plain: '',
+  // A plain site has no platform marker: one of three signals real sites carry, by post.
+  plain: '<div class="gate"><p>Subscribe to keep reading.</p><a href="/subscribe/">Subscribe</a></div>',
 }
 
 const ok = (contentType, body, extra = {}) => ({ status: 200, headers: { 'Content-Type': contentType, ...extra }, body })
@@ -108,6 +109,7 @@ function postPage(site, baseUrl, post) {
     headline: post.title,
     ...(post.datePublished ? { datePublished: post.datePublished } : {}),
     ...(post.authors.length ? { author: post.authors.map((name) => ({ '@type': 'Person', name })) } : {}),
+    ...(post.accessSignal === 'isAccessibleForFree' ? { isAccessibleForFree: false } : {}),
   }
   const head = [
     `<link rel="canonical" href="${canonical}">`,
@@ -115,15 +117,18 @@ function postPage(site, baseUrl, post) {
     `<meta property="og:type" content="${isPost ? 'article' : 'website'}">`,
     post.datePublished ? `<meta property="article:published_time" content="${post.datePublished}">` : '',
     `<script type="application/ld+json">${JSON.stringify(ld).replaceAll('<', '\\u003c')}</script>`,
+    post.accessSignal === 'content-tier' ? '<meta property="article:content_tier" content="locked">' : '',
   ].join('')
   const paid = post.access === 'paywalled'
   const shown = paid ? post.paragraphs.slice(0, 2) : post.paragraphs
   const byline = post.authors.length ? `<p class="byline">By ${post.authors.map(escapeXml).join(' and ')}</p>` : ''
   const time = post.datePublished ? `<time datetime="${post.datePublished}">${post.datePublished.slice(0, 10)}</time>` : ''
   const images = post.images.map((img) => `<figure><img src="${baseUrl}/content/images/${img.id}.png" alt=""></figure>`).join('')
+  // A plain site's gate sits in the text, where a theme without a platform puts it.
+  const gate = paid && site.profile === 'plain' && post.accessSignal === 'subscribe-end' ? PAYWALL.plain : ''
   const articleClass = site.profile === 'ghost' ? (paid ? 'post tag-paid post-access-paid' : 'post post-access-public') : 'post'
   const body = `<article class="${articleClass}"><h1>${escapeXml(post.title)}</h1>${byline}${time}${images}
-<div class="post-content">${shown.map((p) => `<p>${escapeXml(p)}</p>`).join('\n')}</div>${paid ? PAYWALL[site.profile] : ''}</article>${linkBackOn(site, 'post', post)}`
+<div class="post-content">${shown.map((p) => `<p>${escapeXml(p)}</p>`).join('\n')}${gate}</div>${paid && site.profile !== 'plain' ? PAYWALL[site.profile] : ''}</article>${linkBackOn(site, 'post', post)}`
   return html(page(site, baseUrl, { title: post.title, head, body }))
 }
 

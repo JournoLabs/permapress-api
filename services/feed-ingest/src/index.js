@@ -17,6 +17,7 @@ import Parser from 'rss-parser'
 import { assembleArchive } from './archive.generated.js'
 import { classifyUrl } from './classifyUrl.js'
 import { extractFromUrl, pageImagesFromUrl } from './extractFromUrl.js'
+import { fetchFeed } from './fetchFeed.js'
 import { fetchFile } from './fetchFile.js'
 import { fetchText, inspectUrl } from './fetchText.js'
 import { flattenRssItemMedia } from './flattenRssItem.js'
@@ -275,6 +276,24 @@ const server = createServer(async (req, res) => {
         const message = err instanceof Error ? err.message : String(err)
         const status = typeof err?.statusCode === 'number' ? err.statusCode : 502
         sendJson(res, status, { error: message })
+      }
+      return
+    }
+
+    if (pathname === '/fetch-feed') {
+      const feedUrl = body.url
+      if (typeof feedUrl !== 'string' || !feedUrl.trim()) {
+        sendJson(res, 400, { error: 'Missing url' })
+        return
+      }
+      try {
+        sendJson(res, 200, await fetchFeed(feedUrl.trim()))
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const status = typeof err?.statusCode === 'number' ? err.statusCode : 502
+        const out = { error: message }
+        if (typeof err?.upstreamStatus === 'number') out.upstreamStatus = err.upstreamStatus
+        sendJson(res, status, out)
       }
       return
     }

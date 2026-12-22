@@ -15,6 +15,7 @@ Docker network (`http://feed-ingest:1986`). **Not** exposed via Traefik.
 | `POST` | `/extract` | `{ url, allowEmpty?, archive? }` | `{ html, finalUrl, title?, summary?, featureImageUrl?, siteName?, datePublished?, ogType?, jsonLdTypes?, icons?, manifestUrl? }` |
 | `POST` | `/page-images` | `{ url }` | `{ finalUrl, images: [{ url, source, width?, height?, sizes? }], manifestUrl? }`: every image the page names, for the clip image picker (permapress 0266) |
 | `POST` | `/classify` | `{ url }` | `{ class, contentType, finalUrl, error? }` |
+| `POST` | `/fetch-feed` | `{ url }` | `{ xml, finalUrl }`: an owner's RSS or Atom feed (see below) |
 | `POST` | `/fetch-file` | `{ url }` | `{ contentType, finalUrl, base64, byteLength }` |
 | `POST` | `/fetch-text` | `{ url, accept? }` | `{ status, finalUrl, contentType, retryAfter, body }`: Re-publish's raw reads (robots.txt, sitemaps, feeds, archive JSON) |
 | `POST` | `/inspect` | `{ url }` | `{ status, finalUrl, retryAfter, page }`: what a post page says about itself, for Re-publish |
@@ -33,7 +34,10 @@ in `../permapress`, which also rewrites the parity fixture. `parse5` is pinned t
 Fetches a canonical article URL, runs Mozilla Readability
 (port of SPA Bring-in), and best-effort materializes remote `img[src]` to data URLs.
 Does **not** strip leading title/dek/hero twins — stored `html` is archival (0119);
-public pages strip when typesetting (0093). SPA shells with only a meta/og dek fail
+public pages strip when typesetting (0093).
+Readability keeps only the post's text block, so a `<figure>` elsewhere in the page's one
+`<article>` (a hero before the text, say) is added back before or after it as
+`<figure><img></figure>`, with its `<figcaption>` when it has one. SPA shells with only a meta/og dek fail
 with 422 (no fake `<p>` from description); JSON-LD `articleBody` is allowed when present.
 Used when a pipeline mapping is `resolve:{rssSourceId}:extract` (0113) — not for silent
 thin-html fill.
@@ -52,6 +56,13 @@ it does for `/inspect`.
 HEAD / Range probe for MIME class (`html` / `image` / `audio` / `video`), and byte
 fetch for file resolve jobs / sample media proxy.
 
+### `/fetch-feed`
+
+Every read of an owner's feed: preview, polling, Turn on and Run test. Sent as
+`PermaPressFeedBot/1.0`, and decoded by the charset in the response's `Content-Type`, or UTF-8.
+Errors are a refused URL (400), a feed past 20 MB (413), a read past 25 s (504) and a 502, which
+carries `upstreamStatus` when the feed's host answered with an error.
+
 ### `/fetch-text` + `/inspect`
 
 Re-publish's reads, sent as `PermaPressArchive/1 (+https://permapress.xyz)`, the agent
@@ -67,15 +78,19 @@ featureImageUrl, tags, wordEstimate, statedWords, imageCount, access, accessSign
 `<time datetime>` inside `<article>`. `isPost` is true when `og:type` is `article` or a JSON-LD
 type is an article type, false when either names something else, and true with neither.
 `access` is `paywalled` when a Ghost, Substack or WordPress membership marker is on the page
-(`accessSignal` names the selector); `unknown` when the page states a length (JSON-LD `wordCount`,
+(`accessSignal` names the selector), when a JSON-LD node says `isAccessibleForFree` is false
+(`isAccessibleForFree`), or when `article:content_tier` is `locked` or `metered`
+(`content-tier`). It is `unknown` when the page states a length (JSON-LD `wordCount`,
 `timeRequired` or a `twitter:data*` reading time) at least three times `wordEstimate`
-(`short-body`), or the body is under 300 words and its last block asks the reader to subscribe or
-sign in (`subscribe-end`); otherwise `public`. `wordEstimate` counts the words Readability reads;
+(`short-body`), or when the body's last block, or that of the page's own `<article>`, asks the
+reader to subscribe or sign in (`subscribe-end`): at any length on a page that names no platform
+(no Ghost or WordPress `generator`, no Substack assets), under 300 words otherwise. Otherwise it
+is `public`. `wordEstimate` counts the words Readability reads;
 `imageCount` counts the `<img>` in `<article>`, or in Readability's body without one.
 
 ### Outbound fetches
 
-`/extract`, `/page-images`, `/classify`, `/fetch-file`, `/fetch-text` and `/inspect` connect only to public addresses. `src/ssrf.js` resolves
+`/extract`, `/page-images`, `/classify`, `/fetch-feed`, `/fetch-file`, `/fetch-text` and `/inspect` connect only to public addresses. `src/ssrf.js` resolves
 the host, refuses it if any address it resolves to is loopback, private, link-local, CGNAT,
 reserved or multicast (an IPv4-mapped IPv6 address is judged as its IPv4 address), and opens the
 socket to the checked address. Every redirect hop connects the same way. Bodies stream and stop

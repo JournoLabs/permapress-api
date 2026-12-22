@@ -888,6 +888,11 @@ def compose_property_bag(
     bag = apply_author_resolution(bag, authors)
     bag = apply_resolve_mappings(bag, raw_item, mapping_document, prefetched)
     bag = with_item_date(bag, raw_item)
+    if migration is not None and not bag.get("importUrl"):
+        # A Re-publish's post cites the page it was read from (0256's Original).
+        link = raw_item.get("link")
+        if isinstance(link, str) and _looks_like_http_url(link):
+            bag["importUrl"] = link
     # Derive / assemble last: they read the title and body the steps above produced.
     return apply_derive_assemble(bag, raw_item, mapping_document, authors.byline)
 
@@ -1247,7 +1252,7 @@ def retry_run(run: FeedItemRun) -> FeedItemRun:
     key, and nothing publishes again under the same key.
     """
     pipeline = run.pipeline
-    if run.status not in RETRYABLE_STATUSES:
+    if run.status not in RETRYABLE_STATUSES and not _stalled_republish_run(run):
         msg = "Only a held or failed item can be tried again."
         raise RetryRefusedError(msg)
     if run.needs_check:
@@ -1279,11 +1284,27 @@ def retry_run(run: FeedItemRun) -> FeedItemRun:
     run.error = ""
     run.held_author = ""
     run.property_bag = None
-    run.save(update_fields=["status", "error", "held_author", "property_bag"])
+    fields = ["status", "error", "held_author", "property_bag"]
+    if run.migration_id:
+        # Moved now: the ticker fails a Re-publish run that hasn't moved in the
+        # window, and an old run's created_at is long past it. Mapping restamps it.
+        run.queued_at = timezone.now()
+        fields.append("queued_at")
+    run.save(update_fields=fields)
     from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
 
     map_feed_item.delay(run.id)
     return run
+
+
+def _stalled_republish_run(run: FeedItemRun) -> bool:
+    """A Re-publish run a dead worker left before the publish: tried again as failed."""
+    if not run.migration_id or run.status not in (
+        FeedItemRun.Status.DETECTED,
+        FeedItemRun.Status.MAPPED,
+    ):
+        return False
+    return not moved_recently(FeedItemRun.objects.filter(pk=run.pk)).exists()
 
 
 QUEUE_CANCELLED = "Taken out of the queue."
@@ -1351,7 +1372,11 @@ def dry_run_raw_item(  # noqa: PLR0913
                 pipeline.publication_seed_uid,
                 exc,
             )
-            error = str(exc)[:2000]
+            error = (
+                republish_error(migration, MAP_FAILED)
+                if migration is not None
+                else str(exc)[:2000]
+            )
             bag = None
     run = FeedItemRun.objects.create(
         pipeline=pipeline,
@@ -1507,14 +1532,27 @@ def _map_republish_run(run: FeedItemRun) -> None:
             site = site_label(migration.scope)
             _settle(run, FeedItemRun.Status.FAILED, f"{site} kept asking us to wait.")
         return
-    except Exception as exc:
+    except Exception:
         logger.exception("Re-publish run %s: reading the page failed", run.pk)
-        _settle(run, FeedItemRun.Status.FAILED, str(exc))
+        _settle(run, FeedItemRun.Status.FAILED, republish_error(migration, READ_FAILED))
         return
     run.raw_item = raw
     run.item_title = item_title_for(raw)
     run.save(update_fields=["raw_item", "item_title"])
     _map_and_queue(run, migration=migration, prefetched=prefetched)
+
+
+# A Re-publish run's author reads a sentence, never an exception's text; the log
+# keeps the exception.
+READ_FAILED = "PermaPress couldn't read this post from {site}. Try again."
+MAP_FAILED = "PermaPress couldn't shape this post from {site} with the map. Try again."
+PUBLISH_FAILED = "PermaPress couldn't publish this post. Try again."
+
+
+def republish_error(migration: Migration, sentence: str) -> str:
+    from permapress_api.auto_publish.site_migration.urls import site_label  # noqa: PLC0415
+
+    return sentence.format(site=site_label(migration.scope))
 
 
 def _settle(run: FeedItemRun, status: str, error: str) -> None:
@@ -1565,7 +1603,11 @@ def _map_and_queue(
     except Exception as exc:
         logger.exception("map_run failed for run %s", run.pk)
         run.status = FeedItemRun.Status.FAILED
-        run.error = str(exc)[:2000]
+        run.error = (
+            republish_error(migration, MAP_FAILED)
+            if migration is not None
+            else str(exc)[:2000]
+        )
         run.save(update_fields=["status", "error"])
 
 
@@ -1625,7 +1667,7 @@ def publish_run(run_id: int) -> None:
         # still land, and Try again asks the chain before it publishes.
         logger.exception("publish_run failed for run %s", run_id)
         run.status = FeedItemRun.Status.FAILED
-        run.error = str(exc)[:2000]
+        run.error = PUBLISH_FAILED if run.migration_id else str(exc)[:2000]
         run.save(update_fields=["status", "error"])
 
 

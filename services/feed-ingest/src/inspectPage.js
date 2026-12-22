@@ -206,14 +206,41 @@ function lastBlockText(body) {
   return text(leaves.at(-1)?.textContent) ?? text(body.textContent) ?? ''
 }
 
-function accessOf(doc, wordEstimate, statedWords, body) {
+/** The platform the page names, as discovery's detect_platform reads a home page. */
+function platformOf(doc, html) {
+  const generator = (meta(doc, 'generator') ?? '').toLowerCase()
+  if (generator.startsWith('ghost')) return 'ghost'
+  if (html.includes('substackcdn.com')) return 'substack'
+  if (generator.startsWith('wordpress') || html.includes('/wp-content/')) return 'wordpress'
+  return ''
+}
+
+function notFree(value) {
+  return value === false || (typeof value === 'string' && value.trim().toLowerCase() === 'false')
+}
+
+/**
+ * @param {string} platform `''` when the page names none: a closing subscribe prompt
+ *   then marks it unknown at any length, since no platform marker would say so.
+ */
+function accessOf(doc, wordEstimate, statedWords, body, platform, nodes) {
   for (const selector of PAYWALL_MARKERS) {
     if (doc.querySelector(selector)) return { access: 'paywalled', accessSignal: selector }
   }
+  if (nodes.some((n) => notFree(n.isAccessibleForFree))) {
+    return { access: 'paywalled', accessSignal: 'isAccessibleForFree' }
+  }
+  const tier = (meta(doc, 'article:content_tier') ?? '').toLowerCase()
+  if (tier === 'locked' || tier === 'metered') return { access: 'paywalled', accessSignal: 'content-tier' }
   if (statedWords && statedWords >= SHORT_BODY_RATIO * wordEstimate) {
     return { access: 'unknown', accessSignal: 'short-body' }
   }
-  if (wordEstimate < SUBSCRIBE_END_WORDS && SUBSCRIBE_RE.test(lastBlockText(body))) {
+  // Readability drops a gate from the text it keeps, so a page with no platform is also
+  // read at its own <article>'s end.
+  const article = platform ? null : doc.querySelector('article')
+  const endsInPrompt =
+    SUBSCRIBE_RE.test(lastBlockText(body)) || (article !== null && SUBSCRIBE_RE.test(lastBlockText(article)))
+  if ((!platform || wordEstimate < SUBSCRIBE_END_WORDS) && endsInPrompt) {
     return { access: 'unknown', accessSignal: 'subscribe-end' }
   }
   return { access: 'public', accessSignal: '' }
@@ -258,7 +285,7 @@ export function inspectHtml(html, url) {
     statedWords,
     // Readability drops figures that sit outside the post's text block; the article holds them.
     imageCount: (doc.querySelector('article') ?? body).querySelectorAll('img').length,
-    ...accessOf(doc, wordEstimate, statedWords, body),
+    ...accessOf(doc, wordEstimate, statedWords, body, platformOf(doc, html), nodes),
     feedUrls: feedUrlsOf(doc, url),
   }
 }
