@@ -165,6 +165,11 @@ export function buildSite(host, config) {
   const d = config.defects
   const count = (fraction) => Math.round((fraction ?? 0) * posts.length)
   for (const p of chooseFor(config, 1, posts, count(d.paywalled))) p.access = 'paywalled'
+  if (config.profile === 'plain') {
+    // Which signal marks it, rotating in post order (siteRender draws it).
+    const signals = ['subscribe-end', 'isAccessibleForFree', 'content-tier']
+    posts.filter((p) => p.access === 'paywalled').forEach((p, i) => (p.accessSignal = signals[i % 3]))
+  }
   for (const p of chooseFor(config, 2, posts, count(d.missingFromSitemap))) p.inSitemap = false
   for (const p of chooseFor(config, 3, posts, d.noDate ?? 0)) p.datePublished = null
   for (const p of chooseFor(config, 4, posts, d.redirects ?? 0)) p.redirectFrom = `/old/${p.slug}`

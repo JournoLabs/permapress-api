@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 
 
 class FetchRefusedError(Exception):
-    """feed-ingest refused the URL (400): a bad scheme, or a host that isn't public."""
+    """feed-ingest refused the read: a bad scheme or a host that isn't public (400), or,
+    for a feed, a body past the size limit (413)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -139,17 +140,46 @@ def parse_feed_xml(xml: str) -> list[dict[str, Any]]:
 
 
 def fetch_feed_xml(feed_url: str) -> str:
-    """Fetch remote RSS/Atom XML (server-side; used by preview + poll)."""
-    headers = {
-        "User-Agent": "PermaPressFeedBot/1.0 (+https://permapress.xyz)",
-        "Accept": (
-            "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"
-        ),
-    }
-    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
-        res = client.get(feed_url, headers=headers)
-        res.raise_for_status()
-        return res.text
+    """Fetch remote RSS/Atom XML via feed-ingest /fetch-feed (preview, poll, Turn on,
+    Run test), which connects only to public addresses.
+
+    An address or a size feed-ingest refuses raises ``FetchRefusedError``. The feed's
+    own failures raise what a direct GET would: ``httpx.HTTPStatusError`` with its
+    status, ``httpx.ReadTimeout`` or ``httpx.TransportError``. Owners see their text.
+    """
+    with httpx.Client(timeout=30.0) as client:
+        res = client.post(f"{_base_url()}/fetch-feed", json={"url": feed_url})
+    try:
+        body = res.json()
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if res.is_success:
+        xml = body.get("xml")
+        if not isinstance(xml, str):
+            msg = "feed-ingest /fetch-feed returned no xml"
+            raise TypeError(msg)
+        return xml
+
+    reason = str(body.get("error") or "")
+    if res.status_code in (
+        httpx.codes.BAD_REQUEST,
+        httpx.codes.REQUEST_ENTITY_TOO_LARGE,
+    ):
+        raise FetchRefusedError(reason or "The address was refused.")
+    upstream = body.get("upstreamStatus")
+    if isinstance(upstream, int) and not isinstance(upstream, bool):
+        msg = f"The feed answered {upstream}"
+        raise httpx.HTTPStatusError(
+            msg,
+            request=res.request,
+            response=httpx.Response(upstream, request=res.request),
+        )
+    if res.status_code == httpx.codes.GATEWAY_TIMEOUT:
+        msg = "The feed didn't answer in time"
+        raise httpx.ReadTimeout(msg)
+    raise httpx.TransportError(reason or "The feed couldn't be reached")
 
 
 def _archive_read(path: str, payload: dict[str, Any]) -> dict[str, Any]:

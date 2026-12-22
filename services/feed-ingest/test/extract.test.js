@@ -234,3 +234,20 @@ test('extractPageImages lists every image a page names, by source (permapress 02
   ])
   assert.equal(manifestUrl, 'https://example.com/site.webmanifest')
 })
+
+test('extract keeps a figure whose image has no caption', () => {
+  // As Ghost and the fixture lay a post out: the figure sits before the text block.
+  const prose = (line) => `<p>${line.repeat(12)}</p>`
+  const html = `<!doctype html><html><head><title>A post</title></head><body><article class="post"><h1>A post</h1>
+<p class="byline">By Ada</p><figure><img src="https://example.com/content/images/1.png" alt=""></figure>
+<div class="post-content">${prose('The harbour at dawn is quiet and grey. ')}
+${prose('The ledger kept every boat that left. ')}</div>
+<figure><img src="https://example.com/content/images/2.png" alt="Boats"><figcaption>The fleet</figcaption></figure>
+</article></body></html>`
+  const { processedHtml } = processHtml(html, 'https://example.com/a-post/')
+  assert.ok(processedHtml.startsWith('<figure><img src="https://example.com/content/images/1.png" alt=""></figure>'), processedHtml)
+  assert.ok(
+    processedHtml.endsWith('<figure><img src="https://example.com/content/images/2.png" alt="Boats"><figcaption>The fleet</figcaption></figure>'),
+    processedHtml,
+  )
+})

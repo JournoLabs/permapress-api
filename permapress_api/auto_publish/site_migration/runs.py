@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 
 from django.core.cache import cache
+from django.utils import timezone
 
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
@@ -54,6 +55,8 @@ def requeue_busy(run: FeedItemRun, exc: HostBusyError) -> bool:
     tries = cache.incr(key)
     if tries > BUSY_TRIES:
         return False
+    # Moved now: the ticker doesn't fail it as stalled while it waits for its turn.
+    type(run).objects.filter(pk=run.pk).update(queued_at=timezone.now())
     from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
 
     map_feed_item.apply_async((run.pk,), countdown=math.ceil(exc.retry_in))

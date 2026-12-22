@@ -29,6 +29,7 @@ from permapress_api.auto_publish.grants import grant_to_dict
 from permapress_api.auto_publish.grants import is_grant_active
 from permapress_api.auto_publish.grants import prepare_grant
 from permapress_api.auto_publish.grants import revoke_grant_local
+from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.ingest_client import classify_url
 from permapress_api.auto_publish.ingest_client import extract_article
 from permapress_api.auto_publish.ingest_client import fetch_feed_xml
@@ -351,6 +352,8 @@ def _baseline_or_refuse(feed_url: str) -> tuple[list[str] | None, Response | Non
             reason = "it didn't answer in time"
         elif isinstance(exc, httpx.HTTPError):
             reason = "it couldn't be reached"
+        elif isinstance(exc, FetchRefusedError):
+            reason = exc.reason
         else:
             reason = "it isn't a feed we can read"
         return None, Response(
@@ -732,6 +735,11 @@ class FeedPreviewView(APIView):
             )
         try:
             xml = fetch_feed_xml(feed_url.strip())
+        except FetchRefusedError as exc:
+            return Response(
+                {"error": f"Failed to fetch feed: {exc}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except httpx.HTTPError as exc:
             return Response(
                 {"error": f"Failed to fetch feed: {exc}"},
