@@ -490,7 +490,7 @@ def test_client_sends_the_key_with_every_publish() -> None:
     ):
         out = publish_property_bag(
             managed_address=MANAGED,
-            session_key_private_key="0x" + ("ab" * 32),
+            session_key={"sessionKeyPrivateKey": "0x" + ("ab" * 32)},
             property_bag=BAG,
             nonce_key="run:7:1",
             from_block=900,
@@ -531,7 +531,7 @@ def test_client_reports_a_spent_key_instead_of_raising(body: dict) -> None:
     with _transport([httpx.Response(409, json=body)], sent):
         out = publish_property_bag(
             managed_address=MANAGED,
-            session_key_private_key="0x" + ("ab" * 32),
+            session_key={"sessionKeyPrivateKey": "0x" + ("ab" * 32)},
             property_bag=BAG,
             nonce_key="run:7:1",
             from_block=900,
@@ -554,7 +554,7 @@ def test_client_raises_on_an_unknown_outcome() -> None:
     ):
         publish_property_bag(
             managed_address=MANAGED,
-            session_key_private_key="0x" + ("ab" * 32),
+            session_key={"sessionKeyPrivateKey": "0x" + ("ab" * 32)},
             property_bag=BAG,
             nonce_key="run:7:1",
             from_block=900,

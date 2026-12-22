@@ -1,0 +1,317 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  PermaPress key signer: Auto-publish session keys in KMS, used only through one Lambda behind an
+  IAM-auth function URL. One stack per environment. See README.md.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [staging, production]
+  SignLimitPerHour:
+    Type: Number
+    Default: 600
+    MinValue: 1
+    Description: Signatures each key may make per clock hour before /sign answers 429.
+  # The UserOp policy (permapress 0319). Defaults are staging's starting values for the report
+  # week: the largest of the nine UserOps on chain times ten for each per-UserOp cap, and budgets
+  # no publish reaches. The week's log replaces them before PolicyMode=enforce.
+  PolicyMode:
+    Type: String
+    Default: report
+    AllowedValues: [report, enforce]
+    Description: report signs every UserOp and logs what it would refuse; enforce refuses with 422.
+  ChainId:
+    Type: String
+    Default: '11155420'
+    AllowedPattern: '^[0-9]+$'
+    Description: The chain id in each UserOp hash.
+  EntryPoint:
+    Type: String
+    Default: '0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789'
+    AllowedPattern: '^0x[0-9a-fA-F]{40}$'
+    Description: EntryPoint v0.6, which the managed account factory's accounts use.
+  Executor:
+    Type: String
+    Default: '0xa4799d6D6AF110D5d69437488aBC31A5ef8ACA5f'
+    AllowedPattern: '^0x[0-9a-fA-F]{40}$'
+    Description: The Seed executor, the only target a UserOp's execute may call.
+  ExecutorSelectors:
+    Type: String
+    Default: '0xa1263421'
+    AllowedPattern: '^0x[0-9a-fA-F]{8}( *, *0x[0-9a-fA-F]{8})*$'
+    Description: Executor functions a key may call, comma-separated (multiPublish).
+  Paymasters:
+    Type: String
+    Default: '0x6442f4729ee8c890d310ef92845d43184a12ee6a'
+    AllowedPattern: '^$|^0x[0-9a-fA-F]{40}( *, *0x[0-9a-fA-F]{40})*$'
+    Description: Accepted paymasters, comma-separated; empty means a UserOp must have none.
+  MaxPreVerificationGas:
+    Type: String
+    Default: '1289420'
+    AllowedPattern: '^[0-9]+$'
+  MaxFeePerGas:
+    Type: String
+    Default: '10003000'
+    AllowedPattern: '^[0-9]+$'
+    Description: Wei.
+  MaxPriorityFeePerGas:
+    Type: String
+    Default: '10000000'
+    AllowedPattern: '^[0-9]+$'
+    Description: Wei.
+  MaxUserOpCost:
+    Type: String
+    Default: '47700000000000'
+    AllowedPattern: '^[0-9]+$'
+    Description: Wei; the most one UserOp can cost (EntryPoint v0.6's prefund).
+  KeySpendPerHour:
+    Type: String
+    Default: '30000000000000000'
+    AllowedPattern: '^[0-9]+$'
+    Description: Wei each key may commit per clock hour, charged at each UserOp's most it can cost.
+  EnvSpendPerHour:
+    Type: String
+    Default: '1000000000000000000'
+    AllowedPattern: '^[0-9]+$'
+    Description: Wei every key together may commit per clock hour.
+  MaxParts:
+    Type: Number
+    Default: 8
+    MinValue: 1
+    MaxValue: 1000
+    Description: The highest publish part whose nonce key a run's UserOp may use.
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Where a policy refusal (or, in report, a would-be refusal) is emailed. Empty sends no email.
+
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+
+Resources:
+  SignerTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub key-signer-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      # Rate counters expire; signature log entries carry no expiresAt and are kept.
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # The API's Django: may create and disable keys.
+  CreateUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub key-signer-create-${Environment}
+
+  # feed-publish: may sign.
+  SignUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub key-signer-sign-${Environment}
+
+  CallersInvokeUrl:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: invoke-key-signer-url
+      Users:
+        - !Ref CreateUser
+        - !Ref SignUser
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunctionUrl
+            Resource: !GetAtt SignerFunction.Arn
+            Condition:
+              StringEquals:
+                lambda:FunctionUrlAuthType: AWS_IAM
+
+  SignerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/key-signer-${Environment}
+      RetentionInDays: 365
+
+  SignerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub key-signer-${Environment}
+      CodeUri: .
+      Handler: src/index.handler
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 10
+      # Bounds what a flood of signed requests can run up.
+      ReservedConcurrentExecutions: 20
+      LoggingConfig:
+        LogGroup: !Ref SignerLogGroup
+      FunctionUrlConfig:
+        AuthType: AWS_IAM
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          SIGNER_TABLE: !Ref SignerTable
+          SIGN_LIMIT_PER_HOUR: !Ref SignLimitPerHour
+          CREATE_CALLER_ARNS: !GetAtt CreateUser.Arn
+          SIGN_CALLER_ARNS: !GetAtt SignUser.Arn
+          POLICY_MODE: !Ref PolicyMode
+          CHAIN_ID: !Ref ChainId
+          ENTRY_POINT: !Ref EntryPoint
+          EXECUTOR: !Ref Executor
+          EXECUTOR_SELECTORS: !Ref ExecutorSelectors
+          PAYMASTERS: !Ref Paymasters
+          MAX_PRE_VERIFICATION_GAS: !Ref MaxPreVerificationGas
+          MAX_FEE_PER_GAS: !Ref MaxFeePerGas
+          MAX_PRIORITY_FEE_PER_GAS: !Ref MaxPriorityFeePerGas
+          MAX_USER_OP_COST: !Ref MaxUserOpCost
+          KEY_SPEND_PER_HOUR: !Ref KeySpendPerHour
+          ENV_SPEND_PER_HOUR: !Ref EnvSpendPerHour
+          MAX_PARTS: !Ref MaxParts
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            # The spending budgets' TransactWriteItems needs UpdateItem on each item, nothing more.
+            - Sid: WriteRateAndLog
+              Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+                - dynamodb:PutItem
+              Resource: !GetAtt SignerTable.Arn
+            # Only secp256k1 signing keys, and only with this signer's tags, managedAddress included.
+            - Sid: CreateTaggedKeys
+              Effect: Allow
+              Action: kms:CreateKey
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  aws:RequestTag/app: permapress-key-signer
+                  aws:RequestTag/environment: !Ref Environment
+                  kms:KeySpec: ECC_SECG_P256K1
+                  kms:KeyUsage: SIGN_VERIFY
+                'Null':
+                  aws:RequestTag/managedAddress: 'false'
+            # Only while the key is created: a key that already has tags (another environment's)
+            # can't be retagged into this one.
+            - Sid: TagOnCreate
+              Effect: Allow
+              Action: kms:TagResource
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  aws:RequestTag/app: permapress-key-signer
+                  aws:RequestTag/environment: !Ref Environment
+                'Null':
+                  aws:ResourceTag/app: 'true'
+            # /keys/tag: a key made before /keys took managedAddress gets that tag, and only that
+            # tag, once. A key that has one can't be retagged, so the role can't move a key to
+            # another managed account. Goes with /keys/tag once every key is tagged.
+            - Sid: TagManagedAddressOnce
+              Effect: Allow
+              Action: kms:TagResource
+              Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+              Condition:
+                StringEquals:
+                  aws:ResourceTag/app: permapress-key-signer
+                  aws:ResourceTag/environment: !Ref Environment
+                ForAllValues:StringEquals:
+                  aws:TagKeys: [managedAddress]
+                'Null':
+                  aws:RequestTag/managedAddress: 'false'
+                  aws:ResourceTag/managedAddress: 'true'
+            # A public key and a key's tags aren't secret, and tags can take minutes to count for
+            # authorization, so reading either right after CreateKey isn't tag-conditioned.
+            - Sid: ReadPublicKeysAndTags
+              Effect: Allow
+              Action:
+                - kms:GetPublicKey
+                - kms:ListResourceTags
+              Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+            # Every other call only on this environment's keys.
+            - Sid: UseOwnKeys
+              Effect: Allow
+              Action:
+                - kms:Sign
+                - kms:DisableKey
+                - kms:ScheduleKeyDeletion
+              Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+              Condition:
+                StringEquals:
+                  aws:ResourceTag/app: permapress-key-signer
+                  aws:ResourceTag/environment: !Ref Environment
+
+  # Every policy refusal, and in report mode every would-be refusal, logs a line starting
+  # KEY_SIGNER_POLICY_REFUSAL (src/handler.js). A correct feed-publish never causes one.
+  PolicyRefusalFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref SignerLogGroup
+      FilterPattern: '"KEY_SIGNER_POLICY_REFUSAL"'
+      MetricTransformations:
+        - MetricNamespace: PermaPress/KeySigner
+          MetricName: !Sub PolicyRefusals-${Environment}
+          MetricValue: '1'
+          DefaultValue: 0
+
+  PolicyAlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub key-signer-policy-${Environment}
+
+  PolicyAlarmEmail:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref PolicyAlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  PolicyRefusalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub key-signer-policy-refusal-${Environment}
+      AlarmDescription: >-
+        The key signer refused a UserOp, or in report mode would have. A bug in feed-publish or
+        someone using the sign user's access key; see the key-signer README.
+      Namespace: PermaPress/KeySigner
+      MetricName: !Sub PolicyRefusals-${Environment}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref PolicyAlarmTopic]
+
+Outputs:
+  FunctionUrl:
+    Description: KEY_SIGNER_URL for the API's Django and feed-publish.
+    Value: !GetAtt SignerFunctionUrl.FunctionUrl
+  CreateUserName:
+    Description: Make its access key for Django's KEY_SIGNER_CREATE_ACCESS_KEY_ID / KEY_SIGNER_CREATE_SECRET_ACCESS_KEY.
+    Value: !Ref CreateUser
+  SignUserName:
+    Description: Make its access key for feed-publish's KEY_SIGNER_SIGN_ACCESS_KEY_ID / KEY_SIGNER_SIGN_SECRET_ACCESS_KEY.
+    Value: !Ref SignUser
+  SignerTableName:
+    Description: The rate counters and the signature log.
+    Value: !Ref SignerTable

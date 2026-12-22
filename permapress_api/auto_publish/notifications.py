@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
+from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import NotificationPreference
 from permapress_api.auto_publish.services import feed_label
 
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 SUPPORT_CHANGES = NotificationPreference.Kind.SUPPORT_CHANGES
 SUPPORT_REQUESTS = NotificationPreference.Kind.SUPPORT_REQUESTS
+REPUBLISH = NotificationPreference.Kind.REPUBLISH
 
 # What each field is called in the email, once per batch, in the order a support
 # write records them (support.TRACKED_FIELDS). `enabled` is the state sentence.
@@ -84,6 +86,7 @@ def preferences_to_dict(wallet: str) -> dict[str, bool]:
     return {
         "supportChanges": is_enabled(wallet, SUPPORT_CHANGES),
         "supportRequests": is_enabled(wallet, SUPPORT_REQUESTS),
+        "republish": is_enabled(wallet, REPUBLISH),
     }
 
 
@@ -232,3 +235,118 @@ def send_support_changes(pipeline_id: int, change_id: int) -> bool:
     message.send(fail_silently=False)
     FeedPipelineChange.objects.filter(pk__in=ids).update(emailed_at=now)
     return True
+
+
+# ---- the Re-publish emails ---------------------------------------------------------
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return one if n == 1 else many
+
+
+def republish_email_context(
+    migration: Migration,
+    kind: str,
+    preference: NotificationPreference,
+) -> dict[str, Any]:
+    """The subject and sentences of a Re-publish email: finished, or paused (key)."""
+    from permapress_api.auto_publish.site_migration.approval import publication_label  # noqa: PLC0415
+    from permapress_api.auto_publish.site_migration.urls import site_label  # noqa: PLC0415
+    from permapress_api.auto_publish.site_migration.views import progress  # noqa: PLC0415
+
+    site = site_label(migration.scope)
+    counts = progress(migration)
+    published = counts["published"]
+    if kind == "finished":
+        subject = f"Re-publish from {site} finished"
+        posts = f"{published} {_plural(published, 'post', 'posts')}"
+        verb = _plural(published, "is", "are")
+        sentences = [f"{posts} from {site} {verb} on {publication_label(migration)}."]
+        already = counts["alreadyPublished"]
+        if already:
+            was = _plural(already, "was", "were")
+            sentences.append(f"{already} {was} already published.")
+        elsewhere = counts["waitingElsewhere"]
+        if elsewhere:
+            are = _plural(elsewhere, "is", "are")
+            sentences.append(
+                f"{elsewhere} {are} waiting on another run for the same post.",
+            )
+        didnt = counts["didntPublish"] + counts["waitingForYou"]
+        if didnt:
+            waiting = _plural(didnt, "It's", "They're")
+            sentences.append(
+                f"{didnt} didn't publish. {waiting} waiting for you on the "
+                "Re-publish tab.",
+            )
+    else:
+        subject = f"Re-publish from {site} paused"
+        sentences = [
+            (
+                f"The Auto-publish key isn't active, so the Re-publish from {site} "
+                f"stopped after {published} of {migration.approved_count} posts."
+            ),
+            "Set the key up again, then resume. Nothing else publishes until you do.",
+        ]
+    app = settings.AUTH_DOMAIN.rstrip("/")
+    return {
+        "subject": subject,
+        "site": site,
+        "sentences": sentences,
+        "pipeline_url": f"{app}/auto-publish/{migration.pipeline_id}",
+        "unsubscribe_url": unsubscribe_url(preference),
+    }
+
+
+REPUBLISH_KINDS = ("finished", "paused")
+
+
+def send_republish(migration_id: int, kind: str) -> bool:
+    """Email the owner that a Re-publish finished or paused for its key. Whether
+    an email went out: never with the preference off or no customer address."""
+    if kind not in REPUBLISH_KINDS:
+        return False
+    migration = (
+        Migration.objects.select_related("pipeline").filter(pk=migration_id).first()
+    )
+    if migration is None or migration.pipeline_id is None:
+        return False
+    wallet = migration.wallet_address
+    if not is_enabled(wallet, REPUBLISH):
+        return False
+    from permapress_api.billing.services import customer_email  # noqa: PLC0415
+
+    to = customer_email(wallet)
+    if not to:
+        logger.warning(
+            "Re-publish %s %s: no customer email, not sent",
+            migration_id,
+            kind,
+        )
+        return False
+    preference = preference_for(wallet, REPUBLISH)
+    context = republish_email_context(migration, kind, preference)
+    message = EmailMultiAlternatives(
+        subject=context["subject"],
+        body=render_to_string(f"emails/republish-{kind}.txt", context),
+        from_email=settings.DEFAULT_FROM_EMAIL or "webmaster@localhost",
+        to=[to],
+        headers={
+            "List-Unsubscribe": f"<{context['unsubscribe_url']}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        },
+    )
+    message.attach_alternative(
+        render_to_string(f"emails/republish-{kind}.html", context),
+        "text/html",
+    )
+    message.send(fail_silently=False)
+    return True
+
+
+def schedule_republish_email(migration_id: int, kind: str) -> None:
+    from permapress_api.auto_publish.tasks import send_republish_email  # noqa: PLC0415
+
+    transaction.on_commit(
+        lambda: send_republish_email.delay(migration_id=migration_id, kind=kind),
+    )

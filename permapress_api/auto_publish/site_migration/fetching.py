@@ -1,0 +1,247 @@
+"""Polite reads of an author's site for Re-publish.
+
+Every read goes through feed-ingest. One request at a time per host, across every
+worker: the host's turn is a cache key taken with ``add`` and the earliest start of the
+next request is kept beside it. After a 429 or 503 the next request waits for
+``Retry-After`` (capped at 300 s); after other 5xx, a doubling backoff. A 429, 5xx or
+timeout is tried three times in all. ``robots.txt`` is obeyed for the token
+``PermaPressArchive``.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING
+from typing import Any
+from urllib.parse import urlsplit
+from urllib.robotparser import RobotFileParser
+
+import httpx
+from django.conf import settings
+from django.core.cache import cache
+
+from permapress_api.auto_publish import ingest_client
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+USER_AGENT_TOKEN = "PermaPressArchive"  # noqa: S105 (robots.txt's agent token)
+
+TRIES = 3
+LOCK_TIMEOUT_S = 120
+RETRY_AFTER_CAP_S = 300
+BACKOFF_CAP_S = 60
+ROBOTS_CACHE_S = 60 * 60
+POLL_S = 0.25
+TIMEOUT_STATUS = 504
+ROBOTS_REFUSED = 0
+# How long to wait when robots.txt can't be read.
+ROBOTS_RETRY_S = 60.0
+NOT_RETRIED = frozenset({404, 410})
+
+
+class HostBusyError(Exception):
+    """The host's turn didn't come within ``wait_s``."""
+
+    def __init__(self, host: str, retry_in: float) -> None:
+        super().__init__(f"{host} is busy; try again in {retry_in:.0f}s")
+        self.host = host
+        self.retry_in = retry_in
+
+
+@dataclass
+class Fetched:
+    url: str
+    final_url: str
+    status: int
+    content_type: str
+    body: str
+    page: dict[str, Any] | None = None
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300  # noqa: PLR2004
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def _turn_key(host: str) -> str:
+    """``example.com`` and ``www.example.com`` are one site: they share one turn."""
+    return host.removeprefix("www.")
+
+
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _retryable(status: int) -> bool:
+    return status == 429 or status >= 500  # noqa: PLR2004
+
+
+def _delay_s() -> float:
+    return max(int(settings.MIGRATION_HOST_DELAY_MS), 0) / 1000
+
+
+class Fetcher:
+    """One run's reader. Robots rules are kept per host for the Fetcher's life."""
+
+    def __init__(
+        self,
+        *,
+        user_agent_token: str = USER_AGENT_TOKEN,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        wait_s: float = 30,
+    ) -> None:
+        # Wall time, not monotonic: the next start is shared with other processes.
+        self.token = user_agent_token
+        self.clock = clock
+        self.sleep = sleep
+        self.wait_s = wait_s
+        self._robots: dict[str, RobotFileParser | bool] = {}
+
+    # --- public -------------------------------------------------------------
+
+    def get(self, url: str, accept: str | None = None) -> Fetched:
+        if not self.allowed(url):
+            return Fetched(url, url, ROBOTS_REFUSED, "", "")
+        return self._fetch(url, lambda: ingest_client.fetch_text(url, accept))
+
+    def inspect(self, url: str) -> Fetched:
+        if not self.allowed(url):
+            return Fetched(url, url, ROBOTS_REFUSED, "", "")
+        return self._fetch(url, lambda: ingest_client.inspect_page(url))
+
+    def extract(self, url: str) -> Fetched:
+        """A post's body at its turn: ``page`` is feed-ingest's extract."""
+        if not self.allowed(url):
+            return Fetched(url, url, ROBOTS_REFUSED, "", "")
+        return self._fetch(url, lambda: ingest_client.extract_for_archive(url))
+
+    def allowed(self, url: str) -> bool:
+        host = _host(url)
+        rules = self._robots.get(host)
+        if rules is None:
+            rules = self._read_robots(url)
+            self._robots[host] = rules
+        if isinstance(rules, bool):
+            return rules
+        return rules.can_fetch(self.token, url)
+
+    # --- robots.txt (RFC 9309) ------------------------------------------------
+
+    def _read_robots(self, url: str) -> RobotFileParser | bool:
+        host = _host(url)
+        key = f"migration:robots:{host}"
+        cached = cache.get(key)
+        if cached is None:
+            robots_url = f"{_origin(url)}/robots.txt"
+            got = self._fetch(
+                robots_url,
+                lambda: ingest_client.fetch_text(robots_url, "text/plain"),
+            )
+            if got.ok:
+                cached = {"allow": None, "body": got.body}
+            elif got.status < 500 and got.status != 429:  # noqa: PLR2004
+                cached = {"allow": True, "body": ""}
+            else:
+                # Unreachable rules aren't a refusal: the caller waits and comes back,
+                # as for a busy host, and reads them again then.
+                raise HostBusyError(host, ROBOTS_RETRY_S)
+            cache.set(key, cached, timeout=ROBOTS_CACHE_S)
+        if cached["allow"] is not None:
+            return bool(cached["allow"])
+        parser = RobotFileParser()
+        parser.parse(str(cached["body"]).splitlines())
+        parser.modified()
+        return parser
+
+    # --- the host's turn ------------------------------------------------------
+
+    def _fetch(self, url: str, call: Callable[[], dict[str, Any]]) -> Fetched:
+        host = _host(url)
+        got: Fetched | None = None
+        for _ in range(TRIES):
+            got = self._one(host, url, call)
+            if not _retryable(got.status):
+                return got
+        assert got is not None
+        return got
+
+    def _one(self, host: str, url: str, call: Callable[[], dict[str, Any]]) -> Fetched:
+        lock = f"migration:host:{_turn_key(host)}"
+        self._take_turn(host, lock)
+        try:
+            self._wait_for_next(host, lock)
+            try:
+                body = call()
+            except httpx.TimeoutException:
+                body = {"status": TIMEOUT_STATUS}
+            except httpx.HTTPStatusError as exc:
+                # feed-ingest's own answer (413 past its size limit, say): a status
+                # like any other, retried only when 429 or 5xx.
+                body = {"status": exc.response.status_code}
+            got = Fetched(
+                url=url,
+                final_url=str(body.get("finalUrl") or url),
+                status=int(body["status"]),
+                content_type=str(body.get("contentType") or ""),
+                body=str(body.get("body") or ""),
+                page=body.get("page") if isinstance(body.get("page"), dict) else None,
+            )
+            self._set_next(lock, got.status, body.get("retryAfter"))
+            return got
+        finally:
+            cache.delete(lock)
+
+    def _take_turn(self, host: str, lock: str) -> None:
+        deadline = self.clock() + self.wait_s
+        while not cache.add(lock, 1, timeout=LOCK_TIMEOUT_S):
+            if self.clock() >= deadline:
+                raise HostBusyError(host, POLL_S)
+            self.sleep(POLL_S)
+
+    def _wait_for_next(self, host: str, lock: str) -> None:
+        next_at = float(cache.get(f"{lock}:next") or 0)
+        wait = next_at - self.clock()
+        if wait <= 0:
+            return
+        if wait > self.wait_s:
+            raise HostBusyError(host, wait)
+        self.sleep(wait)
+
+    def _set_next(self, lock: str, status: int, retry_after: Any) -> None:
+        fails_key = f"{lock}:fails"
+        now = self.clock()
+        if not _retryable(status):
+            cache.delete(fails_key)
+            gap = _delay_s()
+        else:
+            fails = int(cache.get(fails_key) or 0) + 1
+            cache.set(fails_key, fails, timeout=60 * 60)
+            waited = (
+                self._retry_after_s(retry_after, now) if status in (429, 503) else None
+            )
+            if waited is not None:
+                gap = min(max(waited, _delay_s()), RETRY_AFTER_CAP_S)
+            else:
+                gap = min(_delay_s() * 2**fails, BACKOFF_CAP_S)
+        cache.set(f"{lock}:next", now + gap, timeout=int(RETRY_AFTER_CAP_S + 60))
+
+    @staticmethod
+    def _retry_after_s(value: Any, now: float) -> float | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if text.isdigit():
+            return float(text)
+        try:
+            when = parsedate_to_datetime(text)
+        except TypeError, ValueError:
+            return None
+        return max(when.timestamp() - now, 0.0)

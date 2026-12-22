@@ -1,6 +1,6 @@
 <script setup>
-// Sent when Premium ends and its Auto-publish feeds are turned off (0222).
-// Always sent: no unsubscribe. The list is a Django loop; build.mjs turns the
+// Sent when Premium ends and its Auto-publish feeds are turned off and its
+// Re-publishes paused (0222). Always sent: no unsubscribe. The list is a Django loop; build.mjs turns the
 // __DJANGO_for_feed__ / __DJANGO_endfor__ / __DJANGO_if_more__ / __DJANGO_endif__
 // markers into template tags around the rows.
 const endedOn = "__DJANGO_ended_on__";
@@ -8,6 +8,7 @@ const countPhrase = "__DJANGO_count_phrase__";
 const feed = "__DJANGO_feed__";
 const moreCount = "__DJANGO_more_count__";
 const autoPublishUrl = "__DJANGO_auto_publish_url__";
+const republish = "__DJANGO_republish__";
 </script>
 
 <template>
@@ -25,6 +26,7 @@ const autoPublishUrl = "__DJANGO_auto_publish_url__";
     <PressList>
       __DJANGO_for_feed__<PressListItem>{{ feed }}</PressListItem>__DJANGO_endfor__
       __DJANGO_if_more__<PressListItem>And {{ moreCount }} more</PressListItem>__DJANGO_endif__
+      __DJANGO_for_republish__<PressListItem>{{ republish }}</PressListItem>__DJANGO_endfor__
     </PressList>
 
     <PressText>
@@ -32,6 +34,10 @@ const autoPublishUrl = "__DJANGO_auto_publish_url__";
       doesn't publish what arrived while it was off. Everything already
       published stays published.
     </PressText>
+    __DJANGO_if_republishes__<PressText>
+      A paused Re-publish publishes nothing more. Once you subscribe again,
+      resume it and it carries on with the posts you approved.
+    </PressText>__DJANGO_endif__
     <PressText>
       To turn them back on, subscribe again, then turn each one on in
       PermaPress.

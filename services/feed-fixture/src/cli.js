@@ -7,8 +7,12 @@
  *   node src/cli.js fail  demo 500|timeout|garbage|off
  *   node src/cli.js reset demo
  *   node src/cli.js show  demo
+ *   node src/cli.js site  ghost [posts=N] [seed=N] [authors=N] [linkBack=url] [<defect>=value …] [reset]
  */
+import { request } from 'node:http'
+import { parseSiteHosts } from './index.js'
 import { joinNames } from './render.js'
+import { SITE_PROFILES } from './sites.js'
 import { authorsOf, PRESETS } from './store.js'
 
 const base = `http://127.0.0.1:${process.env.FEED_FIXTURE_PORT || 1988}`
@@ -38,6 +42,48 @@ function line(item) {
   const flags = [item.preset, item.category, item.editedAt ? 'edited' : null].filter(Boolean)
   const by = joinNames(authorsOf(item)) || 'no author'
   return `#${item.id}  ${item.title}  (${flags.join(', ')})  ${by}  ${item.guid ?? 'no guid'}`
+}
+
+/** A control call to a site: fetch can't set Host, so it goes through node:http. */
+function callSite(host, path, body) {
+  const { hostname, port } = new URL(base)
+  return new Promise((resolve, reject) => {
+    const req = request({ hostname, port, path, method: 'POST', headers: { Host: host, 'Content-Type': 'application/json' } }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => {
+        const json = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+        if (res.statusCode >= 400) reject(new Error(json.error ?? `HTTP ${res.statusCode}`))
+        else resolve(json)
+      })
+    })
+    req.on('error', reject)
+    req.end(body ? JSON.stringify(body) : undefined)
+  })
+}
+
+const SITE_FIELDS = ['posts', 'seed', 'authors']
+
+/** `posts=120 paywalled=0.1 linkBack=https://…` → a partial site config. */
+function siteConfigFrom(args) {
+  const config = { defects: {} }
+  for (const [key, value] of Object.entries(pairs(args))) {
+    const parsed = value === 'null' ? null : Number.isNaN(Number(value)) ? value : Number(value)
+    if (SITE_FIELDS.includes(key)) config[key] = parsed
+    else if (key === 'linkBack') config.linkBack = value === 'null' ? null : { url: value, on: 'about' }
+    else config.defects[key] = parsed
+  }
+  return config
+}
+
+async function site(profile, args) {
+  if (!SITE_PROFILES.includes(profile)) throw new Error(`Profile is one of: ${SITE_PROFILES.join(', ')}`)
+  const host = Object.entries(parseSiteHosts(process.env.FEED_FIXTURE_SITES)).find(([, p]) => p === profile)?.[0]
+  if (!host) throw new Error(`FEED_FIXTURE_SITES names no host for ${profile}.`)
+  const config =
+    args[0] === 'reset' ? await callSite(host, '/_control/reset') : await callSite(host, '/_control/site', siteConfigFrom(args))
+  const defects = Object.entries(config.defects).map(([k, v]) => `${k}=${v}`).join(' ') || 'no defects'
+  console.log(`${host}: ${config.posts} posts, seed ${config.seed}, ${defects}${config.linkBack ? `, link back on ${config.linkBack.on}` : ''}`)
 }
 
 const FAILS = {
@@ -80,8 +126,11 @@ async function main([command, name = 'demo', ...rest]) {
       for (const item of feed.items) console.log(`  ${line(item)}`)
       return
     }
+    case 'site':
+      await site(name, rest)
+      return
     default:
-      throw new Error('Usage: cli.js item|edit|fail|reset|show <feed> …')
+      throw new Error('Usage: cli.js item|edit|fail|reset|show <feed> … | site <profile> …')
   }
 }
 

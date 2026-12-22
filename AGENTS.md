@@ -16,6 +16,7 @@ Server companion to the PermaPress client at [`../permapress`](../permapress)
 | `services/emails/` | Maizzle email authoring + `Press*` component kit (`just emails`) |
 | `services/feed-ingest/` | Internal Node applyMapping + HTML extract sidecar (Docker network only) |
 | `services/feed-publish/` | Internal Node Seed session-key publish sidecar (Docker network only) |
+| `services/key-signer/` | Auto-publish session keys in AWS KMS: a Lambda that creates, signs with and disables them (its own AWS account; see its README) |
 | `services/feed-fixture/` | Dev-only local RSS feed for testing Auto-publish (started by `just up`) |
 | `services/seed-gateway-proxy/` | Path B Hyper gateway proxy (`/api/seed-gateway/*`) for the hosted SPA |
 | `compose/` | Local and production Docker images / entrypoints |
@@ -82,14 +83,14 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `POST` | `/api/beta/redeem` | none — invite code → beta JWT |
 | `GET` | `/api/beta/status` | Bearer beta JWT (`typ: beta`) |
 | `GET` | `/api/auto-publish/pipelines` | Bearer JWT — list pipelines for wallet |
-| `POST` | `/api/auto-publish/pipelines` | Bearer JWT + premium — create (body includes `publicationSeedUid`, optional `publicationName` for email). With `createKey`, a repeat from the same wallet returns the pipeline that key made, 200 instead of 201, changing nothing and reading no baseline. The body is ignored, so the client `PUT`s it when it may have changed. Same feed and publication under another key is a new pipeline ([0128](../permapress/docs/imprint/decisions/0128-pipeline-id-is-django.md)) |
+| `POST` | `/api/auto-publish/pipelines` | Bearer JWT + premium — create (body includes `publicationSeedUid`, optional `publicationName` for email). With `createKey`, a repeat from the same wallet returns the pipeline that key made, 200 instead of 201, changing nothing and reading no baseline. The body is ignored, so the client `PUT`s it when it may have changed. Same feed and publication under another key is a new pipeline ([0128](../permapress/docs/imprint/decisions/0128-pipeline-id-is-django.md)). `feedUrl` may be `""` while the pipeline is off, for a site with no feed; a missing `feedUrl` is 400 |
 | `GET`/`PUT` | `/api/auto-publish/pipelines/:id` | Bearer JWT + premium on PUT — read / update by Django id |
 | `DELETE` | `/api/auto-publish/pipelines/:id` | Bearer JWT (owner only; a support token is refused), no premium — removes the pipeline and its runs; published posts stay ([0158](../permapress/docs/imprint/decisions/0158-delete-auto-publish-is-a-delayed-commit.md)). 204, or 409 `{ error }` while a run is in flight ([0263](../permapress/docs/imprint/decisions/0263-a-run-past-its-time-does-not-block-delete.md)) |
 | `GET` | `/api/auto-publish/pipelines/:id/runs` | Bearer JWT |
 | `POST` | `/api/auto-publish/pipelines/:id/runs/:runId/retry` | Bearer JWT or support token (0250) + premium — re-map a `held` / `failed` item with the current map and When; keeps `item_key`; 409 while paused |
 | `POST` | `/api/auto-publish/pipelines/:id/runs/:runId/cancel` | Bearer JWT, no premium — take a queued (`awaiting_signer`) run out of the publish queue; it goes back to `held`; 409 once `publishing` ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)) |
 | `PUT` | `/api/auto-publish/pipelines/:id/authors` | Bearer JWT + premium — replace the authors lookup `entries` only; never pauses and releases nothing ([0185](../permapress/docs/imprint/decisions/0185-assigning-a-name-is-not-a-map-edit.md), [0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)); 409 without an authors lookup |
-| `POST` | `/api/auto-publish/pipelines/:id/release` | Bearer JWT or support token (0250) + premium — `{ heldAuthor }`: try again every run held for that name that the pipeline can now publish, oldest first; only when the author asks (0248); 409 while paused |
+| `POST` | `/api/auto-publish/pipelines/:id/release` | Bearer JWT or support token (0250) + premium — `{ heldAuthor }`: try again every run held for that name that the pipeline can now publish, oldest first; only when the author asks (0248); 409 while paused. Support never releases a Re-publish run: 403 `support_republish` when those are the only runs held for the name |
 | `POST` | `/api/auto-publish/pipelines/:id/check` | Bearer JWT + premium — Check now: poll this feed immediately; 409 while paused, 429 + `nextCheckAt` inside `FEED_CHECK_NOW_COOLDOWN_SECONDS` (scheduled polls count) ([0152](../permapress/docs/imprint/decisions/0152-check-now.md)) |
 | `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT + premium — dry-run map+resolve; `Tested` run, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)) |
 | `POST` | `/api/auto-publish/preview` | Bearer JWT + premium |
@@ -101,13 +102,26 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `POST` | `/api/auto-publish/automation/revoke` | Bearer JWT, no premium — mark revoked and turn off every pipeline the wallet has on this chain; optional body field `disablePipelines: false` leaves them on. `{ status: "missing", needsEnroll: true }` when there is no grant. Never behind Premium, so a lapsed owner can remove the key |
 | `GET` | `/api/auto-publish/keys-to-remove` | Bearer JWT — `{ keys }`, the wallet's open keys to remove on this chain, oldest first ([0301](../permapress/docs/imprint/decisions/0301-an-exposed-key-is-removed-by-its-owner-from-one-notice.md)), each `{ id, managedAddress, sessionKeyAddress, authorizationUid, expiresAt, checked }`. Reading closes the records past `expiresAt` and those the chain shows gone; `checked: false` means the chain read failed and the record stays open. 404 where the `owner-removes-key` flag is off |
 | `POST` | `/api/auto-publish/keys-to-remove/:id/check` | Bearer JWT — after the owner's wallet step: `{ closed }`, true when the chain shows the key gone, which closes the record. 404 for an id that isn't one of the wallet's open records on this chain, 503 when the chain can't be read, 404 where the `owner-removes-key` flag is off (0301) |
+| `POST` | `/api/migrations` | Bearer JWT + premium — start a Re-publish: `{ publicationSeedUid, sourceUrl, pipelineId? }` → 201 with the link-back phrase. 400 for an address that can't be a site (the reason in `error`), a missing uid, or a pipeline that isn't the wallet's for that publication on this chain; 409 `{ error, migrationId }` while the wallet has one for the same site (scheme and `www.` ignored) that isn't done, cancelled or failed. Every `/api/migrations` endpoint answers 404 where the `archive-migration` flag is off, 401 to a support token and 403 without Premium |
+| `GET` | `/api/migrations?pipelineId=` | Bearer JWT + premium — `{ migrations }`, the wallet's Re-publishes on this chain, for one pipeline when `pipelineId` is given (400 when it isn't a number) |
+| `GET` | `/api/migrations/:id` | Bearer JWT + premium — the Re-publish: status, link-back state, `counts` (`found`, `inspected`, `excluded` by reason, `total`), the discovery log, `selection` and `selectionCounts`, `pausedReason`, `approvedCount` and `progress` (`waitingTurn`, `publishing`, `published`, `alreadyPublished` (another run sealed it), `waitingElsewhere` (another run holds it unsealed), `waitingForYou`, `didntPublish`, `lastPublishedAt`, `feedAhead`); 404 for another wallet's |
+| `POST` | `/api/migrations/:id/verify` | Bearer JWT + premium — check the link-back now: 202, queues the check; a new phrase replaces an expired one. 409 unless the status is `verifying` or `failed` (which goes back to `verifying`) |
+| `GET` | `/api/migrations/:id/candidates` | Bearer JWT + premium — `{ candidates, next }`, newest first (undated last), filtered by `state`, `reason`, `from`, `to` (days); `limit` 1–500, default 100; `cursor` is the last page's `next`. Re-judges When first. Each candidate carries `heldName` and `duplicateOf` (`by`: `auto-publish` or `re-publish`) |
+| `POST` | `/api/migrations/:id/sources` | Bearer JWT + premium — `{ listingUrls?, urls? }`: pages to read for links, and posts to add. 202; 400 `{ refused: [{ url, reason }] }` when any is off the site, adding none; 409 before the link-back has passed or once approved |
+| `PUT` | `/api/migrations/:id/selection` | Bearer JWT + premium — `{ mode, from?, to?, picked?, unassignedAuthor?, unassignedAuthorRef?, unassignedAuthorName? }`: `mode` is `all`, `window` (with `from` and `to` days) or `manual` (with `picked`, candidate ids; a paywalled post is a 400). `unassignedAuthor` (`hold`, `as_identity`, `name_only`; null clears it) overrides the pipeline's rule for this Re-publish. 409 until Inspect has finished |
+| `POST` | `/api/migrations/:id/test` | Bearer JWT + premium — `{ candidateId }`: Run test on one post, reading its page and mapping it as it would publish; `{ run, bag, missing }`, a `Tested` run, nothing sealed. 409 for a page that isn't a post we can read, 503 while the host asks us to wait |
+| `GET` | `/api/migrations/:id/tests` | Bearer JWT + premium — `{ tests }`, newest first: each `run`, its `candidateId` and `sinceMapChange` |
+| `GET` | `/api/migrations/:id/approval` | Bearer JWT + premium — the batch the wallet would sign now: `count`, `listHash`, `candidateIds`, `canonicalUrls`, `heldNames`, `message` (the text to `personal_sign`), `issuedAt`, `testedSinceMapChange`, `limits` and `blockers` (`paused`, `nothing_selected`, `needs_test`, `over_limit`, `grant_inactive`) |
+| `POST` | `/api/migrations/:id/approve` | Bearer JWT + premium — `{ expectedCount, listHash, message, signature }`, the batch as `…/approval` gave it, signed by the wallet. Checks the signature first (400 `bad_signature`, 403 `wrong_signer`, 409 `signature_expired` past 30 minutes), then the link-back again (409 `link_gone`, 503 `link_unchecked`), then the batch (409 `paused` while paused, 409 `list_changed` with `added` and `removed`, or a blocker's code). 201 `{ approval, migration }`; the same batch again is 200 |
+| `POST` | `/api/migrations/:id/pause`, `…/resume` | Bearer JWT + premium — pause a running Re-publish (the post publishing finishes); resume a paused one, 409 `needs_test` when the map changed since the pause and `grant_inactive` without an active key |
+| `POST` | `/api/migrations/:id/cancel` | Bearer JWT, no premium — stop it for good, so a lapsed owner can; 409 once done, cancelled or failed |
 | `GET`/`PUT` | `/api/auto-publish/support-access` | Bearer JWT (owner only; a support token is refused) — the owner's support access switches `{ enabled, canCreate, canTurnOn }`; 404 for a wallet that was never Premium ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md)) |
 | `GET` | `/api/auto-publish/support/session` | Support token only (the owner gets 403 `support_only`) — what support mode draws from: `{ ownerAddress, attesters, staffName, canCreate, canTurnOn, premium, grantActive }`; `attesters` is the wallet plus its managed accounts, which the app reads the owner's records by; 403 `support_access_off` once the owner turns access off |
 | `PUT` | `/api/auto-publish/managed-account` | Bearer JWT (owner only) — `{ managedAddress }`, the managed account that attests the owner's records, sent by the app at billing sign-in; 204 |
 | `GET` | `/api/support-requests/current` | Bearer JWT (owner only; a support token gets 401) — `{ request }`, the wallet's open support request ([0261](../permapress/docs/imprint/decisions/0261-a-support-request-is-one-press-by-the-owner.md)) or null: `{ id, createdAt, seenAt, actions }`, each action in the owner's words with its `done`. Reading re-runs each action's check, so a request the owner already settled closes and reads null |
 | `POST` | `/api/support-requests/:id/seen` | Bearer JWT (owner only) — the app opened the request, for the admin's status: `{ seenAt }`. 404 for an id that isn't this wallet's request on this chain (0261) |
 | `POST` | `/api/support-requests/:id/report` | Bearer JWT (owner only) — `{ action, ok, error? }`, what the owner's app did with one action: `{ done, requestDone }`. `done` is the server's own check, not the report. 400 for an action not in the request, a non-boolean `ok` or a non-string `error`, 404 as for `seen` (0261) |
-| `GET`/`PUT` | `/api/notifications` | Bearer JWT (owner only) — `{ address, preferences: { supportChanges } }`; the address is the Stripe customer's, read live ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md)) |
+| `GET`/`PUT` | `/api/notifications` | Bearer JWT (owner only) — `{ address, preferences: { supportChanges, supportRequests, republish } }`; the address is the Stripe customer's, read live ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md)) |
 | `GET`/`POST` | `/notifications/off/<token>`, `POST /notifications/on/<token>` | none — the unsubscribe link's page ([0223](../permapress/docs/imprint/decisions/0223-a-notification-is-turned-off-by-its-own-link.md)). `GET` never changes anything; `POST` (the button, or the mail client's `List-Unsubscribe-Post`) turns the email off |
 | `POST` | `/api/portfolio/resolve` | Bearer JWT, no premium — probe a link for a portfolio clip: `state` (`ok`, `unreadable`, `gone`), `kind`, title, outlet, date, image and file behind the resolve-media proxy, html for the saved copy (0197, 0199). A page to visit is `kind: site`: no html, no date, the host as outlet, its icon when it has no og:image (0210) |
 | `POST` | `/api/portfolio/images` | Bearer JWT, no premium — the images a clip's page offers, for *Change image* (0266): `candidates` (at most eight, each `imageUrl` behind the resolve-media proxy, `source`, `icon`, `width`, `height`) and `skipped`, the smaller images left out. Previews, then icons of 64px or more, then body images of 200px or more; the host's home page (`source: home-page`) only when the page offers nothing |
@@ -231,9 +245,51 @@ key, which the proxy adds to upload requests.
   off 1, 2, 5, 15, 60 minutes, then hourly, and becomes `gave_up` after 24 tries; a timeout, a 5xx or
   an interrupted anchor waits at least 5 minutes, so a sent anchor is indexed before the next try
   (a duplicate anchor is accepted, SDK ADR 0029). An inactive grant waits; `no_publish`,
-  `unpublished`, `schema_missing` and `attester_changed` stop. An anchor never changes a run's
+  `unpublished`, `schema_missing`, `attester_changed` and `key_gone` (the grant's KMS key was
+  disabled) stop. An anchor never changes a run's
   `status` or pauses a feed. Admin's *Try the preserved copy again* action requeues stopped and
   given-up anchors.
+- **Re-publish** (archive migration, behind `archive-migration`) reads an author's back catalogue
+  from the site they publish on and, in plan 3, publishes it through one pipeline. Its scope is
+  the address's host and path, and no candidate outside it is kept. Outside it, discovery reads
+  only the host's sitemaps and the pipeline's feed, and the link-back check only the PermaPress
+  pages the site links to. The link-back check proves the site is theirs: a link from the site to
+  their PermaPress page, or the phrase, on the home page, an about page or a recent post.
+  Comment threads, recent-comment widgets and `rel=ugc` links don't count. Discovery then reads, in order, Substack's archive JSON,
+  the sitemaps, the feed's pages and a crawl of at most `MIGRATION_MAX_CRAWL_PAGES` pages,
+  keeping at most `MIGRATION_MAX_CANDIDATES` candidates by canonical URL; the author can add
+  listing pages and post URLs. Inspect reads each candidate's page through feed-ingest `/inspect`
+  and sets its access and its excluded reason (paywalled, access unknown, duplicate, not a post,
+  outside When, unreadable; a page that redirects off the site is unreadable). Every read goes through feed-ingest as `PermaPressArchive/1`, obeys robots.txt,
+  waits `MIGRATION_HOST_DELAY_MS` between requests to one host, and backs off on 429 and 5xx.
+  Discovery and Inspect run as Celery tasks, acked late, that stop at 45 s and re-queue with a
+  cursor. Discovery fails the Re-publish after 10 runs in a row end without progress (busy host,
+  a step past the time limit, an error); Inspect gives a candidate three tries, and fails the
+  Re-publish after a pass errors 5 times in a row outside any one candidate.
+
+  The author chooses posts (all, a date range, or by hand), tests one with the map, and signs the
+  batch with their wallet (`MigrationApproval`, at most `MIGRATION_MAX_APPROVED` per Re-publish and
+  `MIGRATION_MAX_APPROVED_PER_WALLET` per wallet in 30 days). Nothing publishes without an approval
+  that names the post. Beat's `feed-migration-queue` (every 30 s, `setup_migration_queue_schedule`)
+  starts one approved post at a time, taking Re-publishes in turn (the one that started a post
+  least recently first), only while no feed's post waits in the publish queue and no Re-publish
+  post is on its way, and only for a wallet with Premium and an active key; it pauses the
+  Re-publish otherwise. A post starts as a run on the pipeline whose map reads its page through
+  feed-ingest `/extract` (`archive`) and then publishes like any feed item. A post that a run of
+  Auto-publish or another Re-publish holds for the publication (sealed, on its way, or held or
+  failed and still open to Try again) is skipped as a duplicate; a run that will never seal
+  (skipped, or held or failed in a cancelled Re-publish) gives the post up to the next one. The
+  poll skips a feed item whose link or guid a Re-publish of that publication holds. A
+  Re-publish post caught by Premium lapsing fails rather than being skipped, so Try again
+  publishes it once Premium is back. A map change
+  pauses running Re-publishes on the pipeline; Premium ending pauses them and names them in its
+  email. A Re-publish that finishes, or pauses because its key isn't active, emails the owner under
+  the `republish` notification. Staff try it on the fixture sites with
+  `manage.py migration_dry_run <url> --wait`, which reads only `FEED_INGEST_ALLOW_HOSTS`, skips the
+  link-back and prints counts by source, state and reason; `--approve N|all` approves and tests
+  posts without sealing, `--map` writes a map to its own pipeline and `--truth` prints the report.
+  `manage.py migration_report <id> [--truth PATH]` scores a Re-publish against a fixture's truth
+  and totals bytes and gas per sealed post.
 - Publication claim lookup for the public tier is fail-open
   ([0055](../permapress/docs/imprint/decisions/0055-claim-fails-open.md)): unknown → default
   (non-premium) theme.

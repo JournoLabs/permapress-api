@@ -63,6 +63,9 @@ def _landed(body: dict[str, Any]) -> dict[str, Any]:
     for key in ("seedUids", "transactionHashes"):
         if isinstance(body.get(key), list):
             out[key] = [u for u in body[key] if isinstance(u, str)]
+    sent = body.get("bytesSent")
+    if isinstance(sent, int) and not isinstance(sent, bool):
+        out["bytesSent"] = sent
     if out["outcome"] == "sealed" and "seedUid" not in out:
         msg = "feed-publish reported a seal with no seedUid"
         raise RuntimeError(msg)
@@ -111,6 +114,28 @@ def lookup_nonce_key(
     return _landed(body)
 
 
+def read_gas(*, managed_address: str, nonce_key: str, from_block: int) -> int | None:
+    """
+    The gas what landed under a run's nonce key used, for the Re-publish report.
+    None when the lookup isn't sealed yet; raises when the chain can't be read.
+    """
+    res, body = _post(
+        "/gas",
+        {
+            "managedAddress": managed_address,
+            "nonceKey": nonce_key,
+            "fromBlock": from_block,
+        },
+        CHAIN_READ_TIMEOUT_SECONDS,
+    )
+    if res.status_code >= HTTP_ERROR_STATUS:
+        raise RuntimeError(_error_message(res, body))
+    if not isinstance(body, dict) or body.get("outcome") != "sealed":
+        return None
+    gas = body.get("gasUsed")
+    return int(gas) if isinstance(gas, str) and gas.isdigit() else None
+
+
 ANCHOR_OUTCOMES = frozenset({"anchored", "retry", "stopped"})
 
 
@@ -118,15 +143,17 @@ def anchor_publish(  # noqa: PLR0913
     *,
     seed_uid: str,
     managed_address: str,
-    session_key_private_key: str,
+    session_key: dict[str, Any],
     nonce_key: str,
     from_block: int,
     executor_address: str = "",
     resume_from: dict[str, Any] | None = None,
+    anchor_try: int | None = None,
 ) -> dict[str, Any]:
     """
     Make the preserved copy of the Publish a run sealed under `nonce_key` (permapress
-    0264, feed-publish /anchor).
+    0264, feed-publish /anchor). `anchor_try` names this try in the key signer's log
+    (`anchor:<run id>:<try>`, permapress 0319).
 
     Returns feed-publish's answer: { outcome: "anchored", anchorUid, manifestTx,
     coveredUntil, alreadyAnchored }, { outcome: "retry", code, resume? } or
@@ -135,7 +162,7 @@ def anchor_publish(  # noqa: PLR0913
     payload: dict[str, Any] = {
         "seedUid": seed_uid,
         "managedAddress": managed_address,
-        "sessionKeyPrivateKey": session_key_private_key,
+        **session_key,
         "nonceKey": nonce_key,
         "fromBlock": from_block,
     }
@@ -143,6 +170,8 @@ def anchor_publish(  # noqa: PLR0913
         payload["executorAddress"] = executor_address
     if resume_from:
         payload["resumeFrom"] = resume_from
+    if anchor_try is not None:
+        payload["anchorTry"] = anchor_try
     timeout = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS)
     res, body = _post("/anchor", payload, timeout)
     if res.status_code >= HTTP_ERROR_STATUS:
@@ -159,7 +188,7 @@ def anchor_publish(  # noqa: PLR0913
 def publish_property_bag(  # noqa: PLR0913
     *,
     managed_address: str,
-    session_key_private_key: str,
+    session_key: dict[str, Any],
     property_bag: dict[str, Any],
     nonce_key: str,
     from_block: int,
@@ -167,7 +196,7 @@ def publish_property_bag(  # noqa: PLR0913
 ) -> dict[str, Any]:
     """
     Seal a Post from a mapped property bag via the feed-publish sidecar, under the
-    run's nonce key.
+    run's nonce key. `session_key` is grants.session_key_for_publish's dict.
 
     Returns { outcome: "sealed", seedUid }. When the key is already spent, feed-publish
     sends nothing and reports what landed under it instead: `sealed` with that seedUid,
@@ -177,7 +206,7 @@ def publish_property_bag(  # noqa: PLR0913
     """
     payload: dict[str, Any] = {
         "managedAddress": managed_address,
-        "sessionKeyPrivateKey": session_key_private_key,
+        **session_key,
         "propertyBag": property_bag,
         "nonceKey": nonce_key,
         "fromBlock": from_block,

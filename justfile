@@ -104,6 +104,10 @@ feed-edit feed id +changes:
 feed-fail feed="demo" mode="500":
     @docker compose --profile fixtures exec feed-fixture node src/cli.js fail {{feed}} {{mode}}
 
+# fixture-site: Set an archive-migration fixture site, e.g. `just fixture-site substack posts=120 paywalled=0.1`, or `reset`.
+fixture-site profile *args:
+    @docker compose --profile fixtures exec feed-fixture node src/cli.js site {{profile}} {{args}}
+
 # feed-reset: Put a fixture feed back to three items with new guids.
 feed-reset feed="demo":
     @docker compose --profile fixtures exec feed-fixture node src/cli.js reset {{feed}}

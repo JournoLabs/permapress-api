@@ -198,6 +198,7 @@ def test_an_anchor_is_recorded_and_the_run_is_untouched(wallet: str) -> None:
     assert kwargs["nonce_key"] == f"run:{run.id}:1"
     assert kwargs["from_block"] == BLOCK
     assert kwargs["resume_from"] == RESUME
+    assert kwargs["anchor_try"] == 1
     run.refresh_from_db()
     assert run.anchor_status == Status.ANCHORED
     assert run.anchor_uid == ANCHOR_UID
@@ -267,6 +268,60 @@ def test_unpublished_stops(wallet: str) -> None:
     assert run.anchor_status == Status.STOPPED
     assert run.anchor_error == "unpublished"
     assert run.anchor_next_at is None
+
+
+@pytest.mark.django_db
+def test_a_key_the_signer_no_longer_has_stops(wallet: str) -> None:
+    run = _try(_sealed_run(wallet), {"outcome": "stopped", "reason": "key_gone"})
+    assert run.anchor_status == Status.STOPPED
+    assert run.anchor_error == "key_gone"
+    assert run.anchor_next_at is None
+
+
+@pytest.mark.django_db
+def test_each_try_names_its_number_for_the_signer(wallet: str) -> None:
+    run = _try(_sealed_run(wallet), {"outcome": "retry", "code": "not_synced"})
+    FeedItemRun.objects.filter(pk=run.pk).update(
+        anchor_next_at=timezone.now() - timedelta(seconds=1),
+    )
+    with mock.patch(ANCHOR, return_value=_anchored()) as send:
+        anchor_run(run.id)
+    assert send.call_args.kwargs["anchor_try"] == 2  # noqa: PLR2004
+
+
+@pytest.mark.django_db
+def test_over_the_signers_budget_waits_for_the_next_clock_hour(wallet: str) -> None:
+    run = _sealed_run(wallet)
+    now = timezone.now()
+    run = _try(run, {"outcome": "retry", "code": "KEY_SIGNER_BUDGET", "error": "x"})
+    next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    assert run.anchor_status == Status.PENDING
+    assert run.anchor_error == "KEY_SIGNER_BUDGET"
+    assert run.anchor_tries == 1
+    assert run.anchor_next_at is not None
+    assert run.anchor_next_at >= next_hour
+
+
+def test_the_next_clock_hour() -> None:
+    next_clock_hour = anchors._next_clock_hour  # noqa: SLF001
+    at = timezone.now().replace(hour=10, minute=59, second=59, microsecond=1)
+    eleven = at.replace(hour=11, minute=0, second=0, microsecond=0)
+    assert next_clock_hour(at) == eleven
+    assert next_clock_hour(eleven) == eleven + timedelta(hours=1)
+
+
+@pytest.mark.django_db
+def test_a_signer_refusal_stops_until_requeued(wallet: str) -> None:
+    run = _try(
+        _sealed_run(wallet),
+        {"outcome": "stopped", "reason": "signer_refused", "rule": "policy_call"},
+    )
+    assert run.anchor_status == Status.STOPPED
+    assert run.anchor_error == "signer_refused"
+    assert run.anchor_next_at is None
+    requeue(FeedItemRun.objects.filter(pk=run.pk))
+    run.refresh_from_db()
+    assert run.anchor_status == Status.PENDING
 
 
 @pytest.mark.django_db
@@ -396,7 +451,7 @@ def test_the_client_returns_each_outcome_and_raises_otherwise(settings) -> None:
             return anchor_publish(
                 seed_uid=SEED_UID,
                 managed_address=MANAGED,
-                session_key_private_key="0x" + "01" * 32,
+                session_key={"sessionKeyPrivateKey": "0x" + "01" * 32},
                 nonce_key="run:7:1",
                 from_block=BLOCK,
                 **extra,
@@ -409,6 +464,9 @@ def test_the_client_returns_each_outcome_and_raises_otherwise(settings) -> None:
     assert sent[-1]["resumeFrom"] == RESUME
     assert sent[-1]["chainId"] == settings.CHAIN_ID
     assert "resumeFrom" not in sent[0]
+    assert "anchorTry" not in sent[0]
+    call(200, _anchored(), anchor_try=3)
+    assert sent[-1]["anchorTry"] == 3  # noqa: PLR2004
     with pytest.raises(RuntimeError, match="boom"):
         call(500, {"error": "boom"})
     with pytest.raises(RuntimeError, match="no outcome"):

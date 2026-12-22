@@ -37,6 +37,8 @@ services:
     environment:
       FEED_INGEST_URL: "http://feed-ingest:1986"
       FEED_PUBLISH_URL: "http://feed-publish:1987"
+      # The fixture sites, as feed-ingest has them: migration_dry_run reads only these.
+      FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz,ghost.fixtures.local.permapress.xyz,substack.fixtures.local.permapress.xyz,wordpress.fixtures.local.permapress.xyz,plain.fixtures.local.permapress.xyz"
       # Public roots + mkcert root (scripts/ensure_local_ssl.sh), so httpx can fetch
       # *.local.permapress.xyz — e.g. the feed fixture — over HTTPS.
       SSL_CERT_FILE: "/app/.local-ssl/ca-bundle.pem"
@@ -116,6 +118,10 @@ services:
         # Containers resolve these to Traefik; the host uses /etc/hosts.
         aliases:
           - fixtures.local.permapress.xyz
+          - ghost.fixtures.local.permapress.xyz
+          - substack.fixtures.local.permapress.xyz
+          - wordpress.fixtures.local.permapress.xyz
+          - plain.fixtures.local.permapress.xyz
     labels:
       - "traefik.enable=true"
 
@@ -263,7 +269,7 @@ services:
       NODE_EXTRA_CA_CERTS: "/etc/local-ssl/rootCA.pem"
       # The fixture resolves to Traefik's container address, which the outbound
       # guard refuses for every other host (src/ssrf.js).
-      FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz"
+      FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz,ghost.fixtures.local.permapress.xyz,substack.fixtures.local.permapress.xyz,wordpress.fixtures.local.permapress.xyz,plain.fixtures.local.permapress.xyz"
     volumes:
       - ./services/feed-ingest/src:/app/src:z
       - ./.local-ssl:/etc/local-ssl:ro
@@ -318,6 +324,8 @@ services:
       - fixtures
     environment:
       FEED_FIXTURE_BASE_URL: "https://fixtures.local.permapress.xyz"
+      # Generated sites for archive migration, one per host (services/feed-fixture README).
+      FEED_FIXTURE_SITES: "ghost=ghost.fixtures.local.permapress.xyz,substack=substack.fixtures.local.permapress.xyz,wordpress=wordpress.fixtures.local.permapress.xyz,plain=plain.fixtures.local.permapress.xyz"
     volumes:
       - ./services/feed-fixture/src:/app/src:z
       - permapress_api_local_feed_fixture:/var/lib/feed-fixture
@@ -338,6 +346,20 @@ services:
       - "traefik.http.routers.feed-fixture.entrypoints=web,websecure"
       - "traefik.http.routers.feed-fixture.service=feed-fixture"
       - "traefik.http.routers.feed-fixture.middlewares=admin-auth"
+
+      # Site hosts: every GET is open except the staff routes under /_ (truth, control).
+      - "traefik.http.routers.feed-fixture-sites-read.rule=(Host(`ghost.fixtures.local.permapress.xyz`) || Host(`substack.fixtures.local.permapress.xyz`) || Host(`wordpress.fixtures.local.permapress.xyz`) || Host(`plain.fixtures.local.permapress.xyz`)) && (Method(`GET`) || Method(`HEAD`)) && !PathPrefix(`/_`)"
+      - "traefik.http.routers.feed-fixture-sites-read.entrypoints=web,websecure"
+      - "traefik.http.routers.feed-fixture-sites-read.priority=120"
+      - "traefik.http.routers.feed-fixture-sites-read.service=feed-fixture"
+
+      - "traefik.http.routers.feed-fixture-sites.rule=Host(`ghost.fixtures.local.permapress.xyz`) || Host(`substack.fixtures.local.permapress.xyz`) || Host(`wordpress.fixtures.local.permapress.xyz`) || Host(`plain.fixtures.local.permapress.xyz`)"
+      - "traefik.http.routers.feed-fixture-sites.entrypoints=web,websecure"
+      - "traefik.http.routers.feed-fixture-sites.service=feed-fixture"
+      - "traefik.http.routers.feed-fixture-sites.middlewares=admin-auth"
+      # Below the read router: unset, Traefik ranks a router by its rule's length, and
+      # this one is longer than the read rule's 120, so every request would need a login.
+      - "traefik.http.routers.feed-fixture-sites.priority=10"
 
   # On in `just up` (`--no-billing` skips it) / docker compose --profile billing up
   stripe-listen:

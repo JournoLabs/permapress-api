@@ -128,7 +128,8 @@ export async function lookupNonceKey({ find, readHead, sender, nonceKey, fromBlo
 }
 
 /**
- * Runs `publish()` and answers `/publish`. A key that's already spent isn't a failure: Seed
+ * Runs `publish()` and answers `/publish`; a fresh seal carries `bytesSent` when given.
+ * A key that's already spent isn't a failure: Seed
  * refuses before uploading, and the answer is what landed under it, read with `find`. A sealed
  * key is a 200 like a fresh seal; a reverted or needs_check one is a 409 whose `outcome` says
  * which.
@@ -137,10 +138,12 @@ export async function lookupNonceKey({ find, readHead, sender, nonceKey, fromBlo
  * with them it goes on from the next part. Parts that landed without the Post are then `needs_check`:
  * only the database that recorded them could send the rest, and a new Post would be a second Seed.
  */
-export async function publishUnderKey({ publish, find, readHead, sender, nonceKey, fromBlock }) {
+export async function publishUnderKey({ publish, find, readHead, sender, nonceKey, fromBlock, bytesSent }) {
   try {
     const { seedUid } = await publish()
-    return { status: 200, body: { outcome: 'sealed', seedUid } }
+    // What this publish uploaded; a spent key's answer sent nothing new, so it has none.
+    const sent = Number.isInteger(bytesSent) ? { bytesSent } : {}
+    return { status: 200, body: { outcome: 'sealed', seedUid, ...sent } }
   } catch (err) {
     if (!isNonceKeySpent(err)) throw err
     let landed = await lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock })

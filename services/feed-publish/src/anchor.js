@@ -5,6 +5,7 @@
  * here touches the Publish.
  */
 import { ethers } from 'ethers'
+import { signerError, signerErrorCode } from './errors.js'
 import { lookupNonceKey } from './nonceKey.js'
 
 export const ATTESTED_EVENT =
@@ -72,6 +73,22 @@ export function anchoredResponse(result) {
  * code, so a second copy of the SDK's classes still counts. Django treats a 500 as a retry too.
  */
 export function anchorErrorResponse(err) {
+  // The grant was renewed or revoked and its KMS key disabled; no later try can sign. Checked
+  // first: an interrupted anchor's resume is no use without the key.
+  if (signerErrorCode(err) === 'KEY_SIGNER_KEY_GONE') {
+    return { status: 200, body: { outcome: 'stopped', reason: 'key_gone' } }
+  }
+  // The signer's policy refused the anchor's UserOp (permapress 0319). The hour's spending budget
+  // clears when the hour turns; any other rule refuses every later try the same way.
+  if (signerErrorCode(err) === 'KEY_SIGNER_REFUSED') {
+    const { rule } = signerError(err)
+    if (rule === 'policy_budget') {
+      // An anchor stopped after its uploads keeps them for the next try.
+      const resume = err?.code === 'ARCHIVE_ANCHOR_INTERRUPTED' ? { resume: err.resume } : {}
+      return { status: 200, body: { outcome: 'retry', code: 'KEY_SIGNER_BUDGET', error: err.message, ...resume } }
+    }
+    return { status: 200, body: { outcome: 'stopped', reason: 'signer_refused', rule } }
+  }
   if (err?.name === 'ArchiveExportError' && RETRY_EXPORT_CODES.has(err.code)) {
     return { status: 200, body: { outcome: 'retry', code: err.code, error: err.message } }
   }
@@ -86,6 +103,17 @@ export function anchorErrorResponse(err) {
     return { status: 200, body: { outcome: 'stopped', reason: 'schema_missing' } }
   }
   throw err
+}
+
+/**
+ * The runRef an anchor's signatures go out under: `anchor:<run id>:<anchor try>`, the run id read
+ * from the run's nonce key (`run:<id>:<try>`). The key signer checks an `anchor:` runRef by every
+ * rule but the nonce key until Seed's anchorArchive takes one (permapress 0319), so the prefix is
+ * kept whatever Django sends.
+ */
+export function anchorRunRef(nonceKey, anchorTry) {
+  const run = /^run:(\d+):\d+$/.exec(nonceKey)?.[1] ?? nonceKey
+  return Number.isSafeInteger(anchorTry) && anchorTry > 0 ? `anchor:${run}:${anchorTry}` : `anchor:${run}`
 }
 
 const stopped = (reason) => ({ status: 200, body: { outcome: 'stopped', reason } })

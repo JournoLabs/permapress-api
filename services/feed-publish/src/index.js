@@ -13,8 +13,11 @@
  *                 { outcome: none | sealed | partial | reverted | needs_check, seedUid?,
  *                 seedUids?, transactionHash?, transactionHashes? } (src/nonceKey.js). Sends
  *                 nothing. After `partial`, a /publish under the same key sends the rest.
- *   POST /publish { managedAddress, sessionKeyPrivateKey, propertyBag, nonceKey, fromBlock,
- *                 executorAddress? } → 200 { outcome: 'sealed', seedUid }. A try under a key
+ *   POST /gas     { managedAddress, nonceKey, fromBlock } → { outcome: 'sealed', gasUsed } (a
+ *                 decimal string) or { outcome: 'retry' } when the lookup isn't sealed: the gas
+ *                 what landed under the key used, for the Re-publish report (src/gas.js).
+ *   POST /publish { managedAddress, sessionKeyPrivateKey | sessionKey, propertyBag, nonceKey,
+ *                 fromBlock, executorAddress? } → 200 { outcome: 'sealed', seedUid }. A try under a key
  *                 something was sent under continues that Post from the parts recorded
  *                 (src/resume.js). On a key spent with no record here, what landed under it,
  *                 with code NONCE_KEY_SPENT: 200 when it sealed, 409 when it reverted or needs
@@ -23,11 +26,18 @@
  *                 sending; 503 when a service didn't respond before anything was sent. 500
  *                 { outcome: 'needs_check', code: NONCE_KEY_UNUSED } when the wallet sent
  *                 without the key.
- *   POST /anchor  { seedUid, managedAddress, sessionKeyPrivateKey, nonceKey, fromBlock,
- *                 executorAddress?, resumeFrom? } → the preserved copy of the Publish the run
+ *   POST /anchor  { seedUid, managedAddress, sessionKeyPrivateKey | sessionKey, nonceKey,
+ *                 fromBlock, executorAddress?, anchorTry?, resumeFrom? } → the preserved copy of the Publish the run
  *                 sealed under its key (permapress 0264, src/anchor.js): 200 { outcome: anchored,
  *                 anchorUid, manifestTx, coveredUntil, alreadyAnchored }, { outcome: retry, code,
  *                 resume? } or { outcome: stopped, reason }. Django treats a 5xx as a retry.
+ *
+ * The session key is `sessionKeyPrivateKey` (a local key) or `sessionKey: { keyId, address }`, a
+ * key the key signer holds in KMS (src/remoteSigner.js); one or the other, else 400. A remote key
+ * signs through the signer with the run's nonce key as its runRef, or for an anchor
+ * `anchor:<run id>:<anchorTry>`. The signer unreachable, at its hourly limit or over its hourly
+ * spending budget is a 503 (nothing was published); a key it no longer has is a 409 (renew the
+ * grant); a UserOp its policy refuses for any other rule is a 422 with the rule (permapress 0319).
  *
  * Env:
  *   THIRDWEB_CLIENT_ID
@@ -47,6 +57,9 @@
  *     (src/resume.js). Unset is a fresh temp dir per process, which can't resume after a restart.
  *   FEED_PUBLISH_WAIT_MS (optional; default 240000) — how long a publish may go without a new
  *     part recorded before it is stopped.
+ *   KEY_SIGNER_URL, KEY_SIGNER_REGION, KEY_SIGNER_SIGN_ACCESS_KEY_ID, KEY_SIGNER_SIGN_SECRET_ACCESS_KEY —
+ *     the key signer's function URL and its sign user's access key. Needed only for grants
+ *     whose key is in KMS; without them such a publish answers 503.
  *   FEED_PUBLISH_MAX_WAIT_MS (optional; default 285000) — the most a publish waits however its
  *     parts land. Must stay under Django's FEED_PUBLISH_TIMEOUT_SECONDS (300 s), so a timeout here
  *     is the one that's reported.
@@ -59,6 +72,7 @@ import { fileURLToPath } from 'node:url'
 import { ethers } from 'ethers'
 import { createThirdwebClient } from 'thirdweb'
 import { privateKeyToAccount, smartWallet } from 'thirdweb/wallets'
+import { ENTRYPOINT_ADDRESS_v0_6, ENTRYPOINT_ADDRESS_v0_7 } from 'thirdweb/wallets/smart'
 
 // Node platform facades (SQLite via libsql)
 import '@seedprotocol/sdk/node'
@@ -87,11 +101,18 @@ import {
   publishChainConfig,
   seedEasConfig,
 } from './chain.js'
-import { chainReads, runAnchor } from './anchor.js'
+import { anchorRunRef, chainReads, runAnchor } from './anchor.js'
 import { publishErrorResponse } from './errors.js'
 import { lookupNonceKey, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
+import { gasUnderKey } from './gas.js'
 import { startPublish, stopRestoredRuns } from './resume.js'
 import { waitForPublishDone } from './wait.js'
+import {
+  remoteSessionKey,
+  sessionKeyFromBody,
+  signerClientFromEnv,
+  SignerUnavailable,
+} from './remoteSigner.js'
 
 const DEFAULT_PORT = 1987
 // Resolved at startup: a bad CHAIN* value fails the container, not the first publish.
@@ -229,18 +250,39 @@ function blockProvider() {
   return provider
 }
 
-async function buildAutomationWallet(managedAddress, sessionKeyPrivateKey) {
+/**
+ * The session key's two faces: thirdweb's personalAccount (signs UserOp hashes) and Seed's signer
+ * (signs data items, and is the address Seed checks the automation session for). A local key is a
+ * private key here; a remote one signs through the key signer, naming `runRef` in its log.
+ */
+function sessionKeyAccounts(client, sessionKey, runRef) {
+  if (sessionKey.keyId) {
+    const signer = signerClientFromEnv()
+    if (!signer) throw new SignerUnavailable('KEY_SIGNER_URL is unset in feed-publish')
+    return remoteSessionKey({
+      address: sessionKey.address,
+      runRef,
+      // The managed account factory's accounts use EntryPoint v0.6 (permapress 0319); a UserOp
+      // that doesn't hash to what thirdweb asks for on it is never sent to the signer.
+      entryPoint: ENTRYPOINT_ADDRESS_v0_6,
+      chainId: chainProfile.id,
+      sign: (payload, ref) => signer.sign(sessionKey.keyId, payload, ref),
+    })
+  }
+  const pk = sessionKey.privateKey.startsWith('0x')
+    ? sessionKey.privateKey
+    : `0x${sessionKey.privateKey}`
+  return {
+    personalAccount: privateKeyToAccount({ client, privateKey: pk }),
+    seedSigner: fromEthersWallet(new ethers.Wallet(pk)).signer,
+  }
+}
+
+async function buildAutomationWallet(managedAddress, sessionKey, runRef) {
   const factoryAddress = accountFactoryAddress(chainProfile)
   // The secret key authorizes the bundler and paymaster calls from a server.
   const client = createThirdwebClient({ secretKey: thirdwebSecretKey() })
-  const pk = sessionKeyPrivateKey.startsWith('0x')
-    ? sessionKeyPrivateKey
-    : `0x${sessionKeyPrivateKey}`
-
-  const personalAccount = privateKeyToAccount({
-    client,
-    privateKey: pk,
-  })
+  const { personalAccount, seedSigner } = sessionKeyAccounts(client, sessionKey, runRef)
   const sponsorGas = chainProfile.thirdwebHosted
   const sw = smartWallet({
     chain,
@@ -264,7 +306,6 @@ async function buildAutomationWallet(managedAddress, sessionKeyPrivateKey) {
     },
   })
   const account = await sw.connect({ client, personalAccount })
-  const sessionKey = fromEthersWallet(new ethers.Wallet(pk))
   // txSender: UserOps on the ManagedAccount, signed by the session key. An Account
   // doesn't carry its client; pass the secret-key one for its sends.
   // signer: the session key itself. Seed checks isAutomationSessionActive(managed,
@@ -274,15 +315,15 @@ async function buildAutomationWallet(managedAddress, sessionKeyPrivateKey) {
   // key. Without it a publish with nonceKey fails NONCE_KEY_NOT_PINNED before uploading.
   const wallet = {
     ...fromThirdwebAccount(account, { client, pinsNonce: true }),
-    signer: sessionKey.signer,
+    signer: seedSigner,
   }
 
-  return { wallet, dataItemSigner: sessionKey.signer }
+  return { wallet, dataItemSigner: seedSigner }
 }
 
 async function publishPropertyBag({
   managedAddress,
-  sessionKeyPrivateKey,
+  sessionKey,
   propertyBag,
   nonceKey,
 }) {
@@ -290,10 +331,7 @@ async function publishPropertyBag({
 
   const bag =
     propertyBag && typeof propertyBag === 'object' ? { ...propertyBag } : {}
-  const { wallet, dataItemSigner } = await buildAutomationWallet(
-    managedAddress,
-    sessionKeyPrivateKey,
-  )
+  const { wallet, dataItemSigner } = await buildAutomationWallet(managedAddress, sessionKey, nonceKey)
 
   // confirmUpload: nobody is here to agree to a large upload, and the limit Seed asks about is a
   // browser's memory. Over 100 MiB still fails with UploadTooLargeError.
@@ -376,18 +414,18 @@ function automationRequestProblem(body) {
   if (typeof body.managedAddress !== 'string' || !body.managedAddress.startsWith('0x')) {
     return { status: 400, error: 'Missing managedAddress' }
   }
-  if (typeof body.sessionKeyPrivateKey !== 'string' || body.sessionKeyPrivateKey.length < 10) {
-    return { status: 400, error: 'Missing sessionKeyPrivateKey' }
-  }
+  const found = sessionKeyFromBody(body)
+  if (found.error) return { status: found.status, error: found.error }
   return null
 }
 
-async function anchorPublish({ seedUid, managedAddress, sessionKeyPrivateKey, key, resumeFrom }) {
+async function anchorPublish({ seedUid, managedAddress, sessionKey, key, anchorTry, resumeFrom }) {
   await bootstrapOnce()
   const easAddress = getPublishConfig().easContractAddress
   const { wallet, dataItemSigner } = await buildAutomationWallet(
     managedAddress,
-    sessionKeyPrivateKey,
+    sessionKey,
+    anchorRunRef(key.nonceKey, anchorTry),
   )
   return runAnchor({
     seedUid,
@@ -476,6 +514,35 @@ const server = createServer(async (req, res) => {
       return
     }
 
+    if (pathname === '/gas') {
+      // The Re-publish report's gas per post. Reads the chain; sends nothing.
+      const managedAddress = body.managedAddress
+      if (typeof managedAddress !== 'string' || !managedAddress.startsWith('0x')) {
+        sendJson(res, 400, { error: 'Missing managedAddress' })
+        return
+      }
+      const key = parseNonceKeyRequest(body)
+      if (key.error) {
+        sendJson(res, 400, { error: key.error })
+        return
+      }
+      await bootstrapOnce()
+      const answer = await gasUnderKey({
+        lookup: () =>
+          lookupNonceKey({
+            find: findPublishByNonceKey,
+            readHead: () => blockProvider().getBlockNumber(),
+            sender: managedAddress,
+            ...key,
+          }),
+        readReceipt: (hash) => blockProvider().getTransactionReceipt(hash),
+        entryPoint: ENTRYPOINT_ADDRESS_v0_7,
+        sender: managedAddress,
+      })
+      sendJson(res, 200, answer)
+      return
+    }
+
     if (pathname === '/anchor') {
       const problem = automationRequestProblem(body)
       if (problem) {
@@ -496,8 +563,9 @@ const server = createServer(async (req, res) => {
       const { status, body: answer } = await anchorPublish({
         seedUid: body.seedUid,
         managedAddress: body.managedAddress,
-        sessionKeyPrivateKey: body.sessionKeyPrivateKey,
+        sessionKey: sessionKeyFromBody(body).sessionKey,
         key,
+        anchorTry: body.anchorTry,
         resumeFrom,
       })
       sendJson(res, status, answer)
@@ -506,7 +574,7 @@ const server = createServer(async (req, res) => {
 
     if (pathname === '/publish') {
       const managedAddress = body.managedAddress
-      const sessionKeyPrivateKey = body.sessionKeyPrivateKey
+      const { sessionKey } = sessionKeyFromBody(body)
       const propertyBag = body.propertyBag
       const problem = automationRequestProblem(body)
       if (problem) {
@@ -527,7 +595,7 @@ const server = createServer(async (req, res) => {
         publish: () =>
           publishPropertyBag({
             managedAddress,
-            sessionKeyPrivateKey,
+            sessionKey,
             propertyBag,
             nonceKey: key.nonceKey,
           }),
@@ -535,6 +603,7 @@ const server = createServer(async (req, res) => {
         readHead: () => blockProvider().getBlockNumber(),
         sender: managedAddress,
         ...key,
+        bytesSent: Buffer.byteLength(JSON.stringify(propertyBag)),
       })
       sendJson(res, status, answer)
       return

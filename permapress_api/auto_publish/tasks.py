@@ -12,6 +12,7 @@ from django.db.models import F
 from django.template.loader import render_to_string
 from django.utils import timezone
 
+from permapress_api.auto_publish import key_signer
 from permapress_api.auto_publish.anchors import ANCHOR_SWEEP_MINUTES
 from permapress_api.auto_publish.anchors import FLAG as ANCHOR_FLAG
 from permapress_api.auto_publish.anchors import anchor_run
@@ -119,6 +120,14 @@ def anchor_feed_item(run_id: int) -> None:
     anchor_run(run_id)
 
 
+@shared_task(soft_time_limit=25, time_limit=30)
+def feed_migration_queue() -> int | None:
+    """Start the next approved Re-publish post when nothing else waits (every 30 s)."""
+    from permapress_api.auto_publish.site_migration import ticker  # noqa: PLC0415
+
+    return ticker.tick()
+
+
 @shared_task()
 def sweep_anchors() -> int:
     """
@@ -150,20 +159,39 @@ def recheck_removed_key(removal_id: int) -> bool:
     return reopen_if_reinstalled(removal)
 
 
+@shared_task(
+    autoretry_for=(key_signer.KeySignerError,),
+    retry_backoff=60,
+    retry_backoff_max=3600,
+    max_retries=48,
+)
+def disable_kms_key(key_id: str) -> None:
+    """
+    Disable a replaced or revoked grant's KMS key when the inline try failed: about two
+    days of retries, an hour apart at most, before the log line is all that's left.
+    """
+    key_signer.disable_key(key_id)
+
+
 @shared_task()
-def send_premium_ended_email(*, wallet: str, pipeline_ids: list[int]) -> bool:
+def send_premium_ended_email(
+    *,
+    wallet: str,
+    pipeline_ids: list[int],
+    migration_ids: list[int] | tuple[int, ...] = (),
+) -> bool:
     """
-    Tell the owner which feeds Premium ending turned off (0222). Always sent: it
-    has no preference to check. Goes to the Stripe customer's address; with none,
-    nothing is sent.
+    Tell the owner which feeds Premium ending turned off (0222), and which
+    Re-publishes it paused. Always sent: it has no preference to check. Goes to the
+    Stripe customer's address; with none, nothing is sent.
     """
-    if not pipeline_ids:
+    if not pipeline_ids and not migration_ids:
         return False
     to = customer_email(wallet)
     if not to:
         logger.warning("Premium ended for %s: no customer email, not sent", wallet)
         return False
-    context = premium_ended_email_context(pipeline_ids)
+    context = premium_ended_email_context(pipeline_ids, list(migration_ids))
     send_mail(
         subject=PREMIUM_ENDED_SUBJECT,
         message=render_to_string("emails/premium-ended.txt", context),
@@ -173,6 +201,14 @@ def send_premium_ended_email(*, wallet: str, pipeline_ids: list[int]) -> bool:
         fail_silently=False,
     )
     return True
+
+
+@shared_task()
+def send_republish_email(*, migration_id: int, kind: str) -> bool:
+    """A Re-publish finished, or paused because its key isn't active."""
+    from permapress_api.auto_publish.notifications import send_republish  # noqa: PLC0415
+
+    return send_republish(migration_id, kind)
 
 
 @shared_task()
@@ -189,3 +225,48 @@ def send_support_request_email(*, request_id: int) -> bool:
     from permapress_api.auto_publish.support_requests import send_support_request  # noqa: PLC0415
 
     return send_support_request(request_id)
+
+
+# --- Re-publish (archive migration) ------------------------------------------------
+
+
+# Acked when done, so a worker lost mid-run hands it to another; each step resumes.
+@shared_task(
+    soft_time_limit=90,
+    time_limit=120,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def check_migration_link(migration_id: int) -> None:
+    """The link-back check: on a pass, discovery starts."""
+    from permapress_api.auto_publish.site_migration import linkback  # noqa: PLC0415
+
+    linkback.run_check(migration_id)
+
+
+# Acked when done, so a worker lost mid-run hands it to another; each step resumes.
+@shared_task(
+    soft_time_limit=90,
+    time_limit=120,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def discover_migration(migration_id: int) -> None:
+    """Discovery, to a deadline; re-queues itself from its cursor until done."""
+    from permapress_api.auto_publish.site_migration import discovery  # noqa: PLC0415
+
+    discovery.run_task(migration_id)
+
+
+# Acked when done, so a worker lost mid-run hands it to another; each step resumes.
+@shared_task(
+    soft_time_limit=90,
+    time_limit=120,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def inspect_migration(migration_id: int) -> None:
+    """Inspect, a batch at a time; re-queues itself while any candidate is found."""
+    from permapress_api.auto_publish.site_migration import inspect  # noqa: PLC0415
+
+    inspect.run_task(migration_id)

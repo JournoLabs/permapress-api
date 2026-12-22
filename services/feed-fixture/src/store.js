@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { normalizeSiteConfig } from './sites.js'
 
 export const SEED_ITEM_COUNT = 3
 export const PRESETS = ['complete', 'no-body', 'image', 'link-only', 'no-guid']
@@ -158,7 +159,7 @@ export function buildItem(feed, preset, overrides, now, random = Math.random) {
 }
 
 export function createStore({ statePath, clock = () => new Date(), random = Math.random } = {}) {
-  /** @type {{ feeds: Record<string, any> }} */
+  /** @type {{ feeds: Record<string, any>, sites?: Record<string, any> }} */
   let state = { feeds: {} }
   if (statePath) {
     try {
@@ -275,5 +276,26 @@ export function createStore({ statePath, clock = () => new Date(), random = Math
     return state.feeds[name]
   }
 
-  return { feed, has, list, addItem, getItem, editItem, setFail, setAuthors, reset }
+  /** A site host's config: the default until one is set. */
+  function siteConfig(host, profile) {
+    return normalizeSiteConfig(profile, state.sites?.[host] ?? {})
+  }
+
+  /** Merge a partial config into the host's, defects key by key. Throws 400 on a bad field. */
+  function setSite(host, profile, raw = {}) {
+    const current = state.sites?.[host] ?? {}
+    const merged = { ...current, ...raw, defects: { ...current.defects, ...raw.defects } }
+    const { profile: _, ...config } = normalizeSiteConfig(profile, merged)
+    state.sites = { ...state.sites, [host]: config }
+    save()
+    return { profile, ...config }
+  }
+
+  function resetSite(host, profile) {
+    if (state.sites) delete state.sites[host]
+    save()
+    return siteConfig(host, profile)
+  }
+
+  return { feed, has, list, addItem, getItem, editItem, setFail, setAuthors, reset, siteConfig, setSite, resetSite }
 }

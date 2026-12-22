@@ -17,6 +17,11 @@ SETUP_COMMANDS = (
     "setup_feed_poll_schedule",
     # Beat retries each sealed run's preserved copy (permapress 0264).
     "setup_anchor_schedule",
+    # Beat starts each approved Re-publish post, one at a time, after live feeds.
+    "setup_migration_queue_schedule",
+    # Each signer-held session key names its managed account (permapress 0319).
+    # Remove once both signer stacks refuse bare hashes.
+    "tag_signer_keys",
 )
 
 

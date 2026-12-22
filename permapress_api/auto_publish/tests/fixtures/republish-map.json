@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sourceKind": "rss",
+  "mappings": [
+    {"sourceId": "rss-title", "propertyName": "title"},
+    {
+      "propertyName": "slug",
+      "resolve": "derive",
+      "derive": {"from": "title", "fallback": true}
+    },
+    {"sourceId": "rss-content:encoded", "propertyName": "html"}
+  ]
+}

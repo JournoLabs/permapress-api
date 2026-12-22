@@ -44,6 +44,12 @@ const DJANGO_PLACEHOLDERS = {
   __DJANGO_unsubscribe_url__: "{{ unsubscribe_url }}",
   __DJANGO_for_change__: "{% for change in changes %}",
   __DJANGO_if_changes__: "{% if changes %}",
+  __DJANGO_for_republish__: "{% for republish in republishes %}",
+  __DJANGO_republish__: "{{ republish }}",
+  __DJANGO_if_republishes__: "{% if republishes %}",
+  __DJANGO_site__: "{{ site }}",
+  __DJANGO_for_sentence__: "{% for sentence in sentences %}",
+  __DJANGO_sentence__: "{{ sentence }}",
 };
 
 /**
@@ -88,13 +94,43 @@ off {{ count_phrase }}:
 
 {% for feed in feeds %}- {{ feed }}
 {% endfor %}{% if more_count %}- And {{ more_count }} more
-{% endif %}
+{% endif %}{% for republish in republishes %}- {{ republish }}
+{% endfor %}
 New items in these feeds won't be published. Turning a feed back on doesn't
 publish what arrived while it was off. Everything already published stays
 published.
-
+{% if republishes %}
+A paused Re-publish publishes nothing more. Once you subscribe again, resume it
+and it carries on with the posts you approved.
+{% endif %}
 To turn them back on, subscribe again, then turn each one on in PermaPress:
 {{ auto_publish_url }}
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}`,
+  // Autoescape off for the same reason as premium-ended.
+  "republish-finished": `{% autoescape off %}Re-publish from {{ site }} finished
+
+{% for sentence in sentences %}{{ sentence }}
+{% endfor %}
+See it in PermaPress: {{ pipeline_url }}
+
+Don't want these emails? Turn off Re-publish emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}`,
+  // Autoescape off for the same reason as premium-ended.
+  "republish-paused": `{% autoescape off %}Re-publish from {{ site }} paused
+
+{% for sentence in sentences %}{{ sentence }}
+{% endfor %}
+Open the Re-publish: {{ pipeline_url }}
+
+Don't want these emails? Turn off Re-publish emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
 
 PermaPress — https://permapress.xyz
 {% endautoescape %}`,

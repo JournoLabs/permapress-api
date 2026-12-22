@@ -510,9 +510,42 @@ FEED_CHECK_NOW_COOLDOWN_SECONDS = env.int(
     default=120,
 )
 
+# Re-publish (archive migration). The most candidates one migration keeps (a
+# placeholder until set), the gap between two requests to one site, and how many
+# pages a crawl may read.
+MIGRATION_MAX_CANDIDATES = env.int("MIGRATION_MAX_CANDIDATES", default=2000)
+MIGRATION_HOST_DELAY_MS = env.int("MIGRATION_HOST_DELAY_MS", default=1000)
+MIGRATION_MAX_CRAWL_PAGES = env.int("MIGRATION_MAX_CRAWL_PAGES", default=200)
+# Posts one Re-publish may approve, and one wallet over 30 days. Placeholders until
+# staging runs inform them.
+MIGRATION_MAX_APPROVED = env.int("MIGRATION_MAX_APPROVED", default=500)
+MIGRATION_MAX_APPROVED_PER_WALLET = env.int(
+    "MIGRATION_MAX_APPROVED_PER_WALLET",
+    default=2000,
+)
+# The fixture sites feed-ingest reads without its address check; the staff dry run
+# (migration_dry_run) reads only these.
+FEED_INGEST_ALLOW_HOSTS = env.list("FEED_INGEST_ALLOW_HOSTS", default=[])
+# Hosts whose links the link-back check follows as PermaPress pages.
+PERMAPRESS_SITE_HOSTS = env.list(
+    "PERMAPRESS_SITE_HOSTS",
+    default=[PERMAPRESS_DOMAIN, f"www.{PERMAPRESS_DOMAIN}"],
+)
+
 # Fernet key material for encrypting automation session private keys at rest.
 # Falls back to DJANGO_SECRET_KEY when unset (dev/test only).
 AUTOMATION_KEY_SECRET = env("AUTOMATION_KEY_SECRET", default="")
+
+# The key signer (services/key-signer): with KEY_SIGNER_URL set, new grants' session keys
+# are KMS keys it holds, and Django calls it as the stack's create user. Unset keeps
+# local keys (development, tests, the twin). feed-publish reads KEY_SIGNER_SIGN_* itself.
+KEY_SIGNER_URL = env("KEY_SIGNER_URL", default="")
+KEY_SIGNER_REGION = env("KEY_SIGNER_REGION", default="")
+KEY_SIGNER_CREATE_ACCESS_KEY_ID = env("KEY_SIGNER_CREATE_ACCESS_KEY_ID", default="")
+KEY_SIGNER_CREATE_SECRET_ACCESS_KEY = env(
+    "KEY_SIGNER_CREATE_SECRET_ACCESS_KEY",
+    default="",
+)
 
 # Your stuff...
 # ------------------------------------------------------------------------------

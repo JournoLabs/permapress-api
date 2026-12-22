@@ -8,6 +8,12 @@
 # starts, 0219); AUTOMATION_KEY_SECRET (unset, automation keys are encrypted under
 # DJANGO_SECRET_KEY, and setting it now would orphan the keys already stored); BILLING_CORS_ORIGINS
 # (defaults to any origin); DATABASE_URL (Django builds it from .postgres when unset).
+#
+# Required once KEY_SIGNER_REQUIRED is true, not before (the key signer's rollout,
+# services/key-signer/README.md): KEY_SIGNER_URL, KEY_SIGNER_REGION,
+# KEY_SIGNER_CREATE_ACCESS_KEY_ID and KEY_SIGNER_CREATE_SECRET_ACCESS_KEY (Django),
+# KEY_SIGNER_SIGN_ACCESS_KEY_ID and KEY_SIGNER_SIGN_SECRET_ACCESS_KEY (feed-publish). Move them
+# into the list below in the same change that turns it on.
 
 # Django, at startup: settings read these with no default.
 DJANGO_SECRET_KEY

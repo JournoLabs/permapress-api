@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
 
+from django.db import IntegrityError
 from django.db import transaction
 from django.utils import timezone
 from eth_account import Account
 
+from permapress_api.auto_publish import key_signer
 from permapress_api.auto_publish.constants import OFF_KEY_EXPOSED
 from permapress_api.auto_publish.crypto_utils import decrypt_private_key
 from permapress_api.auto_publish.crypto_utils import encrypt_private_key
@@ -18,6 +21,9 @@ from permapress_api.auto_publish.key_removal import open_removal
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import PublishAutomationGrant
 from permapress_api.auto_publish.models import SessionKeyRemoval
+from permapress_api.auto_publish.models import current_chain_id
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_GRANT_DAYS = 90
 MIN_AUTHORIZATION_UID_LEN = 10
@@ -34,6 +40,23 @@ class GrantRefusedError(Exception):
 
 def _normalize_address(value: str) -> str:
     return value.strip().lower()
+
+
+def _disable_kms_key(key_id: str) -> None:
+    """
+    Disable a replaced or revoked grant's KMS key, so nobody can sign with it, us
+    included. A failure doesn't undo the grant change it follows: it is logged and
+    tasks.disable_kms_key tries again with backoff.
+    """
+    if not key_id:
+        return
+    try:
+        key_signer.disable_key(key_id)
+    except Exception:
+        logger.exception("key signer: couldn't disable KMS key %s; retrying", key_id)
+        from permapress_api.auto_publish.tasks import disable_kms_key  # noqa: PLC0415
+
+        transaction.on_commit(lambda: disable_kms_key.apply_async(args=[key_id]))
 
 
 def grant_to_dict(grant: PublishAutomationGrant) -> dict[str, Any]:
@@ -98,38 +121,88 @@ def prepare_grant(
     ):
         return existing
 
-    acct = Account.create()
-    private_key = acct.key.hex()
-    if not private_key.startswith("0x"):
-        private_key = f"0x{private_key}"
-    session_addr = acct.address.lower()
+    # The signer's key first: if it fails, no grant row has changed.
+    if key_signer.enabled():
+        key_id, session_addr = key_signer.create_key(
+            f"{wallet_n}:{current_chain_id()}",
+            managed_n,
+        )
+        encrypted = ""
+    else:
+        acct = Account.create()
+        private_key = acct.key.hex()
+        if not private_key.startswith("0x"):
+            private_key = f"0x{private_key}"
+        session_addr = acct.address.lower()
+        key_id = ""
+        encrypted = encrypt_private_key(private_key)
 
     if expires_at is None:
         expires_at = datetime.now(UTC) + timedelta(days=DEFAULT_GRANT_DAYS)
 
-    encrypted = encrypt_private_key(private_key)
-
-    if existing is None:
-        return PublishAutomationGrant.objects.create(
-            wallet_address=wallet_n,
-            managed_address=managed_n,
-            session_key_address=session_addr,
-            session_key_private_key_encrypted=encrypted,
-            authorization_uid="",
-            executor_address=executor_n,
-            expires_at=expires_at,
-            status=PublishAutomationGrant.Status.PENDING_ENROLL,
+    # Another prepare (a double click, a second tab) may have stored its key while the
+    # signer made ours. The row is locked for the write; if it no longer holds the key
+    # this prepare started from, the other prepare wins and our new key is disabled.
+    lost_key_id = ""
+    old_key_id = ""
+    with transaction.atomic():
+        current = (
+            PublishAutomationGrant.objects.on_this_chain()
+            .select_for_update()
+            .filter(wallet_address=wallet_n)
+            .first()
         )
+        if current is None:
+            try:
+                with transaction.atomic():
+                    grant = PublishAutomationGrant.objects.create(
+                        wallet_address=wallet_n,
+                        managed_address=managed_n,
+                        session_key_address=session_addr,
+                        session_key_private_key_encrypted=encrypted,
+                        key_id=key_id,
+                        authorization_uid="",
+                        executor_address=executor_n,
+                        expires_at=expires_at,
+                        status=PublishAutomationGrant.Status.PENDING_ENROLL,
+                    )
+            except IntegrityError:
+                lost_key_id = key_id
+                grant = PublishAutomationGrant.objects.on_this_chain().get(
+                    wallet_address=wallet_n,
+                )
+        elif not _same_key(existing, current):
+            lost_key_id = key_id
+            grant = current
+        else:
+            grant = current
+            old_key_id = grant.key_id
+            grant.managed_address = managed_n
+            grant.session_key_address = session_addr
+            grant.session_key_private_key_encrypted = encrypted
+            grant.key_id = key_id
+            grant.authorization_uid = ""
+            grant.executor_address = executor_n
+            grant.expires_at = expires_at
+            grant.status = PublishAutomationGrant.Status.PENDING_ENROLL
+            grant.save()
+    # After the new key is stored: a failure here leaves the grant on the new key.
+    if old_key_id and old_key_id != key_id:
+        _disable_kms_key(old_key_id)
+    _disable_kms_key(lost_key_id)
+    return grant
 
-    existing.managed_address = managed_n
-    existing.session_key_address = session_addr
-    existing.session_key_private_key_encrypted = encrypted
-    existing.authorization_uid = ""
-    existing.executor_address = executor_n
-    existing.expires_at = expires_at
-    existing.status = PublishAutomationGrant.Status.PENDING_ENROLL
-    existing.save()
-    return existing
+
+def _same_key(
+    before: PublishAutomationGrant | None,
+    now: PublishAutomationGrant,
+) -> bool:
+    """Whether the row still holds the key a prepare read before calling the signer."""
+    return (
+        before is not None
+        and before.session_key_address == now.session_key_address
+        and before.key_id == now.key_id
+    )
 
 
 # The tab confirms after its enrollment lands, so the key is on chain by then; the wait
@@ -199,6 +272,7 @@ def revoke_grant_local(*, wallet: str) -> PublishAutomationGrant | None:
         return None
     grant.status = PublishAutomationGrant.Status.REVOKED
     grant.save(update_fields=["status", "updated_at"])
+    _disable_kms_key(grant.key_id)
     return grant
 
 
@@ -227,8 +301,25 @@ def revoke_for_exposure(
         if grant.status != PublishAutomationGrant.Status.REVOKED:
             grant.status = PublishAutomationGrant.Status.REVOKED
             grant.save(update_fields=["status", "updated_at"])
+    _disable_kms_key(grant.key_id)
     return removal
 
 
 def decrypted_session_key(grant: PublishAutomationGrant) -> str:
+    """A local grant's private key. A KMS grant has none (mark_grants_compromised)."""
     return decrypt_private_key(grant.session_key_private_key_encrypted)
+
+
+def session_key_for_publish(grant: PublishAutomationGrant) -> dict[str, Any]:
+    """
+    The session key as feed-publish's /publish and /anchor take it: the signer's key
+    reference for a KMS grant, else the decrypted private key.
+    """
+    if grant.key_id:
+        return {
+            "sessionKey": {
+                "keyId": grant.key_id,
+                "address": grant.session_key_address,
+            },
+        }
+    return {"sessionKeyPrivateKey": decrypted_session_key(grant)}

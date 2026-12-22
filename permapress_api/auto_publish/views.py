@@ -40,9 +40,11 @@ from permapress_api.auto_publish.media_cache import load_media_blob
 from permapress_api.auto_publish.media_cache import store_media_blob
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
+from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import OwnerManagedAccount
 from permapress_api.auto_publish.models import SessionKeyRemoval
 from permapress_api.auto_publish.models import SupportRequest
+from permapress_api.auto_publish.notifications import REPUBLISH
 from permapress_api.auto_publish.notifications import SUPPORT_CHANGES
 from permapress_api.auto_publish.notifications import SUPPORT_REQUESTS
 from permapress_api.auto_publish.notifications import preferences_to_dict
@@ -54,11 +56,13 @@ from permapress_api.auto_publish.publish_when import empty_publish_when
 from permapress_api.auto_publish.publish_when import parse_publish_when
 from permapress_api.auto_publish.services import CheckRefusedError
 from permapress_api.auto_publish.services import RetryRefusedError
+from permapress_api.auto_publish.services import SupportRepublishRefusedError
 from permapress_api.auto_publish.services import cancel_run
 from permapress_api.auto_publish.services import check_now
 from permapress_api.auto_publish.services import dry_run_pipeline_item
 from permapress_api.auto_publish.services import feed_item_keys
 from permapress_api.auto_publish.services import has_run_in_flight
+from permapress_api.auto_publish.services import mapping_changed
 from permapress_api.auto_publish.services import missing_required
 from permapress_api.auto_publish.services import parse_unassigned_author
 from permapress_api.auto_publish.services import pipeline_mapping_document
@@ -68,6 +72,7 @@ from permapress_api.auto_publish.services import retry_run
 from permapress_api.auto_publish.services import run_to_dict
 from permapress_api.auto_publish.services import set_author_entries
 from permapress_api.auto_publish.services import validate_mapping_document
+from permapress_api.auto_publish.site_migration.control import pause_on_pipeline
 from permapress_api.auto_publish.support import Actor
 from permapress_api.auto_publish.support import InvalidSupportAccessError
 from permapress_api.auto_publish.support import SupportTokenError
@@ -229,26 +234,40 @@ def _owned_pipeline(
     return pipeline, None
 
 
+def _feed_url(data: dict[str, Any], *, enabled: bool) -> tuple[str, Response | None]:
+    """The feed address. Blank only while off: a Re-publish of a site with no feed
+    keeps its map on a pipeline with no feed address."""
+    feed_url = data.get("feedUrl")
+    if not isinstance(feed_url, str):
+        return "", Response(
+            {"error": "Missing feedUrl"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if enabled and not feed_url.strip():
+        return "", Response(
+            {"error": "Add a feed address to turn Auto-publish on."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return feed_url, None
+
+
 def _write_fields(
     request: Request,
 ) -> tuple[dict[str, Any] | None, Response | None]:
     data = request.data if isinstance(request.data, dict) else {}
-    feed_url = data.get("feedUrl")
     enabled = data.get("enabled", False)
     mapping_raw = data.get("mappingDocument")
-    if not isinstance(feed_url, str) or not feed_url.strip():
-        return None, Response(
-            {"error": "Missing feedUrl"},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+    if not isinstance(enabled, bool):
+        enabled = bool(enabled)
+    feed_url, feed_err = _feed_url(data, enabled=enabled)
+    if feed_err:
+        return None, feed_err
     mapping_document = _valid_mapping_document(mapping_raw)
     if mapping_document is None:
         return None, Response(
             {"error": "Invalid mappingDocument"},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if not isinstance(enabled, bool):
-        enabled = bool(enabled)
     # An absent publishWhen is None: create stores empty, update keeps what is stored.
     # A PUT that omits it must not clear the author's When (pausing once did).
     publish_raw = data.get("publishWhen")
@@ -345,6 +364,14 @@ def _baseline_or_refuse(feed_url: str) -> tuple[list[str] | None, Response | Non
         )
 
 
+# A Re-publish in these states no longer needs its pipeline.
+MIGRATION_FINISHED = (
+    Migration.Status.DONE,
+    Migration.Status.CANCELLED,
+    Migration.Status.FAILED,
+)
+
+
 class FeedPipelineListView(APIView):
     """List or create feed pipelines owned by the JWT wallet."""
 
@@ -424,6 +451,7 @@ class FeedPipelineListView(APIView):
             "publication_name": fields["publication_name"] or "",
             "feed_url": fields["feed_url"],
             "mapping_document": fields["mapping_document"],
+            "mapping_updated_at": now,
             "publish_when": (
                 fields["publish_when"]
                 if fields["publish_when"] is not None
@@ -474,7 +502,7 @@ class FeedPipelineDetailView(APIView):
         assert pipeline is not None
         return Response(pipeline_to_dict(pipeline))
 
-    def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911
+    def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911, PLR0912
         actor, err = _actor_from_request(request)
         if err:
             return err
@@ -530,8 +558,14 @@ class FeedPipelineDetailView(APIView):
             pipeline.baseline_item_keys = keys
 
         now = timezone.now()
+        map_edit = mapping_changed(
+            pipeline.mapping_document,
+            fields["mapping_document"],
+        )
         pipeline.feed_url = fields["feed_url"]
         pipeline.mapping_document = fields["mapping_document"]
+        if map_edit:
+            pipeline.mapping_updated_at = now
         if fields["publish_when"] is not None:
             pipeline.publish_when = fields["publish_when"]
         _set_unassigned_author(pipeline, fields["unassigned"])
@@ -543,7 +577,12 @@ class FeedPipelineDetailView(APIView):
             pipeline.turned_off_at = None
         pipeline.enabled = fields["enabled"]
         pipeline.last_error = ""
-        pipeline.save()
+        with transaction.atomic():
+            pipeline.save()
+            if map_edit:
+                # Posts already started finish under the map they were mapped with;
+                # resume needs a test of the new one.
+                pause_on_pipeline(pipeline, Migration.PausedReason.MAP_CHANGED)
         record_support_change(pipeline, actor, before=before)
         return Response(pipeline_to_dict(pipeline))
 
@@ -572,6 +611,13 @@ class FeedPipelineDetailView(APIView):
                     {"error": "A post is publishing. Try again when it finishes."},
                     status=status.HTTP_409_CONFLICT,
                 )
+            migrations = Migration.objects.filter(pipeline=locked)
+            if migrations.exclude(status__in=MIGRATION_FINISHED).exists():
+                return Response(
+                    {"error": "A Re-publish is using this feed. Cancel it first."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            migrations.update(pipeline=None)
             locked.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1004,6 +1050,15 @@ class FeedRunRetryView(APIView):
                 {"error": "Run not found"},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        if actor.is_support and run.migration_id:
+            # Try again publishes the author's archive under their name: theirs alone.
+            return Response(
+                {
+                    "error": "Support can't try a Re-publish post again.",
+                    "code": "support_republish",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             run = retry_run(run)
         except RetryRefusedError as exc:
@@ -1074,7 +1129,16 @@ class FeedPipelineReleaseView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            runs = release_held_author(pipeline, held_author)
+            runs = release_held_author(
+                pipeline,
+                held_author,
+                include_migration_runs=not actor.is_support,
+            )
+        except SupportRepublishRefusedError as exc:
+            return Response(
+                {"error": str(exc), "code": "support_republish"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         except RetryRefusedError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
         record_support_retry(pipeline, actor, runs)
@@ -1469,6 +1533,7 @@ class NotificationsView(APIView):
         for name, kind in (
             ("supportChanges", SUPPORT_CHANGES),
             ("supportRequests", SUPPORT_REQUESTS),
+            ("republish", REPUBLISH),
         ):
             if name not in data:
                 continue

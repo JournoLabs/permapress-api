@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createHandler } from '../src/index.js'
+import { createHandler, parseSiteHosts } from '../src/index.js'
 import { hueFor, joinNames, pngFor, renderArticle, renderAtom, renderRss } from '../src/render.js'
 import { authorsOf, createStore, mockAuthor, SEED_ITEM_COUNT } from '../src/store.js'
 
@@ -286,4 +286,104 @@ test('HTTP: with autocreate off, public reads 404 until a control route creates 
     },
     { autocreate: false },
   )
+})
+
+// --- Sites (archive migration) ---
+
+async function withSites(fn, { statePath } = {}) {
+  const store = createStore({ statePath })
+  const handle = createHandler({ store, baseUrl: BASE, sites: { 'ghost.test': 'ghost' } })
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      res.writeHead(err.statusCode ?? 500)
+      res.end(err.message)
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  /** fetch can't set Host, so requests go through node:http. */
+  const request = (path, { method = 'GET', body, host = 'ghost.test' } = {}) =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: host ? { Host: host } : {} }, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }))
+      })
+      req.on('error', reject)
+      req.end(body ? JSON.stringify(body) : undefined)
+    })
+  try {
+    await fn(request)
+  } finally {
+    server.close()
+  }
+}
+
+test('sites: an unset site serves the default forty posts', async () => {
+  await withSites(async (request) => {
+    const truth = JSON.parse((await request('/_truth.json')).text)
+    assert.equal(truth.profile, 'ghost')
+    assert.equal(truth.posts.filter((p) => p.kind === 'post').length, 40)
+    const post = truth.posts[0]
+    assert.equal(post.url, post.canonicalUrl)
+    assert.ok(post.url.startsWith('https://ghost.test/'))
+    assert.equal((await request(new URL(post.url).pathname)).status, 200)
+  })
+})
+
+test('sites: control sets the config; truth lists redirects and copies as aliases', async () => {
+  await withSites(async (request) => {
+    const set = await request('/_control/site', {
+      method: 'POST',
+      body: { posts: 12, defects: { redirects: 1, duplicateCanonical: 1 } },
+    })
+    assert.equal(set.status, 200)
+    const truth = JSON.parse((await request('/_truth.json')).text)
+    assert.equal(truth.posts.filter((p) => p.kind === 'post').length, 12)
+    const moved = truth.posts.find((p) => p.aliases.some((a) => a.includes('/old/')))
+    const old = moved.aliases.find((a) => a.includes('/old/'))
+    const res = await request(new URL(old).pathname)
+    assert.equal(res.status, 301)
+    assert.equal(res.headers.location, moved.url)
+    assert.ok(truth.posts.some((p) => p.aliases.some((a) => a.endsWith('-copy/'))))
+
+    assert.equal((await request('/_control/site', { method: 'POST', body: { posts: 9999 } })).status, 400)
+    const reset = JSON.parse((await request('/_control/reset', { method: 'POST' })).text)
+    assert.equal(reset.posts, 40)
+  })
+})
+
+test('sites: every nth request is rate limited', async () => {
+  await withSites(async (request) => {
+    await request('/_control/site', { method: 'POST', body: { defects: { rateLimitEvery: 3 } } })
+    assert.equal((await request('/')).status, 200)
+    assert.equal((await request('/')).status, 200)
+    const third = await request('/')
+    assert.equal(third.status, 429)
+    assert.equal(third.headers['retry-after'], '1')
+  })
+})
+
+test('sites: the config survives a restart', async () => {
+  const statePath = join(mkdtempSync(join(tmpdir(), 'feed-fixture-')), 'state.json')
+  await withSites(async (request) => {
+    await request('/_control/site', { method: 'POST', body: { posts: 7 } })
+  }, { statePath })
+  await withSites(async (request) => {
+    const truth = JSON.parse((await request('/_truth.json')).text)
+    assert.equal(truth.posts.length, 7)
+  }, { statePath })
+})
+
+test('sites: feeds are not served on a site host, and still are without one', async () => {
+  await withSites(async (request) => {
+    assert.equal((await request('/feeds/demo.xml')).status, 404)
+    assert.equal((await request('/feeds/demo.xml', { host: 'fixtures.test' })).status, 200)
+  })
+})
+
+test('sites: FEED_FIXTURE_SITES parses into hosts', () => {
+  assert.deepEqual(parseSiteHosts('ghost=a.test, substack=b.test'), { 'a.test': 'ghost', 'b.test': 'substack' })
+  assert.deepEqual(parseSiteHosts(undefined), {})
+  assert.throws(() => parseSiteHosts('medium=c.test'), /medium/)
 })
