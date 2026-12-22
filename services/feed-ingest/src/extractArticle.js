@@ -368,6 +368,54 @@ function populateRelativeUrls(domain, html) {
  * @param {string} url
  * @returns {{ processedHtml: string, metadata: { title?: string, summary?: string, featuredImageUrl?: string, siteName?: string, datePublished?: string, ogType?: string, jsonLdTypes: string[], icons: Array<{ url: string, sizes?: string }>, manifestUrl?: string } }}
  */
+/** The block of the article with the most paragraphs: the post's text. */
+function textBlockOf(article) {
+  let block = null
+  let most = 0
+  for (const el of article.querySelectorAll('*')) {
+    const n = [...el.children].filter((c) => c.tagName === 'P').length
+    if (n > most) {
+      most = n
+      block = el
+    }
+  }
+  return block
+}
+
+/**
+ * `<figure>`s in the page's one `<article>` outside its text block, as clean markup,
+ * split by whether they come before or after it. A figure keeps its caption when it
+ * has one; one without stays `<figure><img></figure>`.
+ */
+function strayFigures(doc, Node) {
+  const none = { before: [], after: [] }
+  const articles = doc.querySelectorAll('article')
+  if (articles.length !== 1) return none
+  const block = textBlockOf(articles[0])
+  if (!block) return none
+  const out = { before: [], after: [] }
+  for (const figure of articles[0].querySelectorAll('figure')) {
+    if (block.contains(figure) || figure.contains(block)) continue
+    const img = figure.querySelector('img[src]')
+    const src = img?.src
+    if (!src || !/^https?:/i.test(src)) continue
+    const caption = figure.querySelector('figcaption')?.textContent?.trim()
+    const html = `<figure><img src="${escapeHtmlText(src)}" alt="${escapeHtmlText(img.getAttribute('alt') ?? '')}">${
+      caption ? `<figcaption>${escapeHtmlText(caption)}</figcaption>` : ''
+    }</figure>`
+    const before = block.compareDocumentPosition(figure) & Node.DOCUMENT_POSITION_PRECEDING
+    out[before ? 'before' : 'after'].push({ src, html })
+  }
+  return out
+}
+
+function withStrayFigures(html, stray) {
+  const missing = (f) => !html.includes(f.src) && !html.includes(escapeHtmlText(f.src))
+  const before = stray.before.filter(missing).map((f) => f.html)
+  const after = stray.after.filter(missing).map((f) => f.html)
+  return [...before, html, ...after].join('')
+}
+
 export function processHtml(rawHtml, url) {
   const domain = new URL(url).hostname
   const htmlWithUrls = populateRelativeUrls(domain, rawHtml)
@@ -379,6 +427,8 @@ export function processHtml(rawHtml, url) {
   const metadata = extractPageMetadata(doc, url)
   // Capture JSON-LD before Readability mutates / strips the DOM.
   const jsonLd = extractJsonLdArticle(doc)
+  // And the article's figures that sit outside its text block, which Readability drops.
+  const stray = strayFigures(doc, Node)
 
   doc.querySelectorAll('aside').forEach((aside) => {
     const block = doc.createElement('blockquote')
@@ -406,7 +456,8 @@ export function processHtml(rawHtml, url) {
     metadata.summary = article.excerpt.trim()
   }
 
-  const processedHtml = flattenReadabilityContent(article.content, Node).trim()
+  const flattened = flattenReadabilityContent(article.content, Node).trim()
+  const processedHtml = flattened ? withStrayFigures(flattened, stray) : ''
   if (!processedHtml) {
     const fallback = fallbackHtmlFromArticleBody(jsonLd)
     if (fallback) {

@@ -8,6 +8,7 @@ from permapress_api.auto_publish.site_migration.views import MigrationDetailView
 from permapress_api.auto_publish.site_migration.views import MigrationListView
 from permapress_api.auto_publish.site_migration.views import MigrationPauseView
 from permapress_api.auto_publish.site_migration.views import MigrationResumeView
+from permapress_api.auto_publish.site_migration.views import MigrationSampleView
 from permapress_api.auto_publish.site_migration.views import MigrationSelectionView
 from permapress_api.auto_publish.site_migration.views import MigrationSourcesView
 from permapress_api.auto_publish.site_migration.views import MigrationTestsView
@@ -40,6 +41,11 @@ urlpatterns = [
         "api/migrations/<int:migration_id>/test",
         MigrationTestView.as_view(),
         name="migrations-test",
+    ),
+    path(
+        "api/migrations/<int:migration_id>/sample",
+        MigrationSampleView.as_view(),
+        name="migrations-sample",
     ),
     path(
         "api/migrations/<int:migration_id>/tests",

@@ -319,3 +319,16 @@ def test_read_gas_asks_feed_publish():
     assert sent[0]["path"] == "/gas"
     assert sent[0]["nonceKey"] == "run:1:1"
     assert sent[0]["fromBlock"] == 7  # noqa: PLR2004
+
+
+def test_report_labels_bytes_as_a_lower_bound(ready_migration):
+    from permapress_api.auto_publish.management.commands.migration_report import _cost  # noqa: PLC0415
+
+    m = ready_migration
+    only(m, "post-1")
+    sealed_run(m, "post-1", gas=500, bytes_=1000)
+    cost = build_report(m, None, None)["cost"]
+    # Seed reports no upload size yet: what feed-publish sent is all it knows.
+    assert cost["bytesUploadedIsLowerBound"] is True
+    printed = "\n".join(_cost(cost))
+    assert "bytes sent (lower bound)" in printed

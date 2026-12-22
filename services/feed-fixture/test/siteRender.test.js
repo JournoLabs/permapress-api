@@ -190,3 +190,23 @@ test('wordpress serves its REST API, paged, with totals, and names it in the hea
   assert.equal(get(s, '/wp-json/wp/v2/posts?page=99').status, 400)
   assert.equal(get(site('ghost'), '/wp-json/wp/v2/posts'), null)
 })
+
+test('a plain paywalled post renders one of the three signals', () => {
+  const site = buildSite('plain.test', normalizeSiteConfig('plain', { posts: 30, defects: { paywalled: 0.3 } }))
+  const paid = site.posts.filter((p) => p.access === 'paywalled')
+  assert.deepEqual(
+    paid.slice(0, 3).map((p) => p.accessSignal),
+    ['subscribe-end', 'isAccessibleForFree', 'content-tier'],
+  )
+  const marks = {
+    'subscribe-end': '<div class="gate"><p>Subscribe to keep reading.</p>',
+    isAccessibleForFree: '"isAccessibleForFree":false',
+    'content-tier': '<meta property="article:content_tier" content="locked">',
+  }
+  for (const post of paid) {
+    const { body } = renderSite(site, 'https://plain.test', new URL(postUrl(site, post, 'https://plain.test')).pathname, new URLSearchParams())
+    for (const [signal, mark] of Object.entries(marks)) {
+      assert.equal(body.includes(mark), signal === post.accessSignal, `${post.slug} ${signal}`)
+    }
+  }
+})

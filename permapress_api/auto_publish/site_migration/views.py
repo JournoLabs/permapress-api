@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from typing import Any
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count
 from django.db.models import F
@@ -37,7 +38,11 @@ from permapress_api.auto_publish.site_migration import approval
 from permapress_api.auto_publish.site_migration import control
 from permapress_api.auto_publish.site_migration import discovery
 from permapress_api.auto_publish.site_migration import trial
+from permapress_api.auto_publish.site_migration.extract import ExtractFailedError
+from permapress_api.auto_publish.site_migration.extract import migration_raw_item
+from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.inspect import candidate_raw_item
 from permapress_api.auto_publish.site_migration.inspect import held_name
 from permapress_api.auto_publish.site_migration.inspect import refresh_when
 from permapress_api.auto_publish.site_migration.linkback import issue_phrase
@@ -671,7 +676,81 @@ class MigrationTestView(MigrationView):
                 f"{site} asked us to wait. Try again in a minute.",
                 status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        return Response({"run": run_to_dict(run), "bag": bag, "missing": missing})
+        return Response(
+            {
+                "run": run_to_dict(run),
+                "bag": bag,
+                "missing": missing,
+                "rawItem": run.raw_item,
+            },
+        )
+
+
+SAMPLE_CACHE_S = 10 * 60
+# A sample is a found post as Setup reads it: there are none before Inspect ends.
+SAMPLE_REFUSED = (
+    Migration.Status.VERIFYING,
+    Migration.Status.DISCOVERING,
+    Migration.Status.INSPECTING,
+)
+
+
+# Approving a post doesn't take it out of Setup's samples, so indices hold as posts
+# publish. The app's sampleIndexOf (republishView.ts) reads the same states and order.
+SAMPLE_STATES = (State.INSPECTED, State.APPROVED, State.QUEUED)
+
+
+def sample_cache_key(candidate_id: int) -> str:
+    return f"migration:sample:{candidate_id}"
+
+
+class MigrationSampleView(MigrationView):
+    """A found post as a feed item, for Setup when the pipeline has no feed."""
+
+    def get(self, request: Request, migration_id: int) -> Response:
+        m, err = self.owned(request, migration_id)
+        if err:
+            return err
+        assert m is not None
+        raw_index = request.query_params.get("index") or "0"
+        if not raw_index.isdigit():
+            return _error("index is a number", status.HTTP_400_BAD_REQUEST)
+        if m.status in SAMPLE_REFUSED:
+            return _error(
+                "Posts can be read once every page has been read.",
+                status.HTTP_409_CONFLICT,
+            )
+        rows = m.candidates.filter(state__in=SAMPLE_STATES).order_by(
+            F("date_published").desc(nulls_last=True),
+            "pk",
+        )
+        count = rows.count()
+        if count == 0:
+            return _error("No posts found to read.", status.HTTP_404_NOT_FOUND)
+        index = min(int(raw_index), count - 1)
+        candidate = rows[index]
+        key = sample_cache_key(candidate.pk)
+        raw = cache.get(key)
+        if raw is None:
+            try:
+                raw, _ = migration_raw_item(candidate, Fetcher())
+            except ExtractFailedError:
+                # The fields Inspect read, without a body: Setup still shapes them.
+                raw = candidate_raw_item(candidate)
+            except HostBusyError:
+                return _error(
+                    f"{site_label(m.scope)} asked us to wait. Try again in a minute.",
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            cache.set(key, raw, timeout=SAMPLE_CACHE_S)
+        return Response(
+            {
+                "rawItem": raw,
+                "candidateId": candidate.pk,
+                "index": index,
+                "count": count,
+            },
+        )
 
 
 class MigrationTestsView(MigrationView):

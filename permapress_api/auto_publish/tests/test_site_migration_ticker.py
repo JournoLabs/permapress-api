@@ -500,3 +500,89 @@ def test_the_task_runs_a_tick():
     with mock.patch.object(ticker, "tick", return_value=None) as tick:
         feed_migration_queue()
     tick.assert_called_once_with()
+
+
+# --- A run a dead worker left (plan 4, Task 2) -----------------------------------
+
+
+def stale_run(m, slug, status, settings) -> FeedItemRun:
+    """A Re-publish run that last moved before the window, its candidate queued."""
+    settings.FEED_PUBLISH_TIMEOUT_SECONDS = 60
+    stale = timezone.now() - timedelta(seconds=60 + ticker.IN_FLIGHT_GRACE_SECONDS + 5)
+    c = cand(m, slug)
+    run = FeedItemRun.objects.create(
+        pipeline=m.pipeline,
+        migration=m,
+        item_key=c.canonical_url,
+        status=status,
+    )
+    FeedItemRun.objects.filter(pk=run.pk).update(
+        created_at=stale,
+        queued_at=stale if status != Status.DETECTED else None,
+        publishing_at=stale if status == Status.PUBLISHING else None,
+    )
+    MigrationCandidate.objects.filter(pk=c.pk).update(state=State.QUEUED, run=run)
+    Migration.objects.filter(pk=m.pk).update(status=Migration.Status.RUNNING)
+    m.refresh_from_db()
+    run.refresh_from_db()
+    return run
+
+
+def test_a_stalled_detected_run_fails_and_the_republish_finishes(m, settings):
+    run = stale_run(m, "post-1", Status.DETECTED, settings)
+    with mock.patch.object(ticker, "schedule_republish_email"):
+        ticker.tick()
+    run.refresh_from_db()
+    assert run.status == Status.FAILED
+    assert run.error == ticker.STALLED
+    m.refresh_from_db()
+    assert m.status == Migration.Status.DONE
+    assert progress(m)["didntPublish"] == 1
+
+
+def test_a_stalled_publishing_run_is_left_alone(m, settings):
+    run = stale_run(m, "post-1", Status.PUBLISHING, settings)
+    assert ticker.settle_stalled(m) == 0
+    ticker.tick()
+    run.refresh_from_db()
+    assert run.status == Status.PUBLISHING
+    m.refresh_from_db()
+    assert m.status == Migration.Status.RUNNING
+
+
+def test_a_run_inside_the_window_still_holds_it_open(m):
+    c = cand(m, "post-1")
+    run = FeedItemRun.objects.create(
+        pipeline=m.pipeline,
+        migration=m,
+        item_key=c.canonical_url,
+        status=Status.MAPPED,
+    )
+    MigrationCandidate.objects.filter(pk=c.pk).update(state=State.QUEUED, run=run)
+    Migration.objects.filter(pk=m.pk).update(status=Migration.Status.RUNNING)
+    m.refresh_from_db()
+    assert ticker.settle_stalled(m) == 0
+    assert not ticker.finish_if_done(m)
+    run.refresh_from_db()
+    assert run.status == Status.MAPPED
+
+
+def test_try_again_accepts_a_stalled_detected_run(m, settings, mapped):
+    from permapress_api.auto_publish.services import retry_run  # noqa: PLC0415
+
+    run = stale_run(m, "post-1", Status.MAPPED, settings)
+    run = retry_run(run)
+    assert run.status == Status.DETECTED
+    mapped.assert_called_once_with(run.pk)
+    # Stamped as moved: the next tick doesn't fail it before the worker maps it.
+    assert ticker.settle_stalled(m) == 0
+    run.refresh_from_db()
+    assert run.status == Status.DETECTED
+
+
+def test_a_try_again_of_an_old_failed_run_is_not_failed_as_stalled(m, settings, mapped):
+    from permapress_api.auto_publish.services import retry_run  # noqa: PLC0415
+
+    run = stale_run(m, "post-1", Status.FAILED, settings)
+    retry_run(run)
+    assert ticker.settle_stalled(m) == 0

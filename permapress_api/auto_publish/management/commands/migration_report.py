@@ -81,7 +81,13 @@ def _time(t: dict[str, Any]) -> list[str]:
 def _cost(c: dict[str, Any]) -> list[str]:
     return [
         row("sealed posts", c["totals"]["posts"]),
-        row("bytes", c["totals"]["bytes"], f"per post {_value(c['perPost']['bytes'])}"),
+        row(
+            "bytes sent (lower bound)"
+            if c.get("bytesUploadedIsLowerBound")
+            else "bytes",
+            c["totals"]["bytes"],
+            f"per post {_value(c['perPost']['bytes'])}",
+        ),
         row("gas", c["totals"]["gas"], f"per post {_value(c['perPost']['gas'])}"),
         row("gas missing", c["gasMissing"]),
     ]
