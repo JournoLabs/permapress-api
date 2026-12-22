@@ -220,8 +220,9 @@ SENTRY_DSN = env("SENTRY_DSN")
 SENTRY_LOG_LEVEL = env.int("DJANGO_SENTRY_LOG_LEVEL", logging.INFO)
 
 sentry_logging = LoggingIntegration(
-    level=SENTRY_LOG_LEVEL,  # Capture info and above as breadcrumbs
+    breadcrumb_level=SENTRY_LOG_LEVEL,  # Capture info and above as breadcrumbs
     event_level=logging.ERROR,  # Send errors as events
+    level=None,  # Don't send log lines to Sentry Logs
 )
 integrations = [
     sentry_logging,
@@ -229,9 +230,33 @@ integrations = [
     CeleryIntegration(),
     RedisIntegration(),
 ]
+# sentry-sdk 3 collects user identity, request bodies and cookies by default and no longer
+# scrubs local variables in stack frames. Requests here carry wallet JWTs and signatures, so
+# collect only what an error needs. Names that look like secrets (token, key, auth, session
+# and the rest of the SDK's list) are filtered wherever a denylist applies.
+_SENTRY_DENYLIST = {
+    "mode": "denylist",
+    "terms": ["forwarded", "-ip", "remote-", "via", "-user", "cookie", "signature"],
+}
+SENTRY_DATA_COLLECTION = {
+    "user_info": False,
+    "http_bodies": [],
+    "cookies": {"mode": "off"},
+    "http_headers": {"request": _SENTRY_DENYLIST},
+    "url_query_params": _SENTRY_DENYLIST,
+    "stack_frame_variables": {
+        "mode": "denylist",
+        "terms": ["cookie", "signature", "credential"],
+    },
+    "database_query_data": False,
+    "queues": False,
+}
 sentry_sdk.init(
     dsn=SENTRY_DSN,
     integrations=integrations,
+    data_collection=SENTRY_DATA_COLLECTION,
+    # On by default since 3.0; it would regroup existing issues raised from log messages.
+    attach_stacktrace=False,
     environment=env("SENTRY_ENVIRONMENT", default="production"),
     traces_sample_rate=env.float("SENTRY_TRACES_SAMPLE_RATE", default=0.0),
 )

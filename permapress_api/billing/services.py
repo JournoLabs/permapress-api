@@ -305,7 +305,7 @@ def create_handle_checkout_session(
         "payment_intent_data": {"metadata": metadata},
         # Cards (and the wallets that pay by card) settle before Checkout returns. A
         # delayed method would complete the session unpaid and never claim.
-        "payment_method_types": ["card"],
+        "allowed_payment_method_types": ["card"],
     }
     return _create_checkout(wallet, params)
 
