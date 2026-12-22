@@ -95,6 +95,7 @@ other rule stops it as `signer_refused` until admin's *Try the preserved copy ag
 | `EnvSpendPerHour` | `1000000000000000000` | wei |
 | `MaxParts` | `8` | |
 | `AlarmEmail` | empty | no email when empty |
+| `ReservedConcurrency` | `0` | concurrent runs reserved for the function; 0 reserves none |
 
 The per-UserOp defaults are ten times the largest of the nine UserOps session keys signed on OP
 Sepolia up to November 2026, and the budgets are set where no publish reaches them. They are the
@@ -131,15 +132,23 @@ env PORT=1990 node services/key-signer/test/localServer.js
 ## Deploy
 
 A person deploys it, once per environment, from this folder, with credentials for the signer's AWS
-account (not the API's):
+account (not the API's). It needs the AWS CLI and the SAM CLI:
 
 ```bash
-sam build; and sam deploy --guided --stack-name key-signer-staging --parameter-overrides Environment=staging AlarmEmail=<address>
+sam build; and sam deploy --stack-name key-signer-staging --region <region> --resolve-s3 --capabilities CAPABILITY_NAMED_IAM --confirm-changeset --parameter-overrides Environment=staging AlarmEmail=<address>
 ```
+
+`CAPABILITY_NAMED_IAM` is there because the stack names its IAM users; `sam deploy --guided` offers
+only `CAPABILITY_IAM` by default, which fails. `--guided` can also write the parameters, the alarm
+address included, to `samconfig.toml`, which is gitignored.
+
+`ReservedConcurrency` is 0 (none reserved) because a new AWS account's concurrency quota is too low
+to reserve any. The account's quota limits the function until then. Set it to 20 once the account's
+quota is at least 120.
 
 The stack makes the function and its URL, the DynamoDB table (kept if the stack is deleted), and two
 IAM users with no access keys: `key-signer-create-<env>` for Django and `key-signer-sign-<env>` for
-feed-publish, each allowed only `lambda:InvokeFunctionUrl` on this function. The function's role
+feed-publish, each allowed only to call this function through its URL. The function's role
 may use only KMS keys tagged `app=permapress-key-signer` for its environment. Then make one access
 key per user:
 
@@ -165,17 +174,17 @@ With `KEY_SIGNER_URL` unset, Django keeps making local session keys, encrypted w
 
 ### Updating a stack
 
-An update runs from this folder with the stack's own name and environment:
+An update runs from this folder with the stack's own name, region and environment:
 
 ```bash
-sam build; and sam deploy --stack-name key-signer-staging --parameter-overrides Environment=staging
+sam build; and sam deploy --stack-name key-signer-staging --region <region> --resolve-s3 --capabilities CAPABILITY_NAMED_IAM --confirm-changeset --parameter-overrides Environment=staging
 ```
 
-Name every parameter that should differ from its default in `--parameter-overrides`, on every
-update. To move staging to enforce with the report week's numbers:
+A parameter left out of `--parameter-overrides` keeps the stack's current value, not the template's
+default, so a default changed in the template reaches an existing stack only when it is named. To move staging to enforce with the report week's numbers:
 
 ```bash
-sam build; and sam deploy --stack-name key-signer-staging --parameter-overrides Environment=staging PolicyMode=enforce MaxUserOpCost=<wei> KeySpendPerHour=<wei> EnvSpendPerHour=<wei>
+sam build; and sam deploy --stack-name key-signer-staging --region <region> --resolve-s3 --capabilities CAPABILITY_NAMED_IAM --confirm-changeset --parameter-overrides Environment=staging PolicyMode=enforce MaxUserOpCost=<wei> KeySpendPerHour=<wei> EnvSpendPerHour=<wei>
 ```
 
 A paymaster move shows up as `policy_paymaster` (would-be) refusals; add the new address to
