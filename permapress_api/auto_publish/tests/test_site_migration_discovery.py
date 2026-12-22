@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import math
-import xml.etree.ElementTree as ET
 from unittest import mock
 
 import pytest
@@ -25,34 +24,7 @@ from permapress_api.auto_publish.tests.fake_site import Page
 
 PROFILES = ["ghost", "substack", "wordpress", "plain"]
 
-pytestmark = pytest.mark.django_db
-
-
-def parse_feed(xml: str) -> list[dict]:
-    """Stands in for feed-ingest /parse: item links, RSS or Atom."""
-    root = ET.fromstring(xml)  # noqa: S314 -- the tests' own fixture XML
-    items = []
-    for el in root.iter():
-        tag = el.tag.rsplit("}", 1)[-1]
-        if tag not in ("item", "entry"):
-            continue
-        link = ""
-        for child in el:
-            name = child.tag.rsplit("}", 1)[-1]
-            if name == "link":
-                link = child.get("href") or (child.text or "")
-        items.append({"link": link.strip()})
-    return items
-
-
-@pytest.fixture(autouse=True)
-def _feed_parser():
-    with mock.patch.object(
-        discovery.ingest_client,
-        "parse_feed_xml",
-        side_effect=parse_feed,
-    ):
-        yield
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("feed_parser")]
 
 
 def make_migration(base: str, **kw) -> Migration:
