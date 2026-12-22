@@ -13,6 +13,13 @@ Parameters:
     Default: 600
     MinValue: 1
     Description: Signatures each key may make per clock hour before /sign answers 429.
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Concurrent runs kept for, and allowed to, this function; 0 sets none. A new AWS account's
+      concurrency quota is too low to reserve any, and a value it can't cover fails the deploy.
   # The UserOp policy (permapress 0319). Defaults are staging's starting values for the report
   # week: the largest of the nine UserOps on chain times ten for each per-UserOp cap, and budgets
   # no publish reaches. The week's log replaces them before PolicyMode=enforce.
@@ -88,6 +95,7 @@ Parameters:
 
 Conditions:
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+  HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
 
 Resources:
   SignerTable:
@@ -144,6 +152,14 @@ Resources:
             Condition:
               StringEquals:
                 lambda:FunctionUrlAuthType: AWS_IAM
+          # Function URLs made since October 2025 need this action too. The condition must stay:
+          # a direct Invoke chooses its own event, so a caller could name any ARN as its own.
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !GetAtt SignerFunction.Arn
+            Condition:
+              Bool:
+                lambda:InvokedViaFunctionUrl: 'true'
 
   SignerLogGroup:
     Type: AWS::Logs::LogGroup
@@ -161,8 +177,8 @@ Resources:
       Architectures: [arm64]
       MemorySize: 256
       Timeout: 10
-      # Bounds what a flood of signed requests can run up.
-      ReservedConcurrentExecutions: 20
+      # Bounds what a flood of signed requests can run up. Unset, the account's quota does.
+      ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
       LoggingConfig:
         LogGroup: !Ref SignerLogGroup
       FunctionUrlConfig:

@@ -114,6 +114,10 @@ build/Release
 
 # Dependency directories
 node_modules/
+
+# sam build output and saved deploy parameters (services/key-signer)
+.aws-sam/
+samconfig.toml
 jspm_packages/
 
 # Typescript v1 declaration files
