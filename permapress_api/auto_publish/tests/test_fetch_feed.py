@@ -51,7 +51,7 @@ def test_the_feed_host_is_only_named_in_the_body(sidecar) -> None:
 def test_a_refusal_carries_its_reason(sidecar, code: int) -> None:
     sidecar.answer = httpx.Response(code, json={"error": "URL host is not allowed"})
     with pytest.raises(FetchRefusedError, match="URL host is not allowed"):
-        fetch_feed_xml("http://169.254.169.254/")
+        fetch_feed_xml("http://10.0.0.1/")
 
 
 def test_the_feeds_own_status_is_kept(sidecar) -> None:

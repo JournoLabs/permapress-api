@@ -25,9 +25,9 @@ Feed URL for the app: **`https://fixtures.local.permapress.xyz/feeds/demo.xml`**
   Locally they trust mkcert through `.local-ssl/ca-bundle.pem` (`SSL_CERT_FILE`) and
   `.local-ssl/rootCA.pem` (`NODE_EXTRA_CA_CERTS`), written by `scripts/ensure_local_ssl.sh`.
 
-`http://localhost:1988` is a plain, unauthenticated fallback locally. Any feed name works:
-`/feeds/{name}.xml` is created on first read, except in production (below). Give each pipeline
-under test its own feed.
+Locally, `http://localhost:1988` serves the same pages over plain HTTP with no login, for a browser
+or `curl`; Auto-publish can't read a feed there. Any feed name works: `/feeds/{name}.xml` is created
+on first read, except in production (below). Give each pipeline under test its own feed.
 
 ## Who can reach what
 
@@ -149,7 +149,7 @@ items are dealt from the pool. `link-only` items have no author. `{}` goes back 
 | `just feeds-poll [pipeline id]` | `poll_pipeline` now; map and publish still go through Celery |
 | `just feeds-runs id` | Pipeline state and runs, re-printed on change |
 
-`timeout` waits 40s, longer than the 30s fetch timeout in Django.
+`timeout` waits 40s, longer than feed-ingest's 25s limit on a feed read.
 
 ## HTTP
 
