@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Runs each Node sidecar's tests: `npm ci` (when the sidecar has a lockfile) then `npm test`.
-# Stops at the first sidecar that fails and names it. CI's `sidecars` job runs this, and
-# scripts/promote requires that job, so feed-ingest's SSRF vectors (shared with fetch_text.py)
-# are checked on both sides before production.
+# Runs each Node sidecar's tests side by side: `npm ci` (when the sidecar has a lockfile) then
+# `npm test`. Prints a sidecar's output in one piece if it fails, and names every one that did. CI's
+# `sidecars` job runs this, and scripts/promote requires that job, so feed-ingest's SSRF vectors
+# (shared with fetch_text.py) are checked on both sides before production.
+#
+# `npm ci` is skipped where the last one this script ran still stands: same package.json, lockfile
+# and Node, and nothing installed by hand since. CI always installs; `CI=1` does the same here.
 #
 #   scripts/test-sidecars                # every sidecar
 #   scripts/test-sidecars feed-ingest    # only the ones named
@@ -13,20 +16,70 @@ SIDECARS=(feed-ingest feed-publish feed-fixture key-signer)
 if [[ $# -gt 0 ]]; then
   SIDECARS=("$@")
 fi
-
 for name in "${SIDECARS[@]}"; do
-  dir="${root}/services/${name}"
-  if [[ ! -f "${dir}/package.json" ]]; then
+  if [[ ! -f "${root}/services/${name}/package.json" ]]; then
     echo "test-sidecars: no sidecar at services/${name}" >&2
     exit 1
   fi
-  echo "== ${name}"
-  if [[ -f "${dir}/package-lock.json" ]]; then
-    (cd "${dir}" && npm ci --no-audit --no-fund --loglevel=error) \
-      || { echo "test-sidecars: npm ci failed in ${name}" >&2; exit 1; }
-  fi
-  (cd "${dir}" && npm test) \
-    || { echo "test-sidecars: ${name} tests failed" >&2; exit 1; }
 done
 
+# What an install came from. npm rewrites node_modules/.package-lock.json on every install or link,
+# so a change made by hand changes this too. `npm ci` deletes node_modules, and the stamp with it.
+STAMP=node_modules/.test-sidecars-stamp
+fingerprint() {
+  { node -p 'process.version + process.platform + process.arch' \
+    && cat package.json package-lock.json node_modules/.package-lock.json; } 2>/dev/null \
+    | git hash-object --stdin
+}
+
+run_sidecar() {
+  cd "${root}/services/$1"
+  if [[ -f package-lock.json ]]; then
+    if [[ -z "${CI:-}" && -f "${STAMP}" && "$(cat "${STAMP}")" == "$(fingerprint)" ]]; then
+      echo "npm ci skipped: node_modules matches the lockfile"
+    else
+      npm ci --no-audit --no-fund --loglevel=error || { echo "npm ci failed in $1"; return 1; }
+      fingerprint >"${STAMP}"
+    fi
+  fi
+  npm test
+}
+
+logs="$(mktemp -d)"
+pids=()
+# shellcheck disable=SC2329 # the trap calls it
+stop() {
+  kill "${pids[@]}" 2>/dev/null || true
+  exit 1
+}
+trap 'rm -rf "${logs}"' EXIT
+trap stop INT TERM HUP
+for name in "${SIDECARS[@]}"; do
+  # The seconds it took go beside the log.
+  (
+    started=${SECONDS}
+    status=0
+    run_sidecar "${name}" >"${logs}/${name}" 2>&1 || status=$?
+    echo $((SECONDS - started)) >"${logs}/${name}.seconds"
+    exit "${status}"
+  ) &
+  pids+=("$!")
+done
+
+failed=()
+for i in "${!SIDECARS[@]}"; do
+  name="${SIDECARS[$i]}"
+  if wait "${pids[$i]}"; then
+    echo "== ${name}: passed ($(cat "${logs}/${name}.seconds")s)"
+  else
+    echo "== ${name}: failed"
+    cat "${logs}/${name}"
+    failed+=("${name}")
+  fi
+done
+
+if [[ ${#failed[@]} -gt 0 ]]; then
+  echo "test-sidecars: tests failed in ${failed[*]}" >&2
+  exit 1
+fi
 echo "test-sidecars: all passed (${SIDECARS[*]})"

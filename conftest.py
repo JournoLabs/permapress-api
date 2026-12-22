@@ -10,10 +10,16 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import socket
 from pathlib import Path
 
 import pytest
+
+# The local stack points this at a bundle that exists only after `just up`. Without
+# it, httpx.Client() raises before it connects, so code that catches the error hides
+# an unmocked request from the guard below.
+os.environ.pop("SSL_CERT_FILE", None)
 
 ALLOWLIST = Path(__file__).parent / "tests" / "network_allowlist.json"
 

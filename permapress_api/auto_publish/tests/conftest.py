@@ -200,6 +200,18 @@ def fake_apply(*, raw_item, mapping_document, targets):
 
 
 @pytest.fixture
+def feed_parser():
+    """Stands in for feed-ingest /parse, which discovery reads feeds through."""
+    from permapress_api.auto_publish.tests.fake_site import parse_feed  # noqa: PLC0415
+
+    with mock.patch(
+        "permapress_api.auto_publish.ingest_client.parse_feed_xml",
+        side_effect=parse_feed,
+    ) as parse:
+        yield parse
+
+
+@pytest.fixture
 def sidecar():
     """The mapping sidecar, in process."""
     with mock.patch(

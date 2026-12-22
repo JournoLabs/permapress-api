@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
@@ -10,6 +11,23 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
 from permapress_api.auto_publish.site_migration.fetching import Fetched
+
+
+def parse_feed(xml: str) -> list[dict]:
+    """Stands in for feed-ingest /parse: item links, RSS or Atom."""
+    root = ET.fromstring(xml)  # noqa: S314 -- the tests' own fixture XML
+    items = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag not in ("item", "entry"):
+            continue
+        link = ""
+        for child in el:
+            name = child.tag.rsplit("}", 1)[-1]
+            if name == "link":
+                link = child.get("href") or (child.text or "")
+        items.append({"link": link.strip()})
+    return items
 
 
 @dataclass

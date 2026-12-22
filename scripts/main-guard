@@ -56,7 +56,8 @@ report() {
   local key=$1 title=$2 body=$3 titles
   titles=$(gh api --paginate "repos/$REPO/issues?labels=$LABEL&state=all&per_page=100" --jq '.[].title') \
     || fail "Couldn't list $LABEL issues."
-  if printf '%s\n' "$titles" | grep -qF "$key"; then
+  # Not a pipe: grep -q stops at the match, and under pipefail the writer's SIGPIPE would read as "no".
+  if grep -qF "$key" <<<"$titles"; then
     say "Already reported: $title"
     return 0
   fi

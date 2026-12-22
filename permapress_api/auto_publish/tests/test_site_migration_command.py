@@ -21,7 +21,7 @@ from permapress_api.auto_publish.tests.conftest import MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
 from permapress_api.auto_publish.tests.fake_site import FakeFetcher
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("feed_parser")]
 
 SITES = Path(__file__).parent / "fixtures" / "sites"
 
@@ -63,6 +63,8 @@ def test_the_dry_run_finds_every_truth_post_and_prints_counts(ghost):
     assert f"total {len(have)}" in out
     for entry in m.discovery_log:
         assert entry["source"] in out
+    feed = next(e for e in m.discovery_log if e["source"] == "feed-page")
+    assert feed["found"] > 0
     # The fake serves no Inspect data, so every candidate is unreadable here.
     assert f"unreadable {len(have)}" in out
 
