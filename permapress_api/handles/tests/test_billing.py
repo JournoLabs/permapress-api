@@ -80,7 +80,8 @@ def test_buying_opens_a_payment_checkout(client, priced, pages) -> None:
     }
     assert kw["metadata"] == meta
     assert kw["payment_intent_data"] == {"metadata": meta}
-    assert kw["payment_method_types"] == ["card"]
+    assert kw["allowed_payment_method_types"] == ["card"]
+    assert "payment_method_types" not in kw
 
 
 def test_buying_needs_no_premium(client, priced, pages) -> None:
