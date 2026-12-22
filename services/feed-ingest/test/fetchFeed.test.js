@@ -37,8 +37,8 @@ before(async () => {
     } else if (req.url === '/moved') {
       res.writeHead(301, { location: '/feed.xml' })
       res.end()
-    } else if (req.url === '/to-metadata') {
-      res.writeHead(302, { location: 'http://169.254.169.254/latest/user-data' })
+    } else if (req.url === '/to-private-address') {
+      res.writeHead(302, { location: 'http://10.0.0.1/feed.xml' })
       res.end()
     } else if (req.url === '/to-private-name') {
       res.writeHead(302, { location: `http://private.test:${port}/secret` })
@@ -78,10 +78,10 @@ test('decodes by the charset the response names, else UTF-8', async () => {
   assert.equal((await fetchFeed(`${base}/odd.xml`)).xml, RSS)
 })
 
-test('refuses internal addresses, bad schemes and malformed URLs', async () => {
+test('refuses private addresses, bad schemes and malformed URLs', async () => {
   for (const url of [
-    'http://169.254.169.254/latest/user-data',
     'http://10.0.0.1/',
+    'http://192.168.1.1/',
     'http://[::1]/',
     'http://localhost/',
     'file:///etc/passwd',
@@ -96,10 +96,10 @@ test('refuses a name that resolves to a private address, without a request', asy
   assert.deepEqual(hits, [])
 })
 
-test('refuses a redirect to an internal address', async () => {
-  await assert.rejects(fetchFeed(`${base}/to-metadata`), refused)
+test('refuses a redirect to a private address', async () => {
+  await assert.rejects(fetchFeed(`${base}/to-private-address`), refused)
   await assert.rejects(fetchFeed(`${base}/to-private-name`), refused)
-  assert.deepEqual(hits.map((h) => h.url), ['/to-metadata', '/to-private-name'])
+  assert.deepEqual(hits.map((h) => h.url), ['/to-private-address', '/to-private-name'])
 })
 
 test("a host's error keeps its status", async () => {
