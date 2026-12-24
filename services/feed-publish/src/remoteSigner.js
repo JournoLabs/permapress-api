@@ -190,21 +190,19 @@ export function signerClient({ url, region, credentials, fetch = globalThis.fetc
   }
 }
 
-let defaultClient = null
-
-/** The signer client from KEY_SIGNER_* env, or null when KEY_SIGNER_URL is unset. */
+/**
+ * The signer client from KEY_SIGNER_* env, or null when KEY_SIGNER_URL is unset. With the URL set,
+ * throws naming any other variable that is missing: a signature made without one can only be
+ * refused, which would read as an outage and tell the owner to try again.
+ */
 export function signerClientFromEnv(env = process.env) {
   const url = env.KEY_SIGNER_URL?.trim()
   if (!url) return null
-  defaultClient ??= signerClient({
-    url,
-    region: env.KEY_SIGNER_REGION?.trim() || 'us-east-1',
-    credentials: {
-      accessKeyId: env.KEY_SIGNER_SIGN_ACCESS_KEY_ID?.trim() ?? '',
-      secretAccessKey: env.KEY_SIGNER_SIGN_SECRET_ACCESS_KEY?.trim() ?? '',
-    },
-  })
-  return defaultClient
+  const names = ['KEY_SIGNER_REGION', 'KEY_SIGNER_SIGN_ACCESS_KEY_ID', 'KEY_SIGNER_SIGN_SECRET_ACCESS_KEY']
+  const [region, accessKeyId, secretAccessKey] = names.map((name) => env[name]?.trim())
+  const missing = names.filter((name) => !env[name]?.trim())
+  if (missing.length) throw new Error(`KEY_SIGNER_URL is set but ${missing.join(', ')} is unset`)
+  return signerClient({ url, region, credentials: { accessKeyId, secretAccessKey } })
 }
 
 /**

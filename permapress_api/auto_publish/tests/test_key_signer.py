@@ -18,6 +18,8 @@ import pytest
 from django.conf import settings
 from django.test import override_settings
 from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient
 
 from permapress_api.auto_publish import key_signer
 from permapress_api.auto_publish.crypto_utils import encrypt_private_key
@@ -25,6 +27,9 @@ from permapress_api.auto_publish.grants import prepare_grant
 from permapress_api.auto_publish.grants import session_key_for_publish
 from permapress_api.auto_publish.models import PublishAutomationGrant
 from permapress_api.auto_publish.publish_client import publish_property_bag
+from permapress_api.auto_publish.views import PREPARE_SIGNER_ERROR
+from permapress_api.billing.jwt_utils import sign_billing_jwt
+from permapress_api.billing.models import Subscription
 
 WALLET = "0x00000000000000000000000000000000000000a1"
 MANAGED = "0x00000000000000000000000000000000000000cc"
@@ -534,7 +539,10 @@ PRODUCTION_ENV = {
 }
 
 
-def _load_production(**extra: str) -> subprocess.CompletedProcess[str]:
+def _load_production(
+    code: str = "import config.settings.production",
+    **extra: str,
+) -> subprocess.CompletedProcess[str]:
     """Import config.settings.production in a fresh interpreter with a clean env."""
     env = {
         "PATH": os.environ.get("PATH", ""),
@@ -542,8 +550,8 @@ def _load_production(**extra: str) -> subprocess.CompletedProcess[str]:
         **PRODUCTION_ENV,
         **extra,
     }
-    return subprocess.run(
-        [sys.executable, "-c", "import config.settings.production"],
+    return subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         env=env,
@@ -573,6 +581,74 @@ def test_production_loads_with_a_required_signer_that_is_set() -> None:
         KEY_SIGNER_CREATE_SECRET_ACCESS_KEY="secret",  # noqa: S106
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, "production"),
+        ({"PERMAPRESS_ENV": "staging"}, "staging"),
+        ({"PERMAPRESS_ENV": "staging", "SENTRY_ENVIRONMENT": "drill"}, "drill"),
+    ],
+)
+def test_sentry_files_errors_under_the_deploys_environment(
+    extra: dict[str, str],
+    expected: str,
+) -> None:
+    result = _load_production(
+        "import config.settings.production, sentry_sdk;"
+        "print(sentry_sdk.get_client().options['environment'])",
+        **extra,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[-1] == expected
+
+
+# --- Turn on while the signer is failing ---------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", ["unreachable", "refused"])
+def test_prepare_answers_503_and_keeps_the_grant_when_the_signer_fails(
+    signer: FakeSigner,
+    failure: str,
+) -> None:
+    grant = PublishAutomationGrant.objects.create(
+        wallet_address=WALLET,
+        managed_address=MANAGED,
+        session_key_address=KMS_ADDRESS.lower(),
+        key_id=KEY_ID,
+        status=PublishAutomationGrant.Status.REVOKED,
+    )
+    if failure == "unreachable":
+        signer.refuse = True
+    else:
+        signer.answers["/keys"] = httpx.Response(403)
+    Subscription.objects.create(
+        wallet_address=WALLET,
+        stripe_customer_id="cus_signer_test",
+        stripe_subscription_id="sub_signer_test",
+        status="active",
+        current_period_end=1_800_000_000,
+        cancel_at_period_end=False,
+        updated_at=1,
+    )
+    res = APIClient().post(
+        "/api/auto-publish/automation/prepare",
+        {"managedAddress": MANAGED},
+        format="json",
+        HTTP_AUTHORIZATION=f"Bearer {sign_billing_jwt(WALLET)}",
+    )
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert res.json() == {"error": PREPARE_SIGNER_ERROR}
+    before = (grant.key_id, grant.session_key_address, grant.status, grant.updated_at)
+    grant.refresh_from_db()
+    assert before == (
+        grant.key_id,
+        grant.session_key_address,
+        grant.status,
+        grant.updated_at,
+    )
 
 
 # --- a disable that fails is retried, not only logged (final review) ---------------

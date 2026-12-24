@@ -10,21 +10,23 @@ import jwt
 from django.conf import settings
 from rest_framework import status
 from rest_framework.exceptions import Throttled
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
-from rest_framework.views import APIView
 
 from permapress_api.beta.jwt_utils import sign_beta_jwt
 from permapress_api.beta.jwt_utils import verify_beta_jwt
 from permapress_api.beta.models import BetaInvite
 from permapress_api.beta.services import InviteRedeemError
 from permapress_api.beta.services import redeem_invite
+from permapress_api.billing.auth import PublicAPIView
+from permapress_api.billing.auth import RefusedError
+from permapress_api.billing.auth import SignedInAPIView
 from permapress_api.billing.auth import bearer_token
 from permapress_api.billing.auth import json_object
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
+    from rest_framework.views import APIView
 
 
 class BetaRedeemThrottle(SimpleRateThrottle):
@@ -42,9 +44,7 @@ class BetaRedeemThrottle(SimpleRateThrottle):
         return settings.BETA_REDEEM_THROTTLE_RATE
 
 
-class BetaRedeemView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+class BetaRedeemView(PublicAPIView):
     throttle_classes = [BetaRedeemThrottle]
 
     def post(self, request: Request) -> Response:
@@ -75,28 +75,34 @@ class BetaRedeemView(APIView):
         )
 
 
-class BetaStatusView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+class BetaStatusView(SignedInAPIView):
+    # Signed in with the beta token an invite gives, not a wallet's. A docstring would
+    # change the OPTIONS body, which prints it.
 
-    def get(self, request: Request) -> Response:
+    def sign_in(self, request: Request) -> None:
         token = bearer_token(request)
         if not token:
-            return Response(
-                {"error": "Unauthorized"},
-                status=status.HTTP_401_UNAUTHORIZED,
+            raise RefusedError(
+                Response(
+                    {"error": "Unauthorized"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                ),
             )
-        try:
-            invite_id = verify_beta_jwt(token)
-            invite = BetaInvite.objects.get(pk=UUID(invite_id))
-        except jwt.PyJWTError, BetaInvite.DoesNotExist, ValueError:
-            return Response(
-                {"error": "Invalid token"},
-                status=status.HTTP_401_UNAUTHORIZED,
+        if not _invite_is_live(token):
+            raise RefusedError(
+                Response(
+                    {"error": "Invalid token"},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                ),
             )
-        if invite.revoked_at is not None:
-            return Response(
-                {"error": "Invalid token"},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
+
+    def get(self, request: Request) -> Response:
         return Response({"unlocked": True})
+
+
+def _invite_is_live(token: str) -> bool:
+    try:
+        invite = BetaInvite.objects.get(pk=UUID(verify_beta_jwt(token)))
+    except jwt.PyJWTError, BetaInvite.DoesNotExist, ValueError:
+        return False
+    return invite.revoked_at is None

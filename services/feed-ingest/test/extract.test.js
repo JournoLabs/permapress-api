@@ -62,6 +62,25 @@ test('processHtml extracts article body and metadata', () => {
   assert.equal(metadata.featuredImageUrl, 'https://cdn.example.com/hero.jpg')
 })
 
+const RELATIVE_HTML = ARTICLE_HTML.replace(
+  '</head>',
+  '<link rel="apple-touch-icon" href="icon.png" /></head>',
+).replace('<p>Third', '<p><img src="img/hero.png" alt="Hero" /> <a href="../about">About</a></p><p>Third')
+
+test('processHtml resolves relative URLs against the page, keeping its scheme and path', () => {
+  const { processedHtml, metadata } = processHtml(RELATIVE_HTML, 'http://blog.example.com:8080/2026/post')
+  assert.match(processedHtml, /src="http:\/\/blog\.example\.com:8080\/2026\/img\/hero\.png"/)
+  assert.match(processedHtml, /href="http:\/\/blog\.example\.com:8080\/about"/)
+  assert.deepEqual(metadata.icons, [{ url: 'http://blog.example.com:8080/2026/icon.png' }])
+})
+
+test("processHtml resolves relative URLs against the page's own base href", () => {
+  const html = RELATIVE_HTML.replace('<head>', '<head><base href="/assets/" />')
+  const { processedHtml, metadata } = processHtml(html, 'https://example.com/2026/post')
+  assert.match(processedHtml, /src="https:\/\/example\.com\/assets\/img\/hero\.png"/)
+  assert.deepEqual(metadata.icons, [{ url: 'https://example.com/assets/icon.png' }])
+})
+
 test('processHtml fails when there is no article content', () => {
   assert.throws(
     () =>

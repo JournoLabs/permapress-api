@@ -11,6 +11,7 @@ import { getUserOperationHash } from 'viem/account-abstraction'
 import {
   remoteSessionKey,
   signerClient,
+  signerClientFromEnv,
   sessionKeyFromBody,
   SignerRateLimited,
   SignerRefused,
@@ -373,5 +374,23 @@ test('Seed reads a signer failure as not sent, so Try again can send under the s
   for (const err of [new SignerUnavailable('down'), new SignerRateLimited(), new SignerKeyGone(), new SignerRefused('policy_gas')]) {
     const text = `${err.message} ${err.details ?? ''} ${err.code ?? ''}`
     assert.match(text, SEED_NOT_SENT, err.name)
+  }
+})
+
+const SIGNER_ENV = {
+  KEY_SIGNER_URL: 'https://abc123.lambda-url.eu-west-1.on.aws/',
+  KEY_SIGNER_REGION: 'eu-west-1',
+  KEY_SIGNER_SIGN_ACCESS_KEY_ID: 'AKIDEXAMPLE',
+  KEY_SIGNER_SIGN_SECRET_ACCESS_KEY: 'secret',
+}
+
+test('the signer client needs all of its env once KEY_SIGNER_URL is set', () => {
+  assert.equal(signerClientFromEnv({}), null)
+  assert.equal(signerClientFromEnv({ ...SIGNER_ENV, KEY_SIGNER_URL: ' ' }), null)
+  assert.equal(typeof signerClientFromEnv(SIGNER_ENV).sign, 'function')
+  for (const name of Object.keys(SIGNER_ENV).filter((n) => n !== 'KEY_SIGNER_URL')) {
+    for (const value of [undefined, '', ' ']) {
+      assert.throws(() => signerClientFromEnv({ ...SIGNER_ENV, [name]: value }), new RegExp(`${name} is unset`))
+    }
   }
 })

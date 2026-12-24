@@ -129,6 +129,10 @@ trying feed-publish and Django against it locally. It skips the caller check; ne
 env PORT=1990 node services/key-signer/test/localServer.js
 ```
 
+It reads no credentials, but feed-publish won't start with `KEY_SIGNER_URL` set and the rest
+missing, so give it any values: `KEY_SIGNER_REGION=us-east-1`, `KEY_SIGNER_SIGN_ACCESS_KEY_ID=local`
+and `KEY_SIGNER_SIGN_SECRET_ACCESS_KEY=local`.
+
 ## Deploy
 
 A person deploys it, once per environment, from this folder, with credentials for the signer's AWS

@@ -15,7 +15,8 @@ venv
 
 # Never in an image: boundary's provider keys, user-data env (github token),
 # Terraform state, and anything else only this machine holds. ship-image builds
-# from git, but a local `docker compose build` uses the working tree.
+# from git, but a local `docker compose build` uses the working tree. A new path that is
+# only on this machine goes both here and in .gitignore.
 .env*
 .boundary
 .terraform
@@ -27,6 +28,9 @@ venv
 .cache/
 .db-backups/
 .local-ssl/
+.just-up
+.gateway-bridge/
+.code-review/
 .devcontainer/bash_history
 .mypy_cache/
 .pytest_cache/

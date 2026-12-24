@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from typing import Any
 
+import httpx
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count
@@ -23,9 +24,7 @@ from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from permapress_api.auto_publish.authors import UNASSIGNED_CHOICES
 from permapress_api.auto_publish.models import FeedItemRun
@@ -51,8 +50,9 @@ from permapress_api.auto_publish.site_migration.urls import in_scope
 from permapress_api.auto_publish.site_migration.urls import refuse_out_of_scope
 from permapress_api.auto_publish.site_migration.urls import scope_for
 from permapress_api.auto_publish.site_migration.urls import site_label
+from permapress_api.billing.auth import RefusedError
+from permapress_api.billing.auth import WalletAPIView
 from permapress_api.billing.auth import json_object
-from permapress_api.billing.auth import wallet_from_request
 from permapress_api.billing.entitlement import wallet_is_premium
 from permapress_api.chain_rpc import ChainUnavailableError
 from permapress_api.features import feature_on
@@ -280,49 +280,38 @@ def candidate_to_dict(
     }
 
 
-class MigrationView(APIView):
+class MigrationView(WalletAPIView):
     """A ``/api/migrations`` endpoint: 404 wherever the flag isn't served (0291)."""
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
 
     def initial(self, request, *args, **kwargs):
         if not feature_served(FLAG):
             raise Http404
         super().initial(request, *args, **kwargs)
 
-    def caller(
-        self,
-        request: Request,
-        *,
-        premium: bool = True,
-    ) -> tuple[str | None, Response | None]:
-        """The Premium wallet this migration API is on for: 401, 404, 403 if not."""
-        wallet, err = wallet_from_request(request)
-        if err:
-            return None, err
-        assert wallet is not None
-        if not feature_on(FLAG, wallet):
-            return None, _error("Not found", status.HTTP_404_NOT_FOUND)
-        if premium and not wallet_is_premium(wallet):
-            return None, _error("Premium required", status.HTTP_403_FORBIDDEN)
-        return wallet, None
+    def sign_in(self, request: Request) -> None:
+        super().sign_in(request)
+        if not feature_on(FLAG, self.wallet):
+            raise RefusedError(_error("Not found", status.HTTP_404_NOT_FOUND))
+
+    def premium_refusal(self) -> Response | None:
+        if wallet_is_premium(self.wallet):
+            return None
+        return _error("Premium required", status.HTTP_403_FORBIDDEN)
 
     def owned(
         self,
-        request: Request,
         migration_id: int,
         *,
         lock: bool = False,
         premium: bool = True,
     ) -> tuple[Migration | None, Response | None]:
-        wallet, err = self.caller(request, premium=premium)
-        if err:
-            return None, err
+        refused = self.premium_refusal() if premium else None
+        if refused:
+            return None, refused
         qs = Migration.objects.on_this_chain().select_related("pipeline")
         if lock:
             qs = qs.select_for_update(of=("self",))
-        m = qs.filter(pk=migration_id, wallet_address=wallet).first()
+        m = qs.filter(pk=migration_id, wallet_address=self.wallet).first()
         if m is None:
             return None, _error("Not found", status.HTTP_404_NOT_FOUND)
         return m, None
@@ -330,9 +319,10 @@ class MigrationView(APIView):
 
 class MigrationListView(MigrationView):
     def get(self, request: Request) -> Response:
-        wallet, err = self.caller(request)
-        if err:
-            return err
+        refused = self.premium_refusal()
+        if refused:
+            return refused
+        wallet = self.wallet
         qs = Migration.objects.on_this_chain().filter(wallet_address=wallet)
         raw = request.query_params.get("pipelineId")
         if raw is not None:
@@ -343,10 +333,10 @@ class MigrationListView(MigrationView):
         return Response({"migrations": [migration_to_dict(m) for m in rows]})
 
     def post(self, request: Request) -> Response:  # noqa: PLR0911
-        wallet, err = self.caller(request)
-        if err:
-            return err
-        assert wallet is not None
+        refused = self.premium_refusal()
+        if refused:
+            return refused
+        wallet = self.wallet
         body = json_object(request)
         try:
             scope = scope_for(str(body.get("sourceUrl") or ""))
@@ -432,7 +422,7 @@ def _wallets_pipeline(
 
 class MigrationDetailView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -444,7 +434,7 @@ class MigrationVerifyView(MigrationView):
         from permapress_api.auto_publish import tasks  # noqa: PLC0415
 
         with transaction.atomic():
-            m, err = self.owned(request, migration_id, lock=True)
+            m, err = self.owned(migration_id, lock=True)
             if err:
                 return err
             assert m is not None
@@ -540,7 +530,7 @@ def _limit(params) -> int | None:
 
 class MigrationCandidatesView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -587,13 +577,18 @@ def _url_list(body: dict, key: str) -> list[str] | None:
 
 
 class MigrationSourcesView(MigrationView):
+    def sign_in(self, request: Request) -> None:
+        # A body that isn't JSON has always been a 400 here, whatever the token.
+        json_object(request)
+        super().sign_in(request)
+
     def post(self, request: Request, migration_id: int) -> Response:
         body = json_object(request)
         listing = _url_list(body, "listingUrls")
         pasted = _url_list(body, "urls")
         with transaction.atomic():
             # The row lock: an approval can't land between the check and the add.
-            m, err = self.owned(request, migration_id, lock=True)
+            m, err = self.owned(migration_id, lock=True)
             if err:
                 return err
             assert m is not None
@@ -646,9 +641,19 @@ def _candidate_id(raw: Any) -> int | None:
     return None
 
 
+def _not_now(exc: Exception, site: str) -> Response:
+    """The 503 for a post that couldn't be read just now: a wait, or no connection."""
+    why = (
+        f"{site} asked us to wait."
+        if isinstance(exc, HostBusyError)
+        else f"PermaPress couldn't read {site} just now."
+    )
+    return _error(f"{why} Try again in a minute.", status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
 class MigrationTestView(MigrationView):
     def post(self, request: Request, migration_id: int) -> Response:  # noqa: PLR0911
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -671,11 +676,8 @@ class MigrationTestView(MigrationView):
             )
         try:
             run, bag, missing = trial.test_candidate(m, candidate, trial.Fetcher())
-        except HostBusyError:
-            return _error(
-                f"{site} asked us to wait. Try again in a minute.",
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+        except (HostBusyError, httpx.TransportError) as exc:
+            return _not_now(exc, site)
         return Response(
             {
                 "run": run_to_dict(run),
@@ -708,7 +710,7 @@ class MigrationSampleView(MigrationView):
     """A found post as a feed item, for Setup when the pipeline has no feed."""
 
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -737,11 +739,8 @@ class MigrationSampleView(MigrationView):
             except ExtractFailedError:
                 # The fields Inspect read, without a body: Setup still shapes them.
                 raw = candidate_raw_item(candidate)
-            except HostBusyError:
-                return _error(
-                    f"{site_label(m.scope)} asked us to wait. Try again in a minute.",
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                )
+            except (HostBusyError, httpx.TransportError) as exc:
+                return _not_now(exc, site_label(m.scope))
             cache.set(key, raw, timeout=SAMPLE_CACHE_S)
         return Response(
             {
@@ -755,7 +754,7 @@ class MigrationSampleView(MigrationView):
 
 class MigrationTestsView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -834,29 +833,48 @@ def _author_rule(body: dict) -> tuple[dict[str, str] | None, str | None]:
     return parse_unassigned_author(body)
 
 
+def _picked(body: dict, mode: str) -> list[int] | None:
+    """The candidate ids a manual choice names, or None when it names none."""
+    picked = body.get("picked")
+    if mode != "manual" or picked is None:
+        return None
+    ids = [_candidate_id(p) for p in picked] if isinstance(picked, list) else [None]
+    known = [pk for pk in ids if pk is not None]
+    if len(known) != len(ids):
+        raise RefusedError(
+            _error(
+                "picked is a list of candidate ids.",
+                status.HTTP_400_BAD_REQUEST,
+            ),
+        )
+    return known
+
+
 class MigrationSelectionView(MigrationView):
-    def put(self, request: Request, migration_id: int) -> Response:  # noqa: C901, PLR0911
-        body = json_object(request)
+    selection: dict[str, Any]
+    rule: dict[str, str]
+    picked: list[int] | None
+
+    def sign_in(self, request: Request) -> None:
+        # A choice that can't be read has always been a 400 here, whatever the token.
+        self._read_choice(json_object(request))
+        super().sign_in(request)
+
+    def _read_choice(self, body: dict) -> None:
         selection, err_text = _selection_from(body)
-        if err_text:
-            return _error(err_text, status.HTTP_400_BAD_REQUEST)
+        if selection is None:
+            raise RefusedError(_error(err_text or "", status.HTTP_400_BAD_REQUEST))
         rule, err_text = _author_rule(body)
         if err_text:
-            return _error(err_text, status.HTTP_400_BAD_REQUEST)
-        picked = body.get("picked")
-        if selection and selection["mode"] == "manual" and picked is not None:
-            if not isinstance(picked, list) or any(
-                _candidate_id(p) is None for p in picked
-            ):
-                return _error(
-                    "picked is a list of candidate ids.",
-                    status.HTTP_400_BAD_REQUEST,
-                )
-            picked = [_candidate_id(p) for p in picked]
-        else:
-            picked = None
+            raise RefusedError(_error(err_text, status.HTTP_400_BAD_REQUEST))
+        self.selection = selection
+        self.rule = rule or {}
+        self.picked = _picked(body, selection["mode"])
+
+    def put(self, request: Request, migration_id: int) -> Response:
+        picked = self.picked
         with transaction.atomic():
-            m, err = self.owned(request, migration_id, lock=True)
+            m, err = self.owned(migration_id, lock=True)
             if err:
                 return err
             assert m is not None
@@ -879,8 +897,8 @@ class MigrationSelectionView(MigrationView):
                     )
                 m.candidates.exclude(pk__in=picked).update(picked=False)
                 rows.update(picked=True)
-            m.selection = selection
-            for key, value in (rule or {}).items():
+            m.selection = self.selection
+            for key, value in self.rule.items():
                 setattr(m, key, value)
             m.save()
         return Response(migration_to_dict(m))
@@ -888,7 +906,7 @@ class MigrationSelectionView(MigrationView):
 
 class MigrationApprovalView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -923,7 +941,7 @@ def _approval_to_dict(a: Any) -> dict[str, Any]:
 
 class MigrationApproveView(MigrationView):
     def post(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id)
+        m, err = self.owned(migration_id)
         if err:
             return err
         assert m is not None
@@ -953,7 +971,7 @@ class _MigrationControlView(MigrationView):
         raise NotImplementedError
 
     def post(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(request, migration_id, premium=self.premium)
+        m, err = self.owned(migration_id, premium=self.premium)
         if err:
             return err
         assert m is not None

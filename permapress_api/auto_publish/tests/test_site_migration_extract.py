@@ -47,6 +47,22 @@ def test_extract_reads_the_candidates_url_not_the_canonical(ready_migration):
     assert fetcher.extracts == ["https://ghost.test/post-1/"]
 
 
+def test_a_refused_address_is_a_failed_extract(ready_migration):
+    c = first(ready_migration)
+    refused = ingest_client.FetchRefusedError("URL host is not allowed")
+    with pytest.raises(ExtractFailedError) as caught:
+        extract_candidate(c, FakeFetcher(fail_on={c.url: refused}))
+    assert caught.value.sentence == (
+        "Couldn't read this page on ghost.test: URL host is not allowed"
+    )
+
+
+def test_a_transport_error_is_not_a_failed_extract(ready_migration):
+    c = first(ready_migration)
+    with pytest.raises(httpx.ConnectError):
+        extract_candidate(c, FakeFetcher(fail_on={c.url: httpx.ConnectError("down")}))
+
+
 def test_a_404_falls_back_to_a_duplicates_url(ready_migration):
     c = first(ready_migration)
     MigrationCandidate.objects.create(

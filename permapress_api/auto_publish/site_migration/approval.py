@@ -19,15 +19,15 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 from typing import Any
 
+import httpx
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
-from eth_account import Account
-from eth_account.messages import encode_defunct
 
 from permapress_api.auto_publish.grants import get_grant_for_wallet
 from permapress_api.auto_publish.grants import is_grant_active
+from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
@@ -35,9 +35,11 @@ from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
 from permapress_api.auto_publish.site_migration.inspect import held_name
 from permapress_api.auto_publish.site_migration.inspect import refresh_when
+from permapress_api.auto_publish.site_migration.linkback import LinkUncheckedError
 from permapress_api.auto_publish.site_migration.linkback import check_link
 from permapress_api.auto_publish.site_migration.trial import tested_since_map_change
 from permapress_api.auto_publish.site_migration.urls import site_label
+from permapress_api.billing.siwe import recover_personal_signer
 from permapress_api.chain_rpc import ChainUnavailableError
 
 if TYPE_CHECKING:
@@ -45,6 +47,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from django.db.models import QuerySet
+
+    from permapress_api.auto_publish.site_migration.fetching import Fetched
 
 BATCH_CACHE_S = 60 * 60
 LIMIT_DAYS = 30
@@ -275,10 +279,6 @@ class ApprovalRefusedError(Exception):
         self.extra = extra or {}
 
 
-class LinkUncheckedError(Exception):
-    """The link-back check ran out of its budget inside the request."""
-
-
 class _BudgetFetcher(Fetcher):
     """A Fetcher that stops reading once its budget is spent."""
 
@@ -286,10 +286,11 @@ class _BudgetFetcher(Fetcher):
         super().__init__(**kwargs)
         self.deadline = self.clock() + budget_s
 
-    def _fetch(self, url: str, call: Callable[[], dict[str, Any]]) -> Any:
+    def _one(self, host: str, url: str, call: Callable[[], dict[str, Any]]) -> Fetched:
+        # Each try, not each page: a page is tried up to three times.
         if self.clock() > self.deadline:
             raise LinkUncheckedError(url)
-        return super()._fetch(url, call)
+        return super()._one(host, url, call)
 
 
 def budget_fetcher(
@@ -309,18 +310,6 @@ def issued_from(message: str) -> datetime | None:
         )
     except ValueError:
         return None
-
-
-def recover_signer(message: str, signature: str) -> str | None:
-    """The address that personal_signed ``message``, lowercased, as billing/siwe."""
-    try:
-        recovered = Account.recover_message(
-            encode_defunct(text=message),
-            signature=signature,
-        )
-    except Exception:  # noqa: BLE001 -- any unreadable signature is just refused
-        return None
-    return str(recovered).lower()
 
 
 def _refuse(status: int, code: str, message: str, **extra: Any) -> None:
@@ -356,7 +345,13 @@ def _check_link_now(migration: Migration) -> None:
     )
     try:
         result = check_link(migration, budget_fetcher())
-    except HostBusyError, LinkUncheckedError, ChainUnavailableError:
+    except (
+        HostBusyError,
+        LinkUncheckedError,
+        ChainUnavailableError,
+        FetchRefusedError,
+        httpx.TransportError,
+    ):
         _refuse(503, "link_unchecked", unchecked)
     if result.passed:
         return
@@ -394,7 +389,7 @@ def _signed(
             "signature_expired",
             "This approval has expired. Approve again to sign a new one.",
         )
-    signer = recover_signer(message, signature)
+    signer = recover_personal_signer(message, signature)
     if signer is None:
         _refuse(400, "bad_signature", "The signature couldn't be read.")
     if signer != wallet.lower():

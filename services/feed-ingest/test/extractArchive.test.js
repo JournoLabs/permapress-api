@@ -23,15 +23,26 @@ const POST = `<!DOCTYPE html><html><head><title>A post</title>
 the article, with a few sentences that say nothing in particular about anything.</p>
 <p>The second paragraph goes on in the same way so the page reads as an article and not
 as a stub, which Readability would otherwise refuse to extract at all.</p>
+<p><img src="/photo.png" alt="A photo"></p>
 </article></body></html>`
 
 let server
 let base
 let seenUa
+let seenImageUa
 before(async () => {
   server = createServer((req, res) => {
+    if (req.url === '/photo.png') {
+      seenImageUa = req.headers['user-agent']
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end('png')
+      return
+    }
     seenUa = req.headers['user-agent']
-    if (req.url === '/old/') {
+    if (req.url === '/loop/') {
+      res.writeHead(302, { location: '/loop/' })
+      res.end()
+    } else if (req.url === '/old/') {
       res.writeHead(301, { location: '/post/' })
       res.end()
     } else if (req.url === '/post/') {
@@ -55,12 +66,15 @@ after(() => {
   server.close()
 })
 
-test('extract with archive sends the PermaPressArchive user agent', async () => {
+test('extract with archive sends the PermaPressArchive user agent, for images too', async () => {
   const got = await extractFromUrl(`${base}/post/`, { archive: true })
   assert.equal(seenUa, ARCHIVE_UA)
+  assert.equal(seenImageUa, ARCHIVE_UA)
+  assert.match(got.html, /src="data:image\/png;base64,/)
   assert.match(got.html, /first paragraph/)
   await extractFromUrl(`${base}/post/`)
-  assert.notEqual(seenUa, ARCHIVE_UA)
+  assert.match(seenUa, /^PermapressFeedExtract\//)
+  assert.match(seenImageUa, /^PermapressFeedExtract\//)
 })
 
 test('extract answers finalUrl after a redirect', async () => {
@@ -73,6 +87,15 @@ test('an archive extract that fails names the upstream status and Retry-After', 
     assert.equal(err.upstreamStatus, 429)
     assert.equal(err.retryAfter, '9')
     assert.equal(err.finalUrl, `${base}/busy/`)
+    return true
+  })
+})
+
+test('an archive extract of a redirect loop names the redirect status', async () => {
+  await assert.rejects(extractFromUrl(`${base}/loop/`, { archive: true }), (err) => {
+    assert.equal(err.statusCode, 502)
+    assert.equal(err.upstreamStatus, 302)
+    assert.equal(err.finalUrl, `${base}/loop/`)
     return true
   })
 })

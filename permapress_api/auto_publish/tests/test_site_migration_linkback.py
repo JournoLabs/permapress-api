@@ -427,3 +427,207 @@ def test_a_check_that_errors_fails_with_a_reason(migration, chain):
     migration.refresh_from_db()
     assert migration.linkback_state == Migration.LinkbackState.FAILED
     assert migration.linkback_error == "The check couldn't finish. Try again."
+
+
+# --- a link in a recent post (0321) ---
+
+FEED = "https://ghost.test/rss/"
+POST = "https://ghost.test/a-post/"
+ME = "https://permapress.xyz/identities/ada-a1a1"
+MY_LINK = f'<p>I also publish on <a href="{ME}">PermaPress</a>.</p>'
+
+
+@pytest.fixture
+def posts():
+    """What feed-ingest /parse answers for the site's feed; tests fill it in."""
+    items: list[dict] = []
+    with mock.patch.object(
+        linkback.ingest_client,
+        "parse_feed_xml",
+        return_value=items,
+    ):
+        yield items
+
+
+def blog(feed: str = FEED, **pages) -> FakeFetcher:
+    f = site(**{feed: "<rss/>", ME: pp_page(IDENTITY), **pages})
+    f.pages[ROOT] = html(
+        head=f'<link rel="alternate" type="application/rss+xml" href="{feed}">',
+    )
+    return f
+
+
+def test_a_link_in_a_feed_items_content_passes_without_reading_the_post(
+    migration,
+    chain,
+    posts,
+):
+    assert not migration.linkback_phrase
+    older = "https://ghost.test/older/"
+    posts += [
+        {"link": POST, "content:encoded": "<p>Hello</p>"},
+        {"link": older, "content:encoded": MY_LINK},
+    ]
+    f = blog(**{POST: html("Hello"), older: html(MY_LINK)})
+    got = check_link(migration, f)
+    assert got.passed
+    assert got.page_url == older
+    assert POST not in f.gets
+    assert older not in f.gets
+
+
+def test_a_link_only_on_a_posts_page_passes(migration, chain, posts):
+    posts.append({"link": POST, "summary": "<p>An excerpt</p>"})
+    f = blog(**{POST: html(MY_LINK)})
+    got = check_link(migration, f)
+    assert got.passed
+    assert got.page_url == POST
+    assert f.gets.count(FEED) == 1
+    assert f.gets.count(POST) == 1
+
+
+@pytest.mark.parametrize("where", ["content", "page"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        f'<ol class="comment-list"><li>{MY_LINK}</li></ol>',
+        f'<aside class="widget_recent_comments">{MY_LINK}</aside>',
+        f'<p><a rel="nofollow ugc" href="{ME}">me</a></p>',
+    ],
+)
+def test_a_readers_link_in_a_post_does_not_count(migration, chain, posts, where, body):
+    in_feed = where == "content"
+    posts.append({"link": POST, "content:encoded": body if in_feed else ""})
+    f = blog(**{POST: html("" if in_feed else body)})
+    assert not check_link(migration, f).passed
+    assert POST in f.gets
+    assert ME not in f.gets
+
+
+def test_markup_quoted_in_a_feed_items_snippet_is_not_a_link(migration, chain, posts):
+    # contentSnippet is content's text: its comment wrappers are gone and quoted
+    # markup reads as markup.
+    posts.append({"link": POST, "contentSnippet": f'<a href="{ME}">me</a>'})
+    assert not check_link(migration, blog(**{POST: html()})).passed
+
+
+@pytest.mark.parametrize("where", ["content", "page"])
+def test_another_wallets_page_linked_in_a_post_does_not_count(
+    migration,
+    chain,
+    posts,
+    where,
+):
+    theirs = "https://permapress.xyz/identities/bob-d4d4"
+    body = f'<a href="{theirs}">Bob</a>'
+    in_feed = where == "content"
+    posts.append({"link": POST, "content:encoded": body if in_feed else ""})
+    f = blog(**{POST: html(body), theirs: pp_page(SOMEONE_ELSE)})
+    got = check_link(migration, f)
+    assert not got.passed
+    assert not got.failed
+    assert theirs in f.gets
+
+
+def test_a_post_outside_the_scope_is_not_read_and_does_not_count(
+    migration,
+    chain,
+    posts,
+):
+    elsewhere = "https://blog.ghost.test/a-post/"
+    posts.append({"link": elsewhere, "content:encoded": MY_LINK})
+    f = blog(**{elsewhere: html(MY_LINK)})
+    assert not check_link(migration, f).passed
+    assert elsewhere not in f.gets
+    assert ME not in f.gets
+
+
+def test_only_the_five_newest_posts_are_read(migration, chain, posts):
+    urls = [f"https://ghost.test/p{i}/" for i in range(6)]
+    posts += [{"link": u} for u in urls]
+    f = blog(**{u: html() for u in urls[:5]}, **{urls[5]: html(MY_LINK)})
+    assert not check_link(migration, f).passed
+    assert [u for u in f.gets if u in urls] == urls[:5]
+
+
+def test_links_in_posts_share_the_ten_link_limit(migration, chain, posts):
+    many = "".join(f'<a href="https://permapress.xyz/p{i}">x</a>' for i in range(8))
+    more = "".join(f'<a href="https://permapress.xyz/q{i}">x</a>' for i in range(8))
+    posts.append({"link": POST, "content:encoded": many})
+    f = blog(**{POST: html(more)})
+    assert not check_link(migration, f).passed
+    assert len([u for u in f.gets if "permapress.xyz" in u]) == 10  # noqa: PLR2004
+
+
+@pytest.mark.parametrize(
+    "feed",
+    [
+        "https://ghost.test/comments/feed/",
+        "https://ghost.test/?feed=comments-rss2",
+        "https://ghost.test/feeds/comments/default",
+    ],
+)
+def test_a_comments_feed_is_not_read(migration, chain, posts, feed):
+    # Its items are readers' words with no comment wrapper around them.
+    phrase = issue_phrase(migration, timezone.now())
+    posts.append({"link": POST, "content:encoded": f"{MY_LINK}<p>{phrase}</p>"})
+    f = blog(feed)
+    assert not check_link(migration, f).passed
+    assert feed not in f.gets
+
+
+def test_the_posts_feed_is_read_beside_a_comments_feed(migration, chain, posts):
+    posts.append({"link": POST, "content:encoded": MY_LINK})
+    f = blog()
+    tag = '<link rel="alternate" type="application/rss+xml" href="{}">'
+    f.pages[ROOT] = html(
+        head=tag.format("https://ghost.test/comments/feed/") + tag.format(FEED),
+    )
+    assert check_link(migration, f).passed
+
+
+def test_a_page_already_read_is_not_fetched_again(migration, chain, posts):
+    posts += [{"link": ABOUT}, {"link": ROOT}, {"link": POST}, {"link": POST}]
+    f = blog(**{POST: html()})
+    assert not check_link(migration, f).passed
+    for url in (ROOT, ABOUT, POST):
+        assert f.gets.count(url) == 1
+
+
+# --- checking again: the page the link was found on ---
+
+
+def test_the_page_it_was_found_on_is_read_first(migration, chain, posts):
+    """A post keeps counting after newer ones push it out of the feed's newest five."""
+    migration.verified_by_url = POST
+    posts += [{"link": f"https://ghost.test/p{i}/"} for i in range(5)]
+    f = blog(**{POST: html(MY_LINK)})
+    got = check_link(migration, f)
+    assert got.passed
+    assert got.page_url == POST
+    assert f.gets == [POST, ME]
+
+
+def test_a_link_moved_to_another_page_still_passes(migration, chain, posts):
+    migration.verified_by_url = POST
+    f = blog(**{POST: html(), ABOUT: html(MY_LINK)})
+    got = check_link(migration, f)
+    assert got.passed
+    assert got.page_url == ABOUT
+
+
+@pytest.mark.parametrize(
+    ("status", "failed"),
+    [(404, False), (410, False), (503, True)],
+)
+def test_a_deleted_post_is_a_miss_and_an_unreadable_one_a_failure(
+    migration,
+    chain,
+    posts,
+    status,
+    failed,
+):
+    migration.verified_by_url = POST
+    got = check_link(migration, blog(**{POST: Page(status=status)}))
+    assert not got.passed
+    assert got.failed is failed

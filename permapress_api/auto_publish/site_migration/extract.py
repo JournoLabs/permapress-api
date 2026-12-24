@@ -11,7 +11,9 @@ import time
 from typing import TYPE_CHECKING
 from typing import Any
 
+from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.site_migration.inspect import candidate_raw_item
+from permapress_api.auto_publish.site_migration.inspect import refused_reason
 from permapress_api.auto_publish.site_migration.inspect import unreadable_reason
 from permapress_api.auto_publish.site_migration.urls import site_label
 
@@ -21,6 +23,8 @@ if TYPE_CHECKING:
     from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 GONE = frozenset({404, 410})
+# feed-ingest's own answer for an address it won't read.
+REFUSED_STATUS = 400
 
 
 class ExtractFailedError(Exception):
@@ -47,13 +51,18 @@ def extract_candidate(
 ) -> tuple[dict[str, Any], str, int]:
     """The extract body, the URL that answered and the elapsed ms.
 
-    Raises ``ExtractFailedError``; ``HostBusyError`` propagates.
+    Raises ``ExtractFailedError``, for an address feed-ingest refuses too.
+    ``HostBusyError`` and ``httpx.TransportError`` (feed-ingest or the site couldn't be
+    reached) propagate: they say nothing about the post, so nothing is kept for them.
     """
     site = site_label(candidate.migration.scope)
     started = time.monotonic()
     got: Fetched | None = None
     for url in _addresses(candidate):
-        got = fetcher.extract(url)
+        try:
+            got = fetcher.extract(url)
+        except FetchRefusedError as exc:
+            raise ExtractFailedError(REFUSED_STATUS, refused_reason(exc, site)) from exc
         if got.status not in GONE:
             break
     assert got is not None

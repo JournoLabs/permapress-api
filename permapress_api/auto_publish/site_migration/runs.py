@@ -43,7 +43,7 @@ def read_page(
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The post read now, every time: Try again reads it again.
 
-    Raises ``ExtractFailedError`` and ``HostBusyError``.
+    Raises ``ExtractFailedError``, ``HostBusyError`` and ``httpx.TransportError``.
     """
     return migration_raw_item(candidate, Fetcher())
 

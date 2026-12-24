@@ -267,7 +267,7 @@ Git hooks, once per clone: `git config core.hooksPath .githooks`. `pre-commit` r
 | Path | Role |
 | --- | --- |
 | `config/` | Settings, URLs, Celery, ASGI/WSGI |
-| `permapress_api/users/` | Staff User model + sample DRF (no public account pages) |
+| `permapress_api/users/` | Staff User model (no public account pages) |
 | `permapress_api/billing/` | SIWE auth, Stripe checkout/portal/webhooks, entitlements |
 | `permapress_api/emails/` | Built email templates + staff gallery |
 | `permapress_api/ops_auth/` | Traefik ForwardAuth + admin login `next=` handling |

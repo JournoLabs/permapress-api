@@ -94,6 +94,7 @@ THIRD_PARTY_APPS = [
     "allauth.socialaccount",
     "django_celery_beat",
     "rest_framework",
+    # No endpoint takes these tokens. Installed until a migration drops its table.
     "rest_framework.authtoken",
     "corsheaders",
     "drf_spectacular",
@@ -212,7 +213,6 @@ TEMPLATES = [
                 "django.template.context_processors.static",
                 "django.template.context_processors.tz",
                 "django.contrib.messages.context_processors.messages",
-                "permapress_api.users.context_processors.allauth_settings",
             ],
         },
     },
@@ -351,22 +351,15 @@ CELERY_TASK_SEND_SENT_EVENT = True
 CELERY_WORKER_HIJACK_ROOT_LOGGER = False
 # django-allauth
 # ------------------------------------------------------------------------------
-# Public signup/login pages are not mounted; keep closed if allauth is ever re-enabled.
-ACCOUNT_ALLOW_REGISTRATION = env.bool("DJANGO_ACCOUNT_ALLOW_REGISTRATION", False)
+# Installed for its auth backend and AccountMiddleware; no allauth page is mounted.
+# Mounting any opens sign-up, allauth's default, unless an ACCOUNT_ADAPTER closes it.
 # https://docs.allauth.org/en/latest/account/configuration.html
 ACCOUNT_LOGIN_METHODS = {"username"}
 # https://docs.allauth.org/en/latest/account/configuration.html
-ACCOUNT_SIGNUP_FIELDS = ["email*", "username*", "password1*", "password2*"]
-# https://docs.allauth.org/en/latest/account/configuration.html
 ACCOUNT_EMAIL_VERIFICATION = "mandatory"
+# Mandatory verification needs email* here, or allauth's system check stops manage.py.
 # https://docs.allauth.org/en/latest/account/configuration.html
-ACCOUNT_ADAPTER = "permapress_api.users.adapters.AccountAdapter"
-# https://docs.allauth.org/en/latest/account/forms.html
-ACCOUNT_FORMS = {"signup": "permapress_api.users.forms.UserSignupForm"}
-# https://docs.allauth.org/en/latest/socialaccount/configuration.html
-SOCIALACCOUNT_ADAPTER = "permapress_api.users.adapters.SocialAccountAdapter"
-# https://docs.allauth.org/en/latest/socialaccount/configuration.html
-SOCIALACCOUNT_FORMS = {"signup": "permapress_api.users.forms.UserSocialSignupForm"}
+ACCOUNT_SIGNUP_FIELDS = ["email*", "username*", "password1*", "password2*"]
 
 # django-rest-framework
 # -------------------------------------------------------------------------------
@@ -374,7 +367,6 @@ SOCIALACCOUNT_FORMS = {"signup": "permapress_api.users.forms.UserSocialSignupFor
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework.authentication.SessionAuthentication",
-        "rest_framework.authentication.TokenAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",

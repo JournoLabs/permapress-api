@@ -3,10 +3,8 @@ from __future__ import annotations
 from django import forms
 from django.contrib import admin
 from django.contrib import messages
-from django.db import transaction
 from django.template.response import TemplateResponse
 from django.urls import reverse
-from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.html import format_html_join
 
@@ -24,7 +22,8 @@ from permapress_api.auto_publish.models import SupportAccess
 from permapress_api.auto_publish.models import SupportAccessChange
 from permapress_api.auto_publish.models import SupportRequest
 from permapress_api.auto_publish.services import feed_label
-from permapress_api.auto_publish.site_migration.discovery import start_discovery
+from permapress_api.auto_publish.site_migration.discovery import restart_failed
+from permapress_api.auto_publish.site_migration.inspect import restart_unreadable
 from permapress_api.auto_publish.site_migration.views import counts
 from permapress_api.auto_publish.support import SWITCHES
 from permapress_api.auto_publish.support import support_access_for
@@ -594,6 +593,9 @@ class SupportRequestAdmin(admin.ModelAdmin):
 
 @admin.register(Migration)
 class MigrationAdmin(ReadOnlyAdmin):
+    """Read-only but for two actions, which restart a stopped discovery or Inspect. They
+    need the change permission, which ``ReadOnlyAdmin`` denies everyone for editing."""
+
     list_display = (
         "id",
         "scope",
@@ -629,45 +631,17 @@ class MigrationAdmin(ReadOnlyAdmin):
 
     actions = ("start_discovery_again", "inspect_unreadable_again")
 
-    @admin.action(description="Start discovery again")
+    def has_restart_permission(self, request) -> bool:
+        return request.user.has_perm("auto_publish.change_migration")
+
+    @admin.action(description="Start discovery again", permissions=["restart"])
     def start_discovery_again(self, request, queryset) -> None:
-        """A discovery that failed, on a site whose link-back passed: read it again."""
-        started = 0
-        for m in queryset.filter(
-            status=Migration.Status.FAILED,
-            linkback_state=Migration.LinkbackState.PASSED,
-        ):
-            m.failure = ""
-            m.save(update_fields=["failure", "updated_at"])
-            start_discovery(m)
-            started += 1
+        started = sum(restart_failed(m) for m in queryset)
         self.message_user(request, f"Started discovery again for {started}.")
 
-    @admin.action(description="Inspect unreadable again")
+    @admin.action(description="Inspect unreadable again", permissions=["restart"])
     def inspect_unreadable_again(self, request, queryset) -> None:
-        """A ready Re-publish's unreadable pages back to found, and Inspect queued."""
-        from permapress_api.auto_publish import tasks  # noqa: PLC0415
-
-        queued = 0
-        for m in queryset.filter(status=Migration.Status.READY):
-            with transaction.atomic():
-                m.candidates.filter(
-                    state=MigrationCandidate.State.EXCLUDED,
-                    excluded_reason=MigrationCandidate.Reason.UNREADABLE,
-                ).update(
-                    state=MigrationCandidate.State.FOUND,
-                    excluded_reason=MigrationCandidate.Reason.NONE,
-                    inspect_tries=0,
-                    inspect_error="",
-                    inspected_at=None,
-                )
-                moved = Migration.objects.filter(
-                    pk=m.pk,
-                    status=Migration.Status.READY,
-                ).update(status=Migration.Status.INSPECTING, updated_at=timezone.now())
-            if moved:
-                tasks.inspect_migration.delay(m.pk)
-                queued += 1
+        queued = sum(restart_unreadable(m) for m in queryset)
         self.message_user(request, f"Queued Inspect again for {queued}.")
 
 

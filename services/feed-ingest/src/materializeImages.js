@@ -19,14 +19,14 @@ function mimeFromContentType(ct) {
   return 'image/jpeg'
 }
 
-async function fetchImageDataUrl(resolvedUrl) {
+async function fetchImageDataUrl(resolvedUrl, userAgent) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS)
   try {
     // Followed redirects connect through the same public-only connector.
     const res = await safeFetch(resolvedUrl, {
       signal: controller.signal,
-      headers: { Accept: 'image/*,*/*;q=0.8', 'User-Agent': UA },
+      headers: { Accept: 'image/*,*/*;q=0.8', 'User-Agent': userAgent },
       redirect: 'follow',
     })
     if (!res.ok) {
@@ -46,8 +46,9 @@ async function fetchImageDataUrl(resolvedUrl) {
  *
  * @param {string} html
  * @param {string} baseUrl
+ * @param {{ userAgent?: string }} [opts]
  */
-export async function materializeImages(html, baseUrl) {
+export async function materializeImages(html, baseUrl, opts = {}) {
   const dom = new JSDOM(wrapHtml(html))
   const body = dom.window.document.body
   if (!body) return html
@@ -58,7 +59,7 @@ export async function materializeImages(html, baseUrl) {
     if (!src || src.startsWith('data:') || src.startsWith('blob:')) continue
     try {
       const resolved = new URL(src, baseUrl).href
-      const dataUrl = await fetchImageDataUrl(resolved)
+      const dataUrl = await fetchImageDataUrl(resolved, opts.userAgent ?? UA)
       img.setAttribute('src', dataUrl)
     } catch {
       // Keep original src

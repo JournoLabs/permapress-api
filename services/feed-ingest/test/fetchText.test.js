@@ -27,6 +27,12 @@ before(async () => {
     } else if (req.url === '/moved') {
       res.writeHead(301, { location: '/robots.txt' })
       res.end()
+    } else if (req.url === '/loop') {
+      res.writeHead(302, { location: '/loop' })
+      res.end()
+    } else if (req.url === '/nowhere') {
+      res.writeHead(301)
+      res.end()
     } else if (req.url === '/robots.txt') {
       res.writeHead(200, { 'content-type': 'text/plain' })
       res.end('User-agent: *\nDisallow: /private/\n')
@@ -75,6 +81,28 @@ test('fetch-text answers a 404 as a status, not an error', async () => {
   assert.equal(got.body, '')
 })
 
+test('fetch-text answers a redirect loop as the last redirect, not an error', async () => {
+  const got = await fetchText(`${base}/loop`)
+  assert.deepEqual(got, {
+    status: 302,
+    finalUrl: `${base}/loop`,
+    contentType: null,
+    retryAfter: null,
+    body: '',
+  })
+})
+
+test('fetch-text answers a redirect without Location as that redirect', async () => {
+  const got = await fetchText(`${base}/nowhere`)
+  assert.equal(got.status, 301)
+  assert.equal(got.finalUrl, `${base}/nowhere`)
+  assert.equal(got.body, '')
+})
+
+test('a host that cannot be reached is still an error without a status of its own', async () => {
+  await assert.rejects(fetchText('http://gone.test/'), (err) => err.statusCode === undefined)
+})
+
 test('fetch-text refuses a private address', async () => {
   await assert.rejects(fetchText('http://10.0.0.1/'), (err) => err.statusCode === 400)
 })
@@ -87,4 +115,7 @@ test('inspect reads the page, and gives no page for a non-2xx', async () => {
   const gone = await inspectUrl(`${base}/missing`)
   assert.equal(gone.status, 404)
   assert.equal(gone.page, null)
+  const loop = await inspectUrl(`${base}/loop`)
+  assert.equal(loop.status, 302)
+  assert.equal(loop.page, null)
 })

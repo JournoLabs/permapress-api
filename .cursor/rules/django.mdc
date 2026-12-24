@@ -10,7 +10,7 @@ alwaysApply: false
 
 - Domain code under `permapress_api/<app>/` (models, api/, tasks.py, admin, tests).
 - Register apps in `LOCAL_APPS` (`config/settings/base.py`).
-- Wire ViewSets in `config/api_router.py`; project URLs in `config/urls.py`.
+- Each app has a `urls.py` with full paths, included from `config/urls.py`.
 - Settings stay split: `config/settings/{base,local,test,production}.py`.
 
 ## Style
@@ -23,7 +23,7 @@ alwaysApply: false
 ## Auth note
 
 - `users` is staff/admin identity only (no public account pages). SPA billing identity is **wallet SIWE → JWT**, not Django session users by default. Do not force wallet addresses into `User.username` without an explicit design.
-- API default permission is authenticated; public webhook/health endpoints must opt out carefully.
+- An `/api/` view derives from `WalletAPIView`, `OwnerOrSupportAPIView` or `PublicAPIView`; see AGENTS.md, Conventions.
 
 ## Quality
 

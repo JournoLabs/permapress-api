@@ -108,6 +108,20 @@ export function landedOutcome(found) {
 }
 
 /**
+ * The receipt of every transaction a `sealed` lookup found, part 1 first. Throws when the RPC has
+ * none for one of them yet: Django asks again, where a receipt left out would be a wrong answer.
+ */
+export async function landedReceipts(landed, readReceipt) {
+  const receipts = []
+  for (const hash of landed.transactionHashes) {
+    const receipt = await readReceipt(hash)
+    if (!receipt) throw new Error(`No receipt yet for ${hash}`)
+    receipts.push(receipt)
+  }
+  return receipts
+}
+
+/**
  * What landed under `nonceKey` from `sender`, read with `find` (findPublishByNonceKey).
  *
  * Seed 0.8.3 refuses a fromBlock more than 1,000,000 blocks behind the head (about 23 days on OP

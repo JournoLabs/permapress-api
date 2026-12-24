@@ -1,8 +1,10 @@
 /**
  * Re-publish reads (archive migration): `/fetch-text` for robots.txt, sitemaps, feeds and
  * archive JSON, and `/inspect` for a post page. Any upstream status is an answer, not an
- * error, so Django can honour Retry-After and back off; only a refused URL (400), a body
- * past 5 MB (413) and a fetch past 20 s (504) are errors.
+ * error, so Django can honour Retry-After and back off. That includes a redirect that leads
+ * nowhere (no `Location`, or more than 8 hops), answered as the last redirect's 3xx, which
+ * Django doesn't retry. The errors are a refused URL (400), a body past 5 MB (413), a host
+ * that can't be reached (502: DNS, connection or TLS) and a fetch past 20 s (504).
  */
 import { fetchUpstream, withTimeout } from './fetchPage.js'
 import { inspectHtml } from './inspectPage.js'
@@ -22,11 +24,15 @@ const HTML_ACCEPT = 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'
  */
 export async function fetchText(url, opts = {}) {
   return withTimeout(TIMEOUT_MS, 'Fetch timed out', async (signal) => {
-    const { res, finalUrl } = await fetchUpstream(url, {
+    const { res, status, finalUrl } = await fetchUpstream(url, {
       accept: opts.accept || '*/*',
       userAgent: ARCHIVE_UA,
       signal,
+    }).catch((err) => {
+      if (err?.redirect) return err.redirect
+      throw err
     })
+    if (!res) return { status, finalUrl, contentType: null, retryAfter: null, body: '' }
     const answer = {
       status: res.status,
       finalUrl,

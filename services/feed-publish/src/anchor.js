@@ -6,7 +6,7 @@
  */
 import { ethers } from 'ethers'
 import { signerError, signerErrorCode } from './errors.js'
-import { lookupNonceKey } from './nonceKey.js'
+import { landedReceipts, lookupNonceKey } from './nonceKey.js'
 
 export const ATTESTED_EVENT =
   'event Attested(address indexed recipient, address indexed attester, bytes32 uid, bytes32 indexed schemaUID)'
@@ -148,13 +148,7 @@ export async function runAnchor({
   if (landed.outcome !== 'sealed' || landed.seedUid.toLowerCase() !== seedUid.toLowerCase()) {
     return stopped('no_publish')
   }
-  const hashes = landed.transactionHashes ?? [landed.transactionHash]
-  const receipts = []
-  for (const hash of hashes) {
-    const receipt = await readReceipt(hash)
-    if (!receipt) throw new Error(`No receipt yet for ${hash}`)
-    receipts.push(receipt)
-  }
+  const receipts = await landedReceipts(landed, readReceipt)
   const { expectedAttestations, versionUid } = anchorInputs({
     receipts,
     easAddress,

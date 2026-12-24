@@ -125,6 +125,22 @@ def start_discovery(migration: Migration, extra: dict[str, Any] | None = None) -
     tasks.discover_migration.delay(migration.pk)
 
 
+def restart_failed(migration: Migration) -> bool:
+    """Read the site again after a discovery that failed; the link-back had passed.
+
+    False, changing nothing, for any other Re-publish.
+    """
+    if (
+        migration.status != Migration.Status.FAILED
+        or migration.linkback_state != Migration.LinkbackState.PASSED
+    ):
+        return False
+    migration.failure = ""
+    migration.save(update_fields=["failure", "updated_at"])
+    start_discovery(migration)
+    return True
+
+
 def add_sources(migration: Migration, extra: dict[str, Any]) -> None:
     """Read the author's extra sources: queued into a running discovery, else started.
 

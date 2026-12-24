@@ -1,11 +1,12 @@
 """The link-back check: the site links to the author's PermaPress page.
 
-The check reads the scope's home page, its About page and any nav link named About. A
-link to PermaPress counts when it reaches the wallet's identity, or the Re-publish's
-publication: a ``/@handle`` through the handles table, any other page through the
-``permapress:seed-uid`` meta its head carries and the chain. Failing that, the phrase
-issued at create counts while unexpired, on those pages or in one of the five newest
-items of the site's feed. A pass covers the scope only.
+The check reads the scope's home page, its About page, any nav link named About and the
+five newest posts in the site's feed: every item's content in the feed first, then the
+posts' own pages. A link to PermaPress counts when it reaches the wallet's identity, or
+the Re-publish's publication: a ``/@handle`` through the handles table, any other page
+through the ``permapress:seed-uid`` meta its head carries and the chain. The phrase
+issued at create counts on the same pages while unexpired. A check after a pass reads
+the page the link was found on before the others. A pass covers the scope only.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from dataclasses import field
 from datetime import datetime
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from typing import Any
 from urllib.parse import urlsplit
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -28,6 +30,7 @@ from django.utils import timezone
 from permapress_api.auto_publish import ingest_client
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import current_chain_id
+from permapress_api.auto_publish.site_migration.fetching import NOT_RETRIED
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
 from permapress_api.auto_publish.site_migration.html import author_links
@@ -55,6 +58,15 @@ SEED_UID_META = "permapress:seed-uid"
 
 _SEED_UID_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
 _HANDLE_PATH_RE = re.compile(r"^/@([A-Za-z0-9_-]+)/?$")
+_COMMENTS_FEED_RE = re.compile(r"\bcomments\b", re.IGNORECASE)
+# A feed item's HTML. ``contentSnippet`` is left out for links: it is the content's
+# text, where quoted markup reads as markup and the comment wrappers are gone.
+_ITEM_HTML = ("content:encoded", "content", "summary")
+_ITEM_TEXT = (*_ITEM_HTML, "contentSnippet")
+
+
+class LinkUncheckedError(Exception):
+    """The link-back check ran out of its budget inside the request."""
 
 
 @dataclass
@@ -98,12 +110,17 @@ class _Check:
         self.wallet = migration.wallet_address.lower()
         self.publication = migration.publication_seed_uid.lower()
         self.pages: list[str] = []
+        self.got: dict[str, Fetched] = {}
         self.followed: set[str] = set()
         self.hosts = _site_hosts()
 
     def read(self, url: str) -> Fetched:
-        self.pages.append(url)
-        return self.fetcher.get(url)
+        """A page of the site, fetched once however many places name it."""
+        url = url.split("#", 1)[0]
+        if url not in self.got:
+            self.pages.append(url)
+            self.got[url] = self.fetcher.get(url)
+        return self.got[url]
 
     def readable(self, got: Fetched) -> bool:
         return got.ok and in_scope(got.final_url, self.m.scope)
@@ -162,34 +179,55 @@ class _Check:
             return None
         return self.m.linkback_phrase.lower()
 
-    def feed_page_with_phrase(self, root_html: str, phrase: str) -> str | None:
-        feeds = [
-            u for u in feed_links(root_html, self.m.scope) if in_scope(u, self.m.scope)
-        ]
-        if not feeds:
-            return None
-        got = self.read(feeds[0])
+    def has_phrase(self, html: str) -> bool:
+        phrase = self.phrase()
+        return phrase is not None and phrase in author_text(html).lower()
+
+    # --- recent posts --------------------------------------------------------------
+
+    def posts_feed(self, root_html: str) -> str | None:
+        """The site's first feed in scope that isn't its comments feed."""
+        scope_path = urlsplit(self.m.scope).path
+        for url in feed_links(root_html, self.m.scope):
+            if not in_scope(url, self.m.scope):
+                continue
+            parts = urlsplit(url)
+            own = f"{parts.path.removeprefix(scope_path)}?{parts.query}"
+            if not _COMMENTS_FEED_RE.search(own):
+                return url
+        return None
+
+    def recent_posts(self, root_html: str) -> list[tuple[str, dict[str, Any]]]:
+        """The feed's newest items whose post is in scope, as (its address, item)."""
+        feed = self.posts_feed(root_html)
+        if feed is None:
+            return []
+        got = self.read(feed)
         if not got.ok:
-            return None
+            return []
         try:
             items = ingest_client.parse_feed_xml(got.body)
-        except Exception:  # noqa: BLE001 -- a feed we can't parse has no phrase
-            return None
-        for item in items[:FEED_ITEMS]:
-            link = str(item.get("link") or "")
-            content = " ".join(
-                str(item.get(k) or "")
-                for k in ("content:encoded", "content", "contentSnippet", "summary")
-            )
-            if phrase in author_text(content).lower() and in_scope(link, self.m.scope):
-                return link
-            if link and in_scope(link, self.m.scope):
-                page = self.read(link)
-                if self.readable(page) and phrase in author_text(page.body).lower():
-                    return link
+        except Exception:  # noqa: BLE001 -- a feed we can't parse has no posts
+            return []
+        posts = [(str(item.get("link") or ""), item) for item in items[:FEED_ITEMS]]
+        return [(url, item) for url, item in posts if in_scope(url, self.m.scope)]
+
+    def item_counts(self, url: str, item: dict[str, Any]) -> bool:
+        if any(self.links_back(str(item.get(k) or ""), url) for k in _ITEM_HTML):
+            return True
+        return self.has_phrase(" ".join(str(item.get(k) or "") for k in _ITEM_TEXT))
+
+    def post_page_that_counts(self, urls: list[str]) -> str | None:
+        for url in urls:
+            page = self.read(url)
+            if self.readable(page) and self.counts(page.body, url):
+                return url
         return None
 
     # --- the check -------------------------------------------------------------------
+
+    def counts(self, html: str, base: str) -> bool:
+        return self.links_back(html, base) or self.has_phrase(html)
 
     def pages_to_read(self, root: Fetched) -> list[tuple[str, str]]:
         """The root, the first About spelling that answers, nav links named About."""
@@ -215,40 +253,56 @@ class _Check:
                 read.append((href, got.body))
         return read
 
-    def phrase_on(self, read: list[tuple[str, str]]) -> str | None:
-        phrase = self.phrase()
-        if not phrase:
-            return None
-        for url, body in read:
-            if phrase in author_text(body).lower():
-                return url
-        if read and read[0][0] == self.m.scope:
-            return self.feed_page_with_phrase(read[0][1], phrase)
-        return None
+    def passed(self, url: str) -> LinkCheck:
+        return LinkCheck(passed=True, page_url=url, pages=self.pages)
+
+    def missed(self, reason: str, *, failed: bool = False) -> LinkCheck:
+        return LinkCheck(passed=False, pages=self.pages, reason=reason, failed=failed)
 
     def run(self) -> LinkCheck:
+        """The page the link was last found on, then the rest of the site.
+
+        Reading that page first keeps a post counting after it leaves the feed's newest
+        items, and makes the usual check at approval two reads.
+        """
         site = site_label(self.m.scope)
+        before = self.m.verified_by_url
+        if not before or not in_scope(before, self.m.scope):
+            return self.search(site)
+        got = self.read(before)
+        if self.readable(got) and self.counts(got.body, before):
+            return self.passed(before)
+        was_read = got.ok or got.status in NOT_RETRIED
+        result = self.search(site, link_gone=was_read)
+        if result.passed or was_read:
+            return result
+        return self.missed(f"Couldn't read {before}.", failed=True)
+
+    def search(self, site: str, *, link_gone: bool = False) -> LinkCheck:
+        """``link_gone``: the page the link was on was read, and it isn't there now."""
         root = self.read(self.m.scope)
         if not root.ok:
             status = f" ({root.status})" if root.status else ""
-            return LinkCheck(
-                passed=False,
-                pages=self.pages,
-                reason=f"Couldn't read {site}{status}.",
-                failed=True,
-            )
+            return self.missed(f"Couldn't read {site}{status}.", failed=True)
         read = self.pages_to_read(root)
         for url, body in read:
-            if self.links_back(body, url):
-                return LinkCheck(passed=True, page_url=url, pages=self.pages)
-        by_phrase = self.phrase_on(read)
-        if by_phrase:
-            return LinkCheck(passed=True, page_url=by_phrase, pages=self.pages)
-        return LinkCheck(
-            passed=False,
-            pages=self.pages,
-            reason=f"No link to your PermaPress page was found on {site}.",
-        )
+            if self.counts(body, url):
+                return self.passed(url)
+        posts = self.recent_posts(root.body) if self.readable(root) else []
+        for url, item in posts:
+            if self.item_counts(url, item):
+                return self.passed(url)
+        try:
+            found = self.post_page_that_counts([url for url, _item in posts])
+        except LinkUncheckedError:
+            # Out of time with only post pages left. That is a miss when the page the
+            # link was on no longer has it; otherwise nobody can say yet.
+            if not link_gone:
+                raise
+            found = None
+        if found:
+            return self.passed(found)
+        return self.missed(f"No link to your PermaPress page was found on {site}.")
 
 
 def check_link(migration: Migration, fetcher: Fetcher) -> LinkCheck:

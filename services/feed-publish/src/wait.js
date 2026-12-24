@@ -12,6 +12,30 @@ import {
   signerErrorCode,
 } from './errors.js'
 
+// The longest delay setTimeout takes; a longer one fires at once, as NaN does.
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+function waitMs(env, name, fallback) {
+  const raw = env[name]?.trim()
+  if (!raw) return fallback
+  const ms = Number(raw)
+  if (!Number.isInteger(ms) || ms <= 0 || ms > MAX_TIMER_MS) {
+    throw new Error(`${name} must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS}, got "${raw}"`)
+  }
+  return ms
+}
+
+/**
+ * How long a publish waits (see index.js), from env; the defaults where a variable is unset or
+ * empty. Throws naming a variable that isn't a usable time.
+ */
+export function waitTimesFromEnv(env = process.env) {
+  return {
+    waitMs: waitMs(env, 'FEED_PUBLISH_WAIT_MS', 240_000),
+    maxWaitMs: waitMs(env, 'FEED_PUBLISH_MAX_WAIT_MS', 285_000),
+  }
+}
+
 function stateLabel(value) {
   return typeof value === 'string' ? value : JSON.stringify(value)
 }

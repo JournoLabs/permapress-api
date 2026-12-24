@@ -10,6 +10,7 @@ from io import StringIO
 from unittest import mock
 
 import pytest
+from django.core.management import CommandError
 from django.core.management import call_command
 
 from permapress_api.auto_publish.models import FeedItemRun
@@ -277,6 +278,14 @@ def test_command_prints_and_stores_the_report(ready_migration, tmp_path):
     m = Migration.objects.get(pk=m.pk)
     assert m.report["discovery"]["overall"]["recall"] == 1.0
     assert m.reported_at is not None
+
+
+def test_command_refuses_a_re_publish_on_another_chain(ready_migration):
+    m = ready_migration
+    Migration.objects.filter(pk=m.pk).update(chain_id=m.chain_id + 1)
+    with pytest.raises(CommandError, match=rf"^No Re-publish {m.pk} on this chain\.$"):
+        call_command("migration_report", str(m.pk), "--no-gas", stdout=StringIO())
+    assert Migration.objects.get(pk=m.pk).reported_at is None
 
 
 def _feed_publish(responses, sent):

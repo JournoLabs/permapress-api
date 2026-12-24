@@ -23,13 +23,15 @@
 #     parts left after a restart (src/resume.js). Unset, each process starts a fresh temp dir.
 #   KEY_SIGNER_URL, KEY_SIGNER_REGION, KEY_SIGNER_SIGN_ACCESS_KEY_ID,
 #     KEY_SIGNER_SIGN_SECRET_ACCESS_KEY — the key signer (services/key-signer) and its sign user's
-#     access key, for grants whose session key is in KMS (`sessionKey` in the body). Without them
-#     such a publish answers 503; grants with a local key don't need them. A UserOp goes to the
+#     access key, for grants whose session key is in KMS (`sessionKey` in the body). With none
+#     set such a publish answers 503, and grants with a local key work. With KEY_SIGNER_URL set and
+#     any other missing, feed-publish doesn't start and names what is missing. A UserOp goes to the
 #     signer as the UserOp itself, after checking it hashes to what thirdweb asks to sign
 #     (src/remoteSigner.js, permapress 0319); a policy refusal is a 422 with its rule, or a 503
 #     for the hourly spending budget.
 #   FEED_PUBLISH_WAIT_MS / FEED_PUBLISH_MAX_WAIT_MS (optional) — a publish stops after 240 s
-#     without a new part recorded, and after 285 s in all (under Django's 300 s).
+#     without a new part recorded, and after 285 s in all (under Django's 300 s). In ms; a value
+#     that isn't a whole number stops startup and names the variable.
 #
 # Chain (optional; unset is OP Sepolia — src/chain.js, mirrors permapress
 # packages/imprint/src/chain.ts):

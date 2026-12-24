@@ -4,6 +4,7 @@ import ipaddress
 import json
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -57,6 +58,25 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", f"http://[::1]:{self.server.server_port}/page")
             self.end_headers()
+        elif self.path.startswith("/slow-hop/"):
+            # Each hop answers inside STEP_SECONDS; the chain outlasts TOTAL_SECONDS.
+            time.sleep(0.2)
+            self.send_response(302)
+            self.send_header("Location", f"{self.path}x")
+            self.send_header("Content-Length", "0")
+            # A new connection for every hop.
+            self.send_header("Connection", "close")
+            self.end_headers()
+        elif self.path == "/drip-headers":
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+            for n in range(20):
+                time.sleep(0.1)
+                try:
+                    self.wfile.write(f"X-{n}: y\r\n".encode())
+                except OSError:
+                    return
+        elif self.path == "/stall":
+            time.sleep(1.5)
         else:
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -187,6 +207,60 @@ def test_stops_at_the_size_limit(
     monkeypatch.setattr(fetch_text_module, "MAX_BYTES", 1024)
     res = api_client.get("/api/fetch-text", {"url": f"{origin}/big"})
     assert res.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+
+
+@pytest.mark.parametrize("path", ["/slow-hop/", "/drip-headers", "/stall"])
+def test_the_total_bound_holds_before_the_body(
+    api_client: APIClient,
+    origin: str,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    monkeypatch.setattr(fetch_text_module, "STEP_SECONDS", 10.0)
+    monkeypatch.setattr(fetch_text_module, "TOTAL_SECONDS", 0.5)
+    started = time.monotonic()
+    res = api_client.get("/api/fetch-text", {"url": f"{origin}{path}"})
+    elapsed = time.monotonic() - started
+    assert res.status_code == status.HTTP_504_GATEWAY_TIMEOUT
+    assert res.json() == {"error": "Page fetch timed out"}
+    assert elapsed < 0.9  # noqa: PLR2004
+
+
+def test_a_connect_gets_only_the_time_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[float] = []
+
+    def connect(address, timeout=None, source_address=None):
+        given.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr(socket, "getaddrinfo", _answers("93.184.215.14"))
+    monkeypatch.setattr(socket, "create_connection", connect)
+    monkeypatch.setattr(fetch_text_module, "TOTAL_SECONDS", 2.0)
+    with pytest.raises(fetch_text_module.FetchTextError) as exc:
+        fetch_text_module.fetch_text("http://slow.example.com/")
+    assert exc.value.status == status.HTTP_504_GATEWAY_TIMEOUT
+    assert len(given) == 1
+    assert 0 < given[0] <= 2.0  # noqa: PLR2004
+
+
+def test_a_lookup_that_outlasts_the_bound_opens_no_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = _answers("93.184.215.14")
+
+    def slow(*args, **kwargs):
+        time.sleep(0.2)
+        return answers(*args, **kwargs)
+
+    def connect(*args, **kwargs):
+        pytest.fail("connected after the time ran out")
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    monkeypatch.setattr(socket, "create_connection", connect)
+    monkeypatch.setattr(fetch_text_module, "TOTAL_SECONDS", 0.1)
+    with pytest.raises(fetch_text_module.FetchTextError) as exc:
+        fetch_text_module.fetch_text("http://slow.example.com/")
+    assert exc.value.status == status.HTTP_504_GATEWAY_TIMEOUT
 
 
 def test_refuses_a_request_without_a_session() -> None:

@@ -98,3 +98,15 @@ class TestAdminLoginRedirect:
         response = self._login(next_url)
         assert response.status_code == HTTPStatus.FOUND
         assert response["Location"] == reverse("admin:index")
+
+    def test_password_sign_in_opens_admin_and_forward_auth(self):
+        user = UserFactory.create(is_staff=True, password=self.password)
+        client = Client()
+        client.post(
+            reverse("admin_login"),
+            {"username": user.get_username(), "password": self.password},
+        )
+        assert client.get(reverse("admin:index")).status_code == HTTPStatus.OK
+        response = client.get(reverse("ops_auth:forward-auth-admin"))
+        assert response.status_code == HTTPStatus.OK
+        assert response["X-Forwarded-User"] == user.get_username()

@@ -5,11 +5,13 @@ from __future__ import annotations
 import copy
 from unittest import mock
 
+import httpx
 import pytest
 from django.core.cache import cache
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
@@ -146,6 +148,32 @@ def test_sample_busy_host_is_503(api, ready_migration):
         res = api.get(f"/api/migrations/{ready_migration.pk}/sample")
     assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert res.json()["error"] == "ghost.test asked us to wait. Try again in a minute."
+
+
+def test_sample_of_a_refused_address_has_no_body(api, ready_migration):
+    newest = ready_migration.candidates.get(canonical_url="https://ghost.test/post-5")
+    refused = FakeFetcher(
+        fail_on={newest.url: FetchRefusedError("URL host is not allowed")},
+    )
+    with mock.patch.object(views, "Fetcher", return_value=refused):
+        res = api.get(f"/api/migrations/{ready_migration.pk}/sample")
+    assert res.status_code == status.HTTP_200_OK
+    assert res.json()["rawItem"]["title"] == "Post 5"
+    assert "content:encoded" not in res.json()["rawItem"]
+
+
+def test_sample_transport_error_is_503_and_not_cached(api, ready_migration):
+    newest = ready_migration.candidates.get(canonical_url="https://ghost.test/post-5")
+    down = FakeFetcher(fail_on={newest.url: httpx.ConnectError("down")})
+    url = f"/api/migrations/{ready_migration.pk}/sample"
+    with mock.patch.object(views, "Fetcher", return_value=down):
+        res = api.get(url)
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert res.json()["error"] == (
+        "PermaPress couldn't read ghost.test just now. Try again in a minute."
+    )
+    with mock.patch.object(views, "Fetcher", return_value=site_for(ready_migration)):
+        assert api.get(url).json()["rawItem"]["content:encoded"] == BODY
 
 
 def running(m) -> Migration:

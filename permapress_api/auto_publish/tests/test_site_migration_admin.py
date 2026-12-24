@@ -6,6 +6,7 @@ from http import HTTPStatus
 from unittest import mock
 
 import pytest
+from django.contrib.auth.models import Permission
 from django.core.cache import cache
 from django.utils import timezone
 
@@ -13,6 +14,7 @@ from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.site_migration import inspect
+from permapress_api.users.tests.factories import UserFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -97,6 +99,46 @@ def test_admin_reinspects_only_a_ready_migration(admin_client, ready_migration):
     ) as delay:
         act(admin_client, "inspect_unreadable_again", ready_migration.pk)
     delay.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("codenames", "offered"),
+    [(["view_migration"], False), (["view_migration", "change_migration"], True)],
+)
+def test_restart_actions_need_change_permission(
+    client,
+    ready_migration,
+    codenames,
+    *,
+    offered,
+):
+    user = UserFactory.create(is_staff=True)
+    user.user_permissions.set(Permission.objects.filter(codename__in=codenames))
+    client.force_login(user)
+    page = client.get(CHANGELIST)
+    assert page.status_code == HTTPStatus.OK
+    for action in ("start_discovery_again", "inspect_unreadable_again"):
+        assert (action in page.text) is offered
+    failed = Migration.objects.create(
+        wallet_address=ready_migration.wallet_address,
+        publication_seed_uid=ready_migration.publication_seed_uid,
+        source_url="https://other.test/",
+        scope="https://other.test/",
+        status=Migration.Status.FAILED,
+        linkback_state=Migration.LinkbackState.PASSED,
+    )
+    with (
+        mock.patch(
+            "permapress_api.auto_publish.tasks.discover_migration.delay",
+        ) as discover,
+        mock.patch(
+            "permapress_api.auto_publish.tasks.inspect_migration.delay",
+        ) as reinspect,
+    ):
+        act(client, "start_discovery_again", failed.pk)
+        act(client, "inspect_unreadable_again", ready_migration.pk)
+    assert discover.called is offered
+    assert reinspect.called is offered
 
 
 def test_admin_lists_approvals_read_only(admin_client, ready_migration):
