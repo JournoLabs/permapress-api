@@ -34,7 +34,8 @@ set -euo pipefail
 REPO=JournoLabs/permapress-api
 UPSTREAM_REPO=JournoLabs/permapress
 
-REQUIRED_CHECKS=(linter pytest sidecars) # .github/workflows/ci.yml
+# Every job in .github/workflows/ci.yml without an `if:`; tests/test_ci_required_checks.py compares them.
+REQUIRED_CHECKS=(linter pytest docs production-image sidecars)
 
 CI_POLL_SECONDS=30
 GATE_POLL_SECONDS=120

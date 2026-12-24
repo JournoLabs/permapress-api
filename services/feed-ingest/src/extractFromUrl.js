@@ -24,8 +24,9 @@ function withMetadata(out, metadata) {
  *
  * With `allowEmpty`, a page whose body can't be extracted returns `html: ''` and the page's own
  * metadata instead of a 422 (portfolio resolve: a player page, or a paywall's teaser shell).
- * With `archive`, the page is read as Re-publish reads it, under `ARCHIVE_UA`, which the
- * site's robots.txt names.
+ * With `archive`, the page and its images are read as Re-publish reads them, under
+ * `ARCHIVE_UA`, which the site's robots.txt names. Django checks robots.txt for the page's
+ * address only; image addresses aren't checked.
  *
  * @param {string} url
  * @param {{ allowEmpty?: boolean, archive?: boolean }} [opts]
@@ -33,10 +34,8 @@ function withMetadata(out, metadata) {
  */
 export async function extractFromUrl(url, opts = {}) {
   assertSafeHttpUrl(url)
-  const { html: rawHtml, finalUrl } = await fetchPage(
-    url,
-    opts.archive ? { userAgent: ARCHIVE_UA } : {},
-  )
+  const agent = opts.archive ? { userAgent: ARCHIVE_UA } : {}
+  const { html: rawHtml, finalUrl } = await fetchPage(url, agent)
   let processed
   try {
     processed = processHtml(rawHtml, finalUrl)
@@ -46,7 +45,7 @@ export async function extractFromUrl(url, opts = {}) {
     }
     throw err
   }
-  const html = await materializeImages(processed.processedHtml, finalUrl)
+  const html = await materializeImages(processed.processedHtml, finalUrl, agent)
   return withMetadata({ html, finalUrl }, processed.metadata)
 }
 

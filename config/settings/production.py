@@ -12,6 +12,7 @@ from .base import *  # noqa: F403
 from .base import DATABASES
 from .base import INSTALLED_APPS
 from .base import PERMAPRESS_DOMAIN
+from .base import PERMAPRESS_ENV
 from .base import REDIS_URL
 from .base import SPECTACULAR_SETTINGS
 from .base import env
@@ -257,7 +258,8 @@ sentry_sdk.init(
     data_collection=SENTRY_DATA_COLLECTION,
     # On by default since 3.0; it would regroup existing issues raised from log messages.
     attach_stacktrace=False,
-    environment=env("SENTRY_ENVIRONMENT", default="production"),
+    # The deploy's own environment, so staging's errors aren't filed under production.
+    environment=env("SENTRY_ENVIRONMENT", default=PERMAPRESS_ENV or "production"),
     traces_sample_rate=env.float("SENTRY_TRACES_SAMPLE_RATE", default=0.0),
 )
 

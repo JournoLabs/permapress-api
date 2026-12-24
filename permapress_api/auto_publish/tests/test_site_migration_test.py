@@ -7,11 +7,13 @@ from datetime import timedelta
 from typing import Any
 from unittest import mock
 
+import httpx
 import pytest
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.services import item_author
@@ -309,6 +311,38 @@ def test_a_busy_site_is_503(api, ready_migration, sidecar):
         )
     assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert res.json()["error"] == "ghost.test asked us to wait. Try again in a minute."
+
+
+def test_a_refused_address_is_a_test_that_failed(api, ready_migration, sidecar):
+    c = first(ready_migration)
+    refused = FakeFetcher(fail_on={c.url: FetchRefusedError("URL host is not allowed")})
+    with mock.patch.object(trial, "Fetcher", return_value=refused):
+        res = api.post(
+            f"/api/migrations/{ready_migration.pk}/test",
+            {"candidateId": c.pk},
+            format="json",
+        )
+    assert res.status_code == status.HTTP_200_OK
+    assert res.json()["run"]["error"] == (
+        "Couldn't read this page on ghost.test: URL host is not allowed"
+    )
+    assert res.json()["bag"] is None
+
+
+def test_a_transport_error_is_503_and_no_test(api, ready_migration, sidecar):
+    c = first(ready_migration)
+    down = FakeFetcher(fail_on={c.url: httpx.ConnectError("down")})
+    with mock.patch.object(trial, "Fetcher", return_value=down):
+        res = api.post(
+            f"/api/migrations/{ready_migration.pk}/test",
+            {"candidateId": c.pk},
+            format="json",
+        )
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert res.json()["error"] == (
+        "PermaPress couldn't read ghost.test just now. Try again in a minute."
+    )
+    assert not trial.tested_since_map_change(ready_migration)
 
 
 def test_tests_list_marks_those_before_the_map_changed(

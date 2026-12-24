@@ -88,6 +88,18 @@ def _parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def recover_personal_signer(message: str, signature: str) -> str | None:
+    """The address that personal_signed ``message``, lowercased; None if unreadable."""
+    try:
+        recovered = Account.recover_message(
+            encode_defunct(text=message),
+            signature=signature,
+        )
+    except Exception:  # noqa: BLE001 -- eth_keys raises its own types for a bad signature
+        return None
+    return str(recovered).lower()
+
+
 def verify_login_payload(  # noqa: PLR0911
     payload: dict[str, Any],
     signature: str,
@@ -126,11 +138,10 @@ def verify_login_payload(  # noqa: PLR0911
 
     try:
         message = create_login_message(payload)
-        encoded = encode_defunct(text=message)
-        recovered = Account.recover_message(encoded, signature=signature)
-    except (ValueError, TypeError) as exc:
-        return False, f"Invalid signature: {exc}"
+    except KeyError, ValueError, TypeError:
+        return False, "Invalid payload"
 
-    if recovered.lower() != str(payload.get("address", "")).lower():
+    signer = recover_personal_signer(message, signature)
+    if signer is None or signer != str(payload.get("address", "")).lower():
         return False, "Invalid signature"
     return True, None

@@ -13,13 +13,12 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from permapress_api.billing import services
+from permapress_api.billing.auth import PublicAPIView
+from permapress_api.billing.auth import WalletAPIView
 from permapress_api.billing.auth import json_object
-from permapress_api.billing.auth import wallet_from_request
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.siwe import generate_login_payload
 from permapress_api.billing.siwe import normalize_wallet
@@ -62,10 +61,7 @@ def capabilities() -> list[str]:
     return sorted(names)
 
 
-class HealthView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class HealthView(PublicAPIView):
     def get(self, request: Request) -> Response:
         return Response(
             {
@@ -80,10 +76,7 @@ class HealthView(APIView):
         )
 
 
-class AuthPayloadView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class AuthPayloadView(PublicAPIView):
     def get(self, request: Request) -> Response:
         address = request.query_params.get("address")
         chain_id_raw = request.query_params.get("chainId")
@@ -109,10 +102,7 @@ class AuthPayloadView(APIView):
         return Response({"payload": payload})
 
 
-class AuthLoginView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class AuthLoginView(PublicAPIView):
     def post(self, request: Request) -> Response:
         data = json_object(request)
         payload = data.get("payload")
@@ -144,36 +134,24 @@ class AuthLoginView(APIView):
         return Response({"token": token, "wallet": wallet})
 
 
-class TesterFeaturesView(APIView):
+class TesterFeaturesView(WalletAPIView):
     """The tester-only flags on here for the caller (permapress 0305).
 
     Flags on for everyone aren't listed: the web reads those from its own
     features.json. Nothing records who asked.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         return Response(
             {"features": tester_features(wallet)},
             headers={"Cache-Control": "no-store"},
         )
 
 
-class BillingStatusView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class BillingStatusView(WalletAPIView):
     def get(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         customer_id = services.get_customer_id(wallet)
         row = (
             services.pull_subscription_from_stripe(wallet)
@@ -197,15 +175,9 @@ class BillingStatusView(APIView):
         )
 
 
-class BillingCheckoutView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class BillingCheckoutView(WalletAPIView):
     def post(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         data = json_object(request)
         buying_handle = data.get("purchase") == purchase.PURCHASE_HANDLE
         if buying_handle:
@@ -298,15 +270,9 @@ def _handle_checkout(
     )
 
 
-class BillingPortalView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class BillingPortalView(WalletAPIView):
     def post(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         return_url = json_object(request).get("returnUrl")
         if not return_url:
             return Response(

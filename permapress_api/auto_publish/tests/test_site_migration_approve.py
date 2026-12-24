@@ -5,19 +5,23 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest import mock
 
+import httpx
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.site_migration import approval
+from permapress_api.auto_publish.site_migration import linkback
 from permapress_api.auto_publish.site_migration import views
 from permapress_api.auto_publish.site_migration.approval import build_batch
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
@@ -368,9 +372,20 @@ def test_link_gone_is_409_and_the_same_signature_works_once_it_is_back(
 
 @pytest.mark.parametrize(
     "error",
-    [HostBusyError("ghost.test", 30), ChainUnavailableError("down")],
+    [
+        HostBusyError("ghost.test", 30),
+        ChainUnavailableError("down"),
+        FetchRefusedError("URL host is not allowed"),
+        httpx.ConnectError("refused"),
+    ],
 )
-def test_a_busy_site_is_503_and_nothing_is_approved(api, m, key, link_ok, error):
+def test_a_site_we_cant_read_is_503_and_nothing_is_approved(
+    api,
+    m,
+    key,
+    link_ok,
+    error,
+):
     pick(m, "post-1")
     body = body_for(key, batch(api, m))
     link_ok.side_effect = error
@@ -389,6 +404,132 @@ def test_the_link_check_stops_at_its_budget(m):
         pytest.raises(approval.LinkUncheckedError),
     ):
         fetcher.get("https://ghost.test/")
+
+
+class SlowSite:
+    """ghost.test behind the real budget fetcher; each read takes ``read_s``."""
+
+    feed = "https://ghost.test/rss/"
+
+    def __init__(self, read_s: float, posts: int = 5) -> None:
+        self.read_s = read_s
+        self.now = 1000.0
+        self.reads: list[str] = []
+        self.posts = [f"https://ghost.test/p{i}/" for i in range(posts)]
+        tag = f'<link rel="alternate" type="application/rss+xml" href="{self.feed}">'
+        self.pages = {
+            "https://ghost.test/": f"<head>{tag}</head>",
+            "https://ghost.test/about/": "<p>About</p>",
+            self.feed: "<rss/>",
+            **dict.fromkeys(self.posts, "<p>A post</p>"),
+        }
+
+    def sleep(self, s: float) -> None:
+        self.now += s
+
+    def fetch_text(self, url, accept=None):
+        self.reads.append(url)
+        self.now += self.read_s
+        body = self.pages.get(url)
+        found = body is not None
+        return {"status": 200 if found else 404, "finalUrl": url, "body": body or ""}
+
+    def fetcher(self):
+        return approval._BudgetFetcher(  # noqa: SLF001
+            approval.LINK_BUDGET_S,
+            wait_s=approval.LINK_WAIT_S,
+            clock=lambda: self.now,
+            sleep=self.sleep,
+        )
+
+
+@pytest.fixture
+def approve_on(api, m, key, link_ok, settings):
+    """Approve with the real link check reading a SlowSite."""
+    settings.PERMAPRESS_SITE_HOSTS = ["permapress.xyz"]
+    settings.MIGRATION_HOST_DELAY_MS = 1000
+    link_ok.side_effect = linkback.check_link
+    pick(m, "post-1")
+    body = body_for(key, batch(api, m))
+
+    def run(site: SlowSite):
+        cache.clear()
+        started = site.now
+        with (
+            mock.patch.object(approval, "budget_fetcher", site.fetcher),
+            mock.patch.object(linkback.ingest_client, "fetch_text", site.fetch_text),
+            mock.patch.object(
+                linkback.ingest_client,
+                "parse_feed_xml",
+                return_value=[{"link": u} for u in site.posts],
+            ),
+        ):
+            res = approve(api, m, body)
+        return res, site.now - started
+
+    return run
+
+
+def test_a_removed_link_is_409_once_every_recent_post_is_read(approve_on):
+    site = SlowSite(read_s=0.5)
+    res, _took = approve_on(site)
+    assert res.status_code == status.HTTP_409_CONFLICT
+    assert res.data["code"] == "link_gone"
+    assert set(site.posts) <= set(site.reads)
+
+
+def test_a_removed_link_on_a_slow_site_is_409_inside_the_budget(approve_on):
+    """The page it was on, the home page, About and the feed answer; posts run out."""
+    site = SlowSite(read_s=2)
+    res, took = approve_on(site)
+    assert res.status_code == status.HTTP_409_CONFLICT
+    assert res.data["code"] == "link_gone"
+    assert set(site.posts) - set(site.reads)
+    # The last read starts inside the budget and may end just past it.
+    assert took <= approval.LINK_BUDGET_S + site.read_s + 1
+
+
+def test_a_site_too_slow_to_read_its_main_pages_is_503(approve_on):
+    site = SlowSite(read_s=8)
+    res, took = approve_on(site)
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert res.data["code"] == "link_unchecked"
+    assert took <= approval.LINK_BUDGET_S + site.read_s + 1
+
+
+def test_a_link_in_a_post_that_left_the_feed_still_approves(approve_on, m):
+    Migration.objects.filter(pk=m.pk).update(verified_by_url="https://ghost.test/old/")
+    site = SlowSite(read_s=2)
+    me = "https://permapress.xyz/me"
+    site.pages["https://ghost.test/old/"] = f'<p><a href="{me}">Me</a></p>'
+    site.pages[me] = f'<head><meta name="permapress:seed-uid" content="{UID}"></head>'
+    with mock.patch.object(
+        linkback,
+        "check_target",
+        return_value=Target(seed_uid=UID, schema="identity"),
+    ):
+        res, _took = approve_on(site)
+    assert res.status_code == status.HTTP_201_CREATED
+    assert "https://ghost.test/" not in site.reads
+
+
+def test_retries_stop_at_the_link_checks_budget(m):
+    now = [0.0]
+
+    def busy(url, accept=None):
+        now[0] += 20
+        return {"status": 503}
+
+    cache.clear()
+    fetcher = approval.budget_fetcher(budget_s=25, clock=lambda: now[0])
+    fetcher.sleep = lambda s: now.__setitem__(0, now[0] + s)
+    with (
+        mock.patch.object(fetcher, "allowed", return_value=True),
+        mock.patch.object(linkback.ingest_client, "fetch_text", busy),
+        pytest.raises(approval.LinkUncheckedError),
+    ):
+        fetcher.get("https://ghost.test/")
+    assert now[0] < 50  # noqa: PLR2004 -- two tries, not three
 
 
 def test_over_the_limit_is_409(api, m, key, settings):

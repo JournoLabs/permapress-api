@@ -294,6 +294,21 @@ def test_robots_5xx_is_a_busy_host_and_4xx_allows(fake_clock, site):
     assert make_fetcher(fake_clock).allowed("https://ghost.test/a")
 
 
+def test_a_redirect_that_goes_nowhere_is_read_once(fake_clock, site):
+    # feed-ingest answers a loop, or a redirect without Location, with its 3xx.
+    url = "https://ghost.test/loop"
+    site.queue[url] = [answer(302)]
+    got = make_fetcher(fake_clock).get(url)
+    assert got.status == 302  # noqa: PLR2004
+    assert not got.ok
+    assert [u for u, _ in site.starts] == [url]
+
+
+def test_a_robots_redirect_that_goes_nowhere_allows(fake_clock, site):
+    site.robots = answer(302, content_type="text/plain")
+    assert make_fetcher(fake_clock).allowed("https://ghost.test/a")
+
+
 def test_a_refused_url_raises(fake_clock, monkeypatch):
     def refuse(url, accept=None):
         msg = "URL host is not allowed"

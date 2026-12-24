@@ -15,14 +15,14 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
-from rest_framework.views import APIView
 
 from permapress_api.auto_publish.assessment import assess_feed_item
 from permapress_api.auto_publish.assessment import failed
 from permapress_api.auto_publish.assessment import outcome_fields
+from permapress_api.auto_publish.auth import OwnerOrSupportAPIView
+from permapress_api.auto_publish.auth import support_refused
 from permapress_api.auto_publish.authors import AuthorsRefusedError
 from permapress_api.auto_publish.feed_test import ITEM_GONE
 from permapress_api.auto_publish.feed_test import NOT_A_FEED
@@ -47,6 +47,7 @@ from permapress_api.auto_publish.ingest_client import parse_feed_xml
 from permapress_api.auto_publish.key_removal import check_removal
 from permapress_api.auto_publish.key_removal import refresh_open
 from permapress_api.auto_publish.key_removal import removal_to_dict
+from permapress_api.auto_publish.key_signer import KeySignerError
 from permapress_api.auto_publish.media_cache import load_media_blob
 from permapress_api.auto_publish.media_cache import store_media_blob
 from permapress_api.auto_publish.models import FeedItemRun
@@ -84,21 +85,20 @@ from permapress_api.auto_publish.services import validate_mapping_document
 from permapress_api.auto_publish.site_migration.control import pause_on_pipeline
 from permapress_api.auto_publish.support import Actor
 from permapress_api.auto_publish.support import InvalidSupportAccessError
-from permapress_api.auto_publish.support import SupportTokenError
 from permapress_api.auto_publish.support import pipeline_snapshot
 from permapress_api.auto_publish.support import record_support_change
 from permapress_api.auto_publish.support import record_support_retry
-from permapress_api.auto_publish.support import staff_user_is_active
 from permapress_api.auto_publish.support import support_access_for
 from permapress_api.auto_publish.support import support_access_to_dict
 from permapress_api.auto_publish.support import update_support_access
-from permapress_api.auto_publish.support import verify_support_token
 from permapress_api.auto_publish.support_requests import mark_seen
 from permapress_api.auto_publish.support_requests import open_request_for
 from permapress_api.auto_publish.support_requests import report
 from permapress_api.auto_publish.support_requests import request_to_owner_dict
+from permapress_api.billing.auth import PublicAPIView
+from permapress_api.billing.auth import RefusedError
+from permapress_api.billing.auth import WalletAPIView
 from permapress_api.billing.auth import bearer_token
-from permapress_api.billing.auth import wallet_from_request
 from permapress_api.billing.auth import wallet_from_token
 from permapress_api.billing.entitlement import wallet_is_premium
 from permapress_api.billing.services import customer_email
@@ -108,6 +108,7 @@ from permapress_api.users.models import User
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
+    from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
 
@@ -116,50 +117,6 @@ logger = logging.getLogger(__name__)
 PORTFOLIO_URL_MAX = 2048
 PUBLICATION_NAME_MAX = 256
 PIPELINE_CREATE_KEY_MAX = 128
-
-
-def _actor_from_request(request: Request) -> tuple[Actor | None, Response | None]:
-    """
-    The owner with their billing JWT, or PermaPress support with a support token for
-    an owner whose Support access is on (0219). Access is read on every request, so
-    a switch the owner turns off takes effect on support's next one.
-    """
-    token = bearer_token(request)
-    if not token:
-        return None, Response(
-            {"error": "Unauthorized"},
-            status=status.HTTP_401_UNAUTHORIZED,
-        )
-    wallet = wallet_from_token(token)
-    if wallet is not None:
-        return Actor(wallet=wallet), None
-    try:
-        actor = verify_support_token(token)
-    except SupportTokenError:
-        return None, Response(
-            {"error": "Invalid token"},
-            status=status.HTTP_401_UNAUTHORIZED,
-        )
-    # A token outlives a staff user who has since left or lost staff: check each time.
-    if not staff_user_is_active(actor.staff_user_id):
-        return None, Response(
-            {"error": "Invalid token"},
-            status=status.HTTP_401_UNAUTHORIZED,
-        )
-    access = support_access_for(actor.wallet)
-    if access is None or not access.enabled:
-        return None, _support_refused("support_access_off")
-    return actor, None
-
-
-def _support_refused(error: str) -> Response:
-    """A support write the owner's switches don't allow (0219), or 0224's limit."""
-    code = (
-        status.HTTP_409_CONFLICT
-        if error in {"support_feed_is_on", "grant_inactive"}
-        else status.HTTP_403_FORBIDDEN
-    )
-    return Response({"error": error}, status=code)
 
 
 def _support_switch(actor: Actor, field: str) -> bool:
@@ -172,9 +129,9 @@ def _support_publish_refusal(actor: Actor) -> Response | None:
     if not actor.is_support:
         return None
     if not _support_switch(actor, "can_turn_on"):
-        return _support_refused("support_publish_off")
+        return support_refused("support_publish_off")
     if not is_grant_active(get_grant_for_wallet(actor.wallet)):
-        return _support_refused("grant_inactive")
+        return support_refused("grant_inactive")
     return None
 
 
@@ -188,12 +145,12 @@ def _support_put_refusal(
     off is allowed; off → on needs Turn on and the owner's active grant.
     """
     if pipeline.enabled:
-        return _support_refused("support_feed_is_on") if fields["enabled"] else None
+        return support_refused("support_feed_is_on") if fields["enabled"] else None
     if fields["enabled"]:
         if not _support_switch(actor, "can_turn_on"):
-            return _support_refused("support_turn_on_off")
+            return support_refused("support_turn_on_off")
         if not is_grant_active(get_grant_for_wallet(actor.wallet)):
-            return _support_refused("grant_inactive")
+            return support_refused("grant_inactive")
     return None
 
 
@@ -383,17 +340,11 @@ MIGRATION_FINISHED = (
 )
 
 
-class FeedPipelineListView(APIView):
+class FeedPipelineListView(OwnerOrSupportAPIView):
     """List or create feed pipelines owned by the JWT wallet."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         wallet = actor.wallet
         pipelines = (
             FeedPipeline.objects.on_this_chain()
@@ -408,16 +359,13 @@ class FeedPipelineListView(APIView):
         return Response({"pipelines": [pipeline_to_dict(p) for p in pipelines]})
 
     def post(self, request: Request) -> Response:  # noqa: C901, PLR0911, PLR0912
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         wallet = actor.wallet
         premium_err = _require_premium(wallet)
         if premium_err:
             return premium_err
         if actor.is_support and not _support_switch(actor, "can_create"):
-            return _support_refused("support_create_off")
+            return support_refused("support_create_off")
 
         data = request.data if isinstance(request.data, dict) else {}
         publication_seed_uid = data.get("publicationSeedUid")
@@ -498,15 +446,12 @@ def _set_unassigned_author(
         setattr(pipeline, key, value)
 
 
-class FeedPipelineDetailView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+class FeedPipelineDetailView(OwnerOrSupportAPIView):
+    # Deleting is the owner's alone (0219): support's token is refused there.
+    owner_only_methods = ("DELETE",)
 
     def get(self, request: Request, pipeline_id: str) -> Response:
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         pipeline, pipe_err = _owned_pipeline(actor.wallet, pipeline_id)
         if pipe_err:
             return pipe_err
@@ -514,10 +459,7 @@ class FeedPipelineDetailView(APIView):
         return Response(pipeline_to_dict(pipeline))
 
     def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911, PLR0912
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -600,10 +542,7 @@ class FeedPipelineDetailView(APIView):
     def delete(self, request: Request, pipeline_id: str) -> Response:
         # The owner's alone (0219), with or without Premium: what they made is theirs
         # to remove after a subscription ends (0263).
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.actor.wallet
         pipeline, pipe_err = _owned_pipeline(wallet, pipeline_id)
         if pipe_err:
             return pipe_err
@@ -633,18 +572,12 @@ class FeedPipelineDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class FeedPipelineAuthorsView(APIView):
+class FeedPipelineAuthorsView(OwnerOrSupportAPIView):
     """Write the authors lookup entries alone; never pauses (0185)."""
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
 
     def put(self, request: Request, pipeline_id: str) -> Response:
         # Support may assign names on a running feed: this never pauses (0185, 0224).
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -662,17 +595,11 @@ class FeedPipelineAuthorsView(APIView):
         return Response({"pipeline": pipeline_to_dict(pipeline)})
 
 
-class FeedPipelineTestView(APIView):
+class FeedPipelineTestView(OwnerOrSupportAPIView):
     """Dry-run map + resolve for one sample item (0118). Does not seal."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request: Request, pipeline_id: str) -> Response:  # noqa: PLR0911
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+    def post(self, request: Request, pipeline_id: str) -> Response:
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -782,15 +709,9 @@ class FeedPipelineTestView(APIView):
         )
 
 
-class FeedPreviewView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class FeedPreviewView(OwnerOrSupportAPIView):
     def post(self, request: Request) -> Response:
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -828,17 +749,11 @@ class FeedPreviewView(APIView):
         return Response({"xml": xml, "channelTitle": channel_title})
 
 
-class FeedResolveView(APIView):
+class FeedResolveView(OwnerOrSupportAPIView):
     """Probe a URL for the feed map sample (0113)."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request: Request) -> Response:  # noqa: C901, PLR0911, PLR0912
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+    def post(self, request: Request) -> Response:  # noqa: C901, PLR0911
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -916,7 +831,7 @@ class FeedResolveView(APIView):
         return Response(body)
 
 
-class PortfolioResolveView(APIView):
+class PortfolioResolveView(WalletAPIView):
     """Probe a link for a portfolio clip (0197). Signed in; no premium gate.
 
     Body: ``url``, and optionally ``maxFileBytes``: a file over it is reported by size
@@ -924,14 +839,7 @@ class PortfolioResolveView(APIView):
     minutes.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request) -> Response:
-        _wallet, err = wallet_from_request(request)
-        if err:
-            return err
-
         data = request.data if isinstance(request.data, dict) else {}
         page_url = data.get("url")
         if not isinstance(page_url, str) or not page_url.strip():
@@ -1008,7 +916,7 @@ class FetchTextIPThrottle(SimpleRateThrottle):
         return settings.FETCH_TEXT_IP_THROTTLE_RATE
 
 
-class FetchTextView(APIView):
+class FetchTextView(WalletAPIView):
     """A page's HTML for Bring-in on the web app (desktop fetches it itself).
 
     ``GET ?url=``. Signed in with the billing JWT, which any wallet gets by signing
@@ -1016,14 +924,9 @@ class FetchTextView(APIView):
     (``fetch_text``); this view bounds the URL.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
     throttle_classes = [FetchTextWalletThrottle, FetchTextIPThrottle]
 
     def get(self, request: Request) -> HttpResponse | Response:
-        _wallet, err = wallet_from_request(request)
-        if err:
-            return err
         raw = request.query_params.get("url", "").strip()
         if not raw:
             return Response(
@@ -1050,14 +953,11 @@ class FetchTextView(APIView):
         )
 
 
-class FeedResolveMediaView(APIView):
+class FeedResolveMediaView(PublicAPIView):
     """Short-lived sample media for Preview file (0113).
 
     Auth is the opaque token — browsers cannot send Bearer on <img>/<audio> src.
     """
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
 
     def get(self, request: Request, token: str) -> HttpResponse:
         blob = load_media_blob(token)
@@ -1070,15 +970,9 @@ class FeedResolveMediaView(APIView):
         )
 
 
-class FeedRunsView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class FeedRunsView(OwnerOrSupportAPIView):
     def get(self, request: Request, pipeline_id: str) -> Response:
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         wallet = actor.wallet
         parsed = _parse_pipeline_id(pipeline_id)
         if parsed is None:
@@ -1096,17 +990,11 @@ class FeedRunsView(APIView):
         return Response({"runs": [run_to_dict(r) for r in runs]})
 
 
-class FeedRunRetryView(APIView):
+class FeedRunRetryView(OwnerOrSupportAPIView):
     """Try a held or failed item again with the current map and When (0147)."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request, pipeline_id: str, run_id: str) -> Response:  # noqa: PLR0911
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -1145,18 +1033,12 @@ class FeedRunRetryView(APIView):
         return Response({"run": run_to_dict(run)})
 
 
-class FeedRunCancelView(APIView):
+class FeedRunCancelView(WalletAPIView):
     """Take a queued item out of the publish queue before it starts (0248)."""
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
 
     def post(self, request: Request, pipeline_id: str, run_id: str) -> Response:
         # No Premium check: taking an item out of the queue publishes nothing.
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         pipeline, pipe_err = _owned_pipeline(wallet, pipeline_id)
         if pipe_err:
             return pipe_err
@@ -1178,17 +1060,11 @@ class FeedRunCancelView(APIView):
         return Response({"run": run_to_dict(run)})
 
 
-class FeedPipelineReleaseView(APIView):
+class FeedPipelineReleaseView(OwnerOrSupportAPIView):
     """Publish every item held for one name, when the author asks (0248)."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request, pipeline_id: str) -> Response:  # noqa: PLR0911
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
             return premium_err
@@ -1223,17 +1099,11 @@ class FeedPipelineReleaseView(APIView):
         return Response({"runs": [run_to_dict(run) for run in runs]})
 
 
-class FeedPipelineCheckView(APIView):
+class FeedPipelineCheckView(WalletAPIView):
     """Check now: poll this pipeline's feed immediately, once per cooldown (0152)."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request, pipeline_id: str) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         premium_err = _require_premium(wallet)
         if premium_err:
             return premium_err
@@ -1259,59 +1129,40 @@ class FeedPipelineCheckView(APIView):
         return Response({"pipeline": pipeline_to_dict(pipeline), "created": created})
 
 
-class FeedAutomationStatusView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class FeedAutomationStatusView(WalletAPIView):
     def get(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         grant = get_grant_for_wallet(wallet)
         if grant is None:
             return Response({"status": "missing", "needsEnroll": True})
         return Response(grant_to_dict(grant))
 
 
-def _keys_to_remove_off() -> Response | None:
-    if feature_on("owner-removes-key"):
-        return None
-    return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+class KeysToRemoveAPIView(WalletAPIView):
+    """404 wherever the ``owner-removes-key`` flag is off, whoever asks (0301)."""
+
+    def sign_in(self, request: Request) -> None:
+        if not feature_on("owner-removes-key"):
+            raise RefusedError(
+                Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND),
+            )
+        super().sign_in(request)
 
 
-class KeysToRemoveView(APIView):
+class KeysToRemoveView(KeysToRemoveAPIView):
     """The owner's open keys to remove; a chain read first closes gone ones (0301)."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        off = _keys_to_remove_off()
-        if off:
-            return off
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         keys = [removal_to_dict(r, checked=c) for r, c in refresh_open(wallet)]
         return Response({"keys": keys})
 
 
-class KeyToRemoveCheckView(APIView):
+class KeyToRemoveCheckView(KeysToRemoveAPIView):
     """After the owner's wallet step: close the record if the chain shows it gone."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request, removal_id: int) -> Response:
-        off = _keys_to_remove_off()
-        if off:
-            return off
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         removal = (
             SessionKeyRemoval.objects.on_this_chain()
             .filter(
@@ -1336,15 +1187,15 @@ class KeyToRemoveCheckView(APIView):
 EXECUTOR_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
-class FeedAutomationPrepareView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+PREPARE_SIGNER_ERROR = (
+    "PermaPress couldn't create the key Auto-publish signs with, so nothing changed. "
+    "Try again in a minute."
+)
 
+
+class FeedAutomationPrepareView(WalletAPIView):
     def post(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         premium_err = _require_premium(wallet)
         if premium_err:
             return premium_err
@@ -1377,23 +1228,19 @@ class FeedAutomationPrepareView(APIView):
                 managed_address=managed.strip(),
                 executor_address=executor.strip() if executor else None,
             )
-        except (OSError, ValueError, RuntimeError) as exc:
+        except KeySignerError:
+            # Raised before the grant row is touched, so trying again is safe.
+            logger.exception("key signer: couldn't create a session key")
             return Response(
-                {"error": str(exc)},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"error": PREPARE_SIGNER_ERROR},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         return Response(grant_to_dict(grant))
 
 
-class FeedAutomationConfirmView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
-    def post(self, request: Request) -> Response:  # noqa: PLR0911
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+class FeedAutomationConfirmView(WalletAPIView):
+    def post(self, request: Request) -> Response:
+        wallet = self.wallet
         premium_err = _require_premium(wallet)
         if premium_err:
             return premium_err
@@ -1421,15 +1268,9 @@ class FeedAutomationConfirmView(APIView):
         return Response(grant_to_dict(grant))
 
 
-class FeedAutomationRevokeView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
+class FeedAutomationRevokeView(WalletAPIView):
     def post(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         # No Premium check: removing PermaPress's key is the owner's to do,
         # Premium or not (0219, 0222). A lapsed owner's grant stays enrolled
         # until they revoke it.
@@ -1459,30 +1300,21 @@ class FeedAutomationRevokeView(APIView):
         return Response(body)
 
 
-class SupportAccessView(APIView):
+class SupportAccessView(WalletAPIView):
     """
     The owner's support access switches (0219). Billing JWT only: a support token
     never reads or changes them. A wallet that was never Premium has no row (404).
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         access = support_access_for(wallet)
         if access is None:
             return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(support_access_to_dict(access))
 
     def put(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         access = support_access_for(wallet)
         if access is None:
             return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -1494,21 +1326,15 @@ class SupportAccessView(APIView):
         return Response(support_access_to_dict(access))
 
 
-class SupportRequestCurrentView(APIView):
+class SupportRequestCurrentView(WalletAPIView):
     """
     The wallet's open support request, as the owner reads it (0261), or null. Billing
     JWT only: support mode never sees or answers a request. Reading re-runs each
     action's check, so a request the owner already settled closes here.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         open_request = open_request_for(wallet)
         body = request_to_owner_dict(open_request) if open_request else None
         return Response({"request": body})
@@ -1525,17 +1351,11 @@ def _owners_request(wallet: str, request_id: str) -> SupportRequest | None:
     )
 
 
-class SupportRequestSeenView(APIView):
+class SupportRequestSeenView(WalletAPIView):
     """The owner's app opened the request (0261), for the admin's status."""
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request, request_id: str) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         support_request = _owners_request(wallet, request_id)
         if support_request is None:
             return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -1543,20 +1363,14 @@ class SupportRequestSeenView(APIView):
         return Response({"seenAt": support_request.seen_at.isoformat()})
 
 
-class SupportRequestReportView(APIView):
+class SupportRequestReportView(WalletAPIView):
     """
     What the owner's press did with one action (0261). The answer is the server's
     check, not the report: `done` is true only when the server can see it.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def post(self, request: Request, request_id: str) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         support_request = _owners_request(wallet, request_id)
         if support_request is None:
             return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -1580,21 +1394,15 @@ class SupportRequestReportView(APIView):
         )
 
 
-class NotificationsView(APIView):
+class NotificationsView(WalletAPIView):
     """
     The owner's notification settings (0221): the address email goes to, and each
     switchable email. Billing JWT only. *Premium ended* is always sent, so it isn't
     a preference here.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         return Response(
             {
                 "address": customer_email(wallet),
@@ -1603,10 +1411,7 @@ class NotificationsView(APIView):
         )
 
     def put(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         data = request.data if isinstance(request.data, dict) else {}
         for name, kind in (
             ("supportChanges", SUPPORT_CHANGES),
@@ -1630,7 +1435,7 @@ class NotificationsView(APIView):
         )
 
 
-class SupportSessionView(APIView):
+class SupportSessionView(OwnerOrSupportAPIView):
     """
     What support mode needs to draw the owner's page (0219, 0224): whose it is, which
     verbs the owner allows, and whether Premium and the owner's grant are active. Read
@@ -1638,18 +1443,12 @@ class SupportSessionView(APIView):
     Support tokens only.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def get(self, request: Request) -> Response:
-        actor, err = _actor_from_request(request)
-        if err:
-            return err
-        assert actor is not None
+        actor = self.actor
         if actor.staff_user_id is None:
             return Response({"error": "support_only"}, status=status.HTTP_403_FORBIDDEN)
         access = support_access_for(actor.wallet)
-        assert access is not None  # _actor_from_request refuses support without it
+        assert access is not None  # sign_in refuses support without it
         staff = User.objects.filter(pk=actor.staff_user_id).first()
         return Response(
             {
@@ -1681,7 +1480,7 @@ def owner_attesters(wallet: str) -> list[str]:
     return addresses
 
 
-class ManagedAccountView(APIView):
+class ManagedAccountView(WalletAPIView):
     """
     The owner's app reports the managed account that attests its records, at billing
     sign-in, so support mode can find them (0219). Billing JWT only. Trusted as given,
@@ -1689,14 +1488,8 @@ class ManagedAccountView(APIView):
     from support.
     """
 
-    permission_classes = [AllowAny]
-    authentication_classes = []
-
     def put(self, request: Request) -> Response:
-        wallet, err = wallet_from_request(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         managed = (
             request.data.get("managedAddress")
             if isinstance(request.data, dict)

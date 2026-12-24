@@ -335,25 +335,22 @@ function flattenReadabilityContent(htmlContent, documentImpl) {
   return parts.join('')
 }
 
-function populateRelativeUrls(domain, html) {
-  const baseUrl = new URL(`https://${domain}`)
+/**
+ * Rewrites relative URLs against the page's URL, or its own `<base href>`, as a browser resolves
+ * them on the page.
+ */
+function populateRelativeUrls(pageUrl, html) {
   const dom = new JSDOM(html)
   const doc = dom.window.document
-
-  const resolve = (url) => {
-    try {
-      return new URL(url, baseUrl).href
-    } catch {
-      return url
-    }
-  }
+  const baseHref = doc.querySelector('base[href]')?.getAttribute('href')
+  const baseUrl = baseHref ? resolveUrl(baseHref, pageUrl) : pageUrl
 
   for (const sel of ['a[href]', 'img[src]', 'link[href]', 'script[src]']) {
     const attr = sel.includes('href') ? 'href' : 'src'
     doc.querySelectorAll(sel).forEach((el) => {
       const val = el.getAttribute(attr)
       if (val && !/^https?:\/\//i.test(val) && !val.startsWith('data:')) {
-        el.setAttribute(attr, resolve(val))
+        el.setAttribute(attr, resolveUrl(val, baseUrl))
       }
     })
   }
@@ -417,8 +414,7 @@ function withStrayFigures(html, stray) {
 }
 
 export function processHtml(rawHtml, url) {
-  const domain = new URL(url).hostname
-  const htmlWithUrls = populateRelativeUrls(domain, rawHtml)
+  const htmlWithUrls = populateRelativeUrls(url, rawHtml)
 
   const dom = new JSDOM(htmlWithUrls, { url })
   const doc = dom.window.document

@@ -11,13 +11,14 @@ from django.db import transaction
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from permapress_api.auto_publish.models import current_chain_id
+from permapress_api.billing.auth import PublicAPIView
+from permapress_api.billing.auth import RefusedError
+from permapress_api.billing.auth import WalletAPIView
 from permapress_api.billing.auth import json_object
-from permapress_api.billing.auth import wallet_from_request
 from permapress_api.billing.entitlement import wallet_is_premium
 from permapress_api.billing.models import Subscription
 from permapress_api.features import feature_served
@@ -49,15 +50,8 @@ BOUGHT_NO_UNDO = "A bought handle can’t be undone."
 NO_CHANGES_LEFT = "This handle has opened three pages this year."
 
 
-class HandlesView(APIView):
-    """A handles endpoint: 404 wherever the ``handles`` flag isn't served (0291).
-
-    Where handles are on for testers only (0305), every view but resolve also
-    answers 404 to a signed-in wallet that isn't a tester for them.
-    """
-
-    permission_classes = [AllowAny]
-    authentication_classes = []
+class HandlesFlagMixin(APIView):
+    """404 wherever the ``handles`` flag isn't served, whatever the method (0291)."""
 
     def initial(self, request, *args, **kwargs):
         if not feature_served("handles"):
@@ -65,16 +59,15 @@ class HandlesView(APIView):
         super().initial(request, *args, **kwargs)
 
 
-def _caller(request: Request) -> tuple[str | None, Response | None]:
-    """The signed-in wallet, if handles are on for it: 401 without, 404 if not."""
-    wallet, err = wallet_from_request(request)
-    if err:
-        return None, err
-    assert wallet is not None
-    off = handles_off_for(wallet)
-    if off:
-        return None, off
-    return wallet, None
+class HandlesView(HandlesFlagMixin, WalletAPIView):
+    """A signed-in handles endpoint. Where handles are on for testers only (0305), it
+    also answers 404 to a wallet that isn't a tester for them."""
+
+    def sign_in(self, request: Request) -> None:
+        super().sign_in(request)
+        off = handles_off_for(self.wallet)
+        if off:
+            raise RefusedError(off)
 
 
 def _opens_until(row: Handle):
@@ -136,9 +129,6 @@ def _purchase_required() -> Response:
 
 class HandleCheckView(HandlesView):
     def get(self, request: Request) -> Response:
-        _wallet, err = _caller(request)
-        if err:
-            return err
         raw = request.query_params.get("handle")
         if raw is None:
             return Response(
@@ -150,10 +140,7 @@ class HandleCheckView(HandlesView):
 
 class HandleListView(HandlesView):
     def get(self, request: Request) -> Response:
-        wallet, err = _caller(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         return Response(
             {
                 "handles": [_row_json(r) for r in _wallet_handles(wallet)],
@@ -163,12 +150,9 @@ class HandleListView(HandlesView):
             },
         )
 
-    def post(self, request: Request) -> Response:  # noqa: PLR0911
+    def post(self, request: Request) -> Response:
         """The included claim (0303). Any other is bought through Checkout."""
-        wallet, err = _caller(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         handle, handle_err = free_handle(json_object(request).get("handle"))
         if handle_err:
             return handle_err
@@ -210,15 +194,12 @@ def _went_away(wallet: str, row: Handle) -> bool:
 
 
 class HandleDetailView(HandlesView):
-    def patch(self, request: Request, handle: str) -> Response:  # noqa: PLR0911
+    def patch(self, request: Request, handle: str) -> Response:
         """
         Point the handle elsewhere: three counted changes in any 365 days (0303). The
         toast's Undo, a move back inside the minute, uncounts the change it undoes.
         """
-        wallet, err = _caller(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         row = _owned(wallet, handle)
         if row.retired_at:
             return error("retired", RETIRED, status.HTTP_409_CONFLICT)
@@ -287,11 +268,10 @@ class HandleDetailView(HandlesView):
         Undo of an included claim (0285), which gives the claim back. The only time a
         handle row is deleted. A bought claim has no Undo: Checkout was its confirm.
         """
-        wallet, err = _caller(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         row = _owned(wallet, handle)
+        if row.retired_at:
+            return error("retired", RETIRED, status.HTTP_409_CONFLICT)
         if row.kind == "bought":
             return error("bought", BOUGHT_NO_UNDO, status.HTTP_409_CONFLICT)
         age = (timezone.now() - row.claimed_at).total_seconds()
@@ -309,10 +289,7 @@ class HandleRetireView(HandlesView):
     """
 
     def post(self, request: Request, handle: str) -> Response:
-        wallet, err = _caller(request)
-        if err:
-            return err
-        assert wallet is not None
+        wallet = self.wallet
         row = _owned(wallet, handle)
         if row.retired_at:
             return error("retired", RETIRED, status.HTTP_409_CONFLICT)
@@ -321,7 +298,7 @@ class HandleRetireView(HandlesView):
         return Response(_row_json(row))
 
 
-class HandleResolveView(HandlesView):
+class HandleResolveView(HandlesFlagMixin, PublicAPIView):
     """The site's one call: which page ``/@{handle}`` opens. No auth."""
 
     def get(self, request: Request, handle: str) -> Response:

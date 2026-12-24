@@ -33,10 +33,21 @@ export async function withTimeout(timeoutMs, message, fn) {
   }
 }
 
+/** A redirect that leads nowhere: a 502 that keeps the host's own 3xx and where it stopped. */
+function deadRedirect(message, status, finalUrl) {
+  const err = new Error(message)
+  err.statusCode = 502
+  err.redirect = { status, finalUrl }
+  return err
+}
+
 /**
  * GET `url`, following redirects by hand so each hop's scheme and host are checked before
  * connecting; every connection goes through the public-only connector in ssrf.js. Returns the
  * first response that isn't a redirect, whatever its status, with its body unread.
+ *
+ * A redirect without `Location`, or more than MAX_HOPS of them, throws a 502 carrying
+ * `redirect`: the last redirect's `status` and its URL as `finalUrl`.
  *
  * @param {string} url
  * @param {{ accept?: string, userAgent?: string, signal?: AbortSignal }} [opts]
@@ -44,6 +55,7 @@ export async function withTimeout(timeoutMs, message, fn) {
  */
 export async function fetchUpstream(url, opts = {}) {
   let current = assertSafeHttpUrl(url)
+  let last
   for (let hop = 0; hop < MAX_HOPS; hop++) {
     const res = await safeFetch(current.href, {
       method: 'GET',
@@ -57,19 +69,14 @@ export async function fetchUpstream(url, opts = {}) {
     if (res.status >= 300 && res.status < 400) {
       await discardBody(res)
       const loc = res.headers.get('location')
-      if (!loc) {
-        const err = new Error('Redirect without Location')
-        err.statusCode = 502
-        throw err
-      }
+      if (!loc) throw deadRedirect('Redirect without Location', res.status, current.href)
+      last = { status: res.status, finalUrl: current.href }
       current = assertSafeHttpUrl(new URL(loc, current).href)
       continue
     }
     return { res, finalUrl: current.href }
   }
-  const err = new Error('Too many redirects')
-  err.statusCode = 502
-  throw err
+  throw deadRedirect('Too many redirects', last.status, last.finalUrl)
 }
 
 /**
@@ -77,7 +84,7 @@ export async function fetchUpstream(url, opts = {}) {
  * included, goes through the public-only connector in ssrf.js.
  *
  * A failed fetch throws a 502 carrying `upstreamStatus`, the `finalUrl` it reached and the
- * page's `retryAfter`.
+ * page's `retryAfter`. A redirect that leads nowhere is one, with its 3xx as `upstreamStatus`.
  *
  * @param {string} url
  * @param {{ timeoutMs?: number, maxBytes?: number, userAgent?: string }} [opts]
@@ -87,7 +94,16 @@ export async function fetchPage(url, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES
   return withTimeout(timeoutMs, 'Page fetch timed out', async (signal) => {
-    const { res, finalUrl } = await fetchUpstream(url, { signal, userAgent: opts.userAgent })
+    const { res, finalUrl } = await fetchUpstream(url, {
+      signal,
+      userAgent: opts.userAgent,
+    }).catch((err) => {
+      if (err?.redirect) {
+        err.upstreamStatus = err.redirect.status
+        err.finalUrl = err.redirect.finalUrl
+      }
+      throw err
+    })
     if (!res.ok) {
       const err = new Error(`Upstream fetch failed (${res.status})`)
       err.statusCode = 502

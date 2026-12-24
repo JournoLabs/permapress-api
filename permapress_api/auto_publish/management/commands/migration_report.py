@@ -122,9 +122,10 @@ class Command(BaseCommand):
         parser.add_argument("--no-gas", action="store_true", help="Don't read gas")
 
     def handle(self, *args, **options) -> None:
-        migration = Migration.objects.filter(pk=options["migration_id"]).first()
+        pk = options["migration_id"]
+        migration = Migration.objects.on_this_chain().filter(pk=pk).first()
         if migration is None:
-            msg = f"No Re-publish {options['migration_id']}"
+            msg = f"No Re-publish {pk} on this chain."
             raise CommandError(msg)
         truth = None
         if options.get("truth"):

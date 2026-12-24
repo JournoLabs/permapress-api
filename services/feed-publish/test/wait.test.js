@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { waitForPublishDone } from '../src/wait.js'
+import { waitForPublishDone, waitTimesFromEnv } from '../src/wait.js'
 
 /** A stand-in for the publish actor: emits the given snapshots in order after subscribe. */
 function fakeActor(snapshots) {
@@ -147,4 +147,22 @@ test('a key signer failure reaches the caller whole, code and all', async () => 
     waitForPublishDone(fakeActor([{ value: 'failure', context: { error } }]), 'L1', 1000),
     (err) => err === error,
   )
+})
+
+test('wait times come from env, with the defaults where unset or empty', () => {
+  const defaults = { waitMs: 240_000, maxWaitMs: 285_000 }
+  assert.deepEqual(waitTimesFromEnv({}), defaults)
+  assert.deepEqual(waitTimesFromEnv({ FEED_PUBLISH_WAIT_MS: '', FEED_PUBLISH_MAX_WAIT_MS: ' ' }), defaults)
+  assert.deepEqual(
+    waitTimesFromEnv({ FEED_PUBLISH_WAIT_MS: '1000', FEED_PUBLISH_MAX_WAIT_MS: ' 2000 ' }),
+    { waitMs: 1000, maxWaitMs: 2000 },
+  )
+})
+
+test('a wait time that isn’t a usable number of ms throws naming its variable', () => {
+  for (const name of ['FEED_PUBLISH_WAIT_MS', 'FEED_PUBLISH_MAX_WAIT_MS']) {
+    for (const value of ['240s', 'NaN', '0', '-1', '1.5', 'Infinity', '3000000000']) {
+      assert.throws(() => waitTimesFromEnv({ [name]: value }), new RegExp(`^Error: ${name} must be`), value)
+    }
+  }
 })

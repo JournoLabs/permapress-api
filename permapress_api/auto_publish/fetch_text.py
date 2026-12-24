@@ -13,16 +13,19 @@ import ipaddress
 import socket
 import time
 from typing import TYPE_CHECKING
+from typing import Any
 
 import httpcore
 import httpx
 
 if TYPE_CHECKING:
+    import ssl
     from collections.abc import Iterable
 
 MAX_BYTES = 5 * 1024 * 1024
-# Each connect and read waits at most this long; the whole fetch at most TOTAL_SECONDS
-# plus one read.
+# Each connect and read waits at most this long, and never past TOTAL_SECONDS from the
+# start, redirects included. Name lookups are the exception: getaddrinfo takes no
+# timeout, so each hop can add as long as the system resolver waits.
 STEP_SECONDS = 10.0
 TOTAL_SECONDS = 20.0
 MAX_REDIRECTS = 5
@@ -109,7 +112,55 @@ def resolve_public(host: str, port: int) -> list[str]:
     return addresses
 
 
+def _time_left(
+    deadline: float,
+    timeout: float | None,
+    expired: type[httpcore.TimeoutException],
+) -> float:
+    """``timeout`` cut to what is left before ``deadline``, or raise ``expired``."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise expired
+    return left if timeout is None else min(timeout, left)
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """A connection whose every wait also ends at ``deadline``."""
+
+    def __init__(self, stream: httpcore.NetworkStream, deadline: float) -> None:
+        self._stream = stream
+        self._deadline = deadline
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        left = _time_left(self._deadline, timeout, httpcore.ReadTimeout)
+        return self._stream.read(max_bytes, left)
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        left = _time_left(self._deadline, timeout, httpcore.WriteTimeout)
+        self._stream.write(buffer, left)
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        left = _time_left(self._deadline, timeout, httpcore.ConnectTimeout)
+        stream = self._stream.start_tls(ssl_context, server_hostname, left)
+        return _DeadlineStream(stream, self._deadline)
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
 class _PublicOnlyBackend(httpcore.SyncBackend):
+    def __init__(self, deadline: float) -> None:
+        super().__init__()
+        self._deadline = deadline
+
     def connect_tcp(
         self,
         host: str,
@@ -123,30 +174,36 @@ class _PublicOnlyBackend(httpcore.SyncBackend):
             try:
                 # TLS still verifies and sends SNI for the URL's host: httpcore takes
                 # the server name from the request's origin, not from this address.
-                return super().connect_tcp(
+                stream = super().connect_tcp(
                     address,
                     port,
-                    timeout=timeout,
+                    timeout=_time_left(
+                        self._deadline,
+                        timeout,
+                        httpcore.ConnectTimeout,
+                    ),
                     local_address=local_address,
                     socket_options=socket_options,
                 )
             except httpcore.ConnectError as exc:
                 last = exc
+            else:
+                return _DeadlineStream(stream, self._deadline)
         raise last or httpcore.ConnectError(f"Could not connect to {host}")
 
 
 class _PublicOnlyTransport(httpx.HTTPTransport):
-    def __init__(self) -> None:
+    def __init__(self, deadline: float) -> None:
         super().__init__(trust_env=False)
         self._pool = httpcore.ConnectionPool(
             ssl_context=httpx.create_ssl_context(trust_env=False),
-            network_backend=_PublicOnlyBackend(),
+            network_backend=_PublicOnlyBackend(deadline),
         )
 
 
-def _client() -> httpx.Client:
+def _client(deadline: float) -> httpx.Client:
     return httpx.Client(
-        transport=_PublicOnlyTransport(),
+        transport=_PublicOnlyTransport(deadline),
         timeout=httpx.Timeout(STEP_SECONDS),
         follow_redirects=True,
         max_redirects=MAX_REDIRECTS,
@@ -158,7 +215,7 @@ def _client() -> httpx.Client:
     )
 
 
-def _read_text(res: httpx.Response, deadline: float) -> str:
+def _read_text(res: httpx.Response) -> str:
     declared = res.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_BYTES:
         msg = "Page exceeds size limit"
@@ -170,9 +227,6 @@ def _read_text(res: httpx.Response, deadline: float) -> str:
         if len(body) > MAX_BYTES:
             msg = "Page exceeds size limit"
             raise FetchTextError(msg, 413)
-        if time.monotonic() > deadline:
-            msg = "Page fetch timed out"
-            raise FetchTextError(msg, 504)
     # The charset the response names, else UTF-8.
     return body.decode(res.encoding or "utf-8", errors="replace")
 
@@ -181,11 +235,11 @@ def fetch_text(url: str) -> str:
     """The page at ``url`` as text. Raises FetchTextError with the status to answer."""
     deadline = time.monotonic() + TOTAL_SECONDS
     try:
-        with _client() as client, client.stream("GET", url) as res:
+        with _client(deadline) as client, client.stream("GET", url) as res:
             if not res.is_success:
                 msg = f"Upstream fetch failed ({res.status_code})"
                 raise FetchTextError(msg, 502, upstream_status=res.status_code)
-            return _read_text(res, deadline)
+            return _read_text(res)
     except httpx.ConnectError as exc:
         # httpx re-raises httpcore's error as its own, with ours as the cause.
         if isinstance(exc.__cause__, BlockedAddressError):

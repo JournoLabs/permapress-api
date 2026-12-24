@@ -16,6 +16,10 @@
  */
 import { defineChain } from 'thirdweb'
 import { optimismSepolia } from 'thirdweb/chains'
+import { ENTRYPOINT_ADDRESS_v0_6 } from 'thirdweb/wallets/smart'
+
+/** The EntryPoint the managed account factory's accounts use (permapress 0319), on every chain. */
+export const MANAGED_ACCOUNT_ENTRY_POINT = ENTRYPOINT_ADDRESS_v0_6
 
 export const DEFAULT_CHAIN_PRESET = 'op-sepolia'
 

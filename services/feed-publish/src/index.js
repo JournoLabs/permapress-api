@@ -56,10 +56,12 @@
  *     volume here: a try of a split publish resumes from the rows an earlier process recorded
  *     (src/resume.js). Unset is a fresh temp dir per process, which can't resume after a restart.
  *   FEED_PUBLISH_WAIT_MS (optional; default 240000) — how long a publish may go without a new
- *     part recorded before it is stopped.
+ *     part recorded before it is stopped. A value that isn't a whole number of ms, here or in
+ *     FEED_PUBLISH_MAX_WAIT_MS, stops startup.
  *   KEY_SIGNER_URL, KEY_SIGNER_REGION, KEY_SIGNER_SIGN_ACCESS_KEY_ID, KEY_SIGNER_SIGN_SECRET_ACCESS_KEY —
  *     the key signer's function URL and its sign user's access key. Needed only for grants
- *     whose key is in KMS; without them such a publish answers 503.
+ *     whose key is in KMS; with none of them such a publish answers 503. With KEY_SIGNER_URL set
+ *     and any other missing, the process doesn't start, for local-key grants too.
  *   FEED_PUBLISH_MAX_WAIT_MS (optional; default 285000) — the most a publish waits however its
  *     parts land. Must stay under Django's FEED_PUBLISH_TIMEOUT_SECONDS (300 s), so a timeout here
  *     is the one that's reported.
@@ -72,7 +74,6 @@ import { fileURLToPath } from 'node:url'
 import { ethers } from 'ethers'
 import { createThirdwebClient } from 'thirdweb'
 import { privateKeyToAccount, smartWallet } from 'thirdweb/wallets'
-import { ENTRYPOINT_ADDRESS_v0_6, ENTRYPOINT_ADDRESS_v0_7 } from 'thirdweb/wallets/smart'
 
 // Node platform facades (SQLite via libsql)
 import '@seedprotocol/sdk/node'
@@ -94,6 +95,7 @@ import {
   seedPaymaster,
 } from '@seedprotocol/publish/thirdweb'
 import {
+  MANAGED_ACCOUNT_ENTRY_POINT,
   resolveChainProfile,
   serverRpcUrl,
   accountFactoryAddress,
@@ -106,8 +108,9 @@ import { publishErrorResponse } from './errors.js'
 import { seedGatewayConfig } from './gateway.js'
 import { lookupNonceKey, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
 import { gasUnderKey } from './gas.js'
+import { bootstrapOnce } from './bootstrap.js'
 import { startPublish, stopRestoredRuns } from './resume.js'
-import { waitForPublishDone } from './wait.js'
+import { waitForPublishDone, waitTimesFromEnv } from './wait.js'
 import {
   remoteSessionKey,
   sessionKeyFromBody,
@@ -118,6 +121,11 @@ import {
 const DEFAULT_PORT = 1987
 // Resolved at startup: a bad CHAIN* value fails the container, not the first publish.
 const chainProfile = resolveChainProfile()
+// Built at startup so a signer that is only half configured stops the process and names what is
+// missing, instead of failing each publish as if the signer were down.
+const signer = signerClientFromEnv()
+// Read at startup for the same reason: a bad wait time would time out every publish at once.
+const waitTimes = waitTimesFromEnv()
 const chain = toThirdwebChain(chainProfile)
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const seedSchema = JSON.parse(
@@ -167,9 +175,7 @@ function sendJson(res, status, body) {
   res.end(payload)
 }
 
-const PUBLISH_WAIT_MS = Number(trimEnv(process.env.FEED_PUBLISH_WAIT_MS) || 240_000)
-const PUBLISH_MAX_WAIT_MS = Number(trimEnv(process.env.FEED_PUBLISH_MAX_WAIT_MS) || 285_000)
-
+/** For /health only; ensureBootstrapped is what requests wait on. */
 let bootstrapped = false
 
 /** The Seed database's directory: kept under FEED_PUBLISH_FILES_DIR, one per chain. */
@@ -186,8 +192,7 @@ function seedFilesDir() {
   return dir
 }
 
-async function bootstrapOnce() {
-  if (bootstrapped) return
+async function bootstrap() {
   const thirdwebClientId = requireEnv('THIRDWEB_CLIENT_ID')
   const secretKey = thirdwebSecretKey()
   const gateway = seedGatewayConfig(
@@ -239,6 +244,10 @@ async function bootstrapOnce() {
   bootstrapped = true
 }
 
+// Shared by concurrent requests: a second bootstrap's stopRestoredRuns could stop a publish the
+// first request had already started.
+const ensureBootstrapped = bootstrapOnce(bootstrap)
+
 let provider = null
 
 function blockProvider() {
@@ -255,14 +264,13 @@ function blockProvider() {
  */
 function sessionKeyAccounts(client, sessionKey, runRef) {
   if (sessionKey.keyId) {
-    const signer = signerClientFromEnv()
     if (!signer) throw new SignerUnavailable('KEY_SIGNER_URL is unset in feed-publish')
     return remoteSessionKey({
       address: sessionKey.address,
       runRef,
-      // The managed account factory's accounts use EntryPoint v0.6 (permapress 0319); a UserOp
-      // that doesn't hash to what thirdweb asks for on it is never sent to the signer.
-      entryPoint: ENTRYPOINT_ADDRESS_v0_6,
+      // A UserOp that doesn't hash to what thirdweb asks for on this EntryPoint is never sent to
+      // the signer.
+      entryPoint: MANAGED_ACCOUNT_ENTRY_POINT,
       chainId: chainProfile.id,
       sign: (payload, ref) => signer.sign(sessionKey.keyId, payload, ref),
     })
@@ -325,7 +333,7 @@ async function publishPropertyBag({
   propertyBag,
   nonceKey,
 }) {
-  await bootstrapOnce()
+  await ensureBootstrapped()
 
   const bag =
     propertyBag && typeof propertyBag === 'object' ? { ...propertyBag } : {}
@@ -360,7 +368,7 @@ async function publishPropertyBag({
   }
 
   try {
-    await waitForPublishDone(proc, seedLocalId, PUBLISH_WAIT_MS, PUBLISH_MAX_WAIT_MS)
+    await waitForPublishDone(proc, seedLocalId, waitTimes.waitMs, waitTimes.maxWaitMs)
   } catch (err) {
     // Django marks the run failed, and its Try again continues the Post under the same key from
     // the parts recorded, so this run must not go on in the background.
@@ -418,7 +426,7 @@ function automationRequestProblem(body) {
 }
 
 async function anchorPublish({ seedUid, managedAddress, sessionKey, key, anchorTry, resumeFrom }) {
-  await bootstrapOnce()
+  await ensureBootstrapped()
   const easAddress = getPublishConfig().easContractAddress
   const { wallet, dataItemSigner } = await buildAutomationWallet(
     managedAddress,
@@ -501,7 +509,7 @@ const server = createServer(async (req, res) => {
         return
       }
       // findPublishByNonceKey reads through initPublish's RPC and the Seed schema's uids.
-      await bootstrapOnce()
+      await ensureBootstrapped()
       const landed = await lookupNonceKey({
         find: findPublishByNonceKey,
         readHead: () => blockProvider().getBlockNumber(),
@@ -524,7 +532,7 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { error: key.error })
         return
       }
-      await bootstrapOnce()
+      await ensureBootstrapped()
       const answer = await gasUnderKey({
         lookup: () =>
           lookupNonceKey({
@@ -534,7 +542,7 @@ const server = createServer(async (req, res) => {
             ...key,
           }),
         readReceipt: (hash) => blockProvider().getTransactionReceipt(hash),
-        entryPoint: ENTRYPOINT_ADDRESS_v0_7,
+        entryPoint: MANAGED_ACCOUNT_ENTRY_POINT,
         sender: managedAddress,
       })
       sendJson(res, 200, answer)

@@ -126,6 +126,10 @@ def unreadable_reason(status: int, site: str) -> str:
     return f"{site} answered {status}."
 
 
+def refused_reason(exc: ingest_client.FetchRefusedError, site: str) -> str:
+    return f"Couldn't read this page on {site}: {exc.reason}"
+
+
 def candidate_raw_item(candidate: MigrationCandidate) -> dict[str, Any]:
     """The candidate as a flattened feed item, without ``content:encoded``."""
     names = ", ".join(candidate.author_names or [])
@@ -402,9 +406,7 @@ def _inspect_one(
         raise
     except ingest_client.FetchRefusedError as exc:
         _exclude(candidate, Reason.UNREADABLE)
-        candidate.inspect_error = (
-            f"Couldn't read this page on {site_label(migration.scope)}: {exc.reason}"
-        )
+        candidate.inspect_error = refused_reason(exc, site_label(migration.scope))
         candidate.inspected_at = timezone.now()
         candidate.save()
     except Exception:
@@ -446,6 +448,34 @@ def inspect_pass(
         status=Migration.Status.INSPECTING,
     ).update(status=Migration.Status.READY, updated_at=timezone.now())
     return None
+
+
+def restart_unreadable(migration: Migration) -> bool:
+    """A ready Re-publish's unreadable pages back to found, and Inspect queued.
+
+    False, changing nothing, when it isn't ready.
+    """
+    from permapress_api.auto_publish import tasks  # noqa: PLC0415
+
+    with transaction.atomic():
+        moved = Migration.objects.filter(
+            pk=migration.pk,
+            status=Migration.Status.READY,
+        ).update(status=Migration.Status.INSPECTING, updated_at=timezone.now())
+        if not moved:
+            return False
+        migration.candidates.filter(
+            state=State.EXCLUDED,
+            excluded_reason=Reason.UNREADABLE,
+        ).update(
+            state=State.FOUND,
+            excluded_reason=Reason.NONE,
+            inspect_tries=0,
+            inspect_error="",
+            inspected_at=None,
+        )
+    tasks.inspect_migration.delay(migration.pk)
+    return True
 
 
 def run_task(migration_id: int) -> None:

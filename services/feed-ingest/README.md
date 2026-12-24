@@ -46,10 +46,12 @@ thin-html fill.
 declared `sizes`) and `manifestUrl` are for the portfolio resolve, which uses them to tell a Site
 from an Article and to pick a Site's icon (permapress 0210).
 
-With `archive: true` (a Re-publish reading a post at its turn) the page is fetched under the
-`PermaPressArchive/1` user agent, which the site's robots.txt names. An upstream failure is a 502
-with `upstreamStatus`, `finalUrl` and the page's `retryAfter`, so Django keeps the host's turn as
-it does for `/inspect`.
+With `archive: true` (a Re-publish reading a post at its turn) the page and its images are fetched
+under the `PermaPressArchive/1` user agent, which the site's robots.txt names. Django checks
+robots.txt for the page's address only; image addresses, most of them on another host, aren't
+checked. An upstream failure is a 502 with `upstreamStatus`, `finalUrl` and the page's
+`retryAfter`, so Django keeps the host's turn as it does for `/inspect`. A redirect that leads
+nowhere has its 3xx as `upstreamStatus`.
 
 ### `/classify` + `/fetch-file`
 
@@ -68,9 +70,17 @@ carries `upstreamStatus` when the feed's host answered with an error.
 Re-publish's reads, sent as `PermaPressArchive/1 (+https://permapress.xyz)`, the agent
 `robots.txt` rules name by the token `PermaPressArchive`. Any upstream status answers 200 with
 that `status` and the `Retry-After` header as `retryAfter` (or null), so Django can space and retry
-requests per host; `body` is `''` and `page` is null unless the status is 2xx. Errors are only a
-refused URL (400), a body past 5 MB (413) and a read past 20 s (504). Redirects are followed, at
-most 8 hops, and `finalUrl` names where they ended.
+requests per host; `body` is `''` and `page` is null unless the status is 2xx. Redirects are
+followed, at most 8 hops, and `finalUrl` names where they ended. A redirect without `Location`,
+or a chain past 8 hops, answers 200 with the last redirect's 3xx as `status`, which Django doesn't
+retry.
+
+| Error | Cause | Retried by Django |
+| --- | --- | --- |
+| 400 | A refused URL: not http(s), or not a public address | no |
+| 413 | A body past 5 MB | no |
+| 502 | The host can't be reached: DNS, connection or TLS | yes |
+| 504 | A read past 20 s | yes |
 
 `page` is `{ canonicalUrl, ogType, jsonLdTypes, isPost, title, datePublished, authors,
 featureImageUrl, tags, wordEstimate, statedWords, imageCount, access, accessSignal, feedUrls }`.

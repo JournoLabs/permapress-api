@@ -32,7 +32,8 @@ def test_candidate(
 ) -> tuple[FeedItemRun, dict[str, Any] | None, list[str]]:
     """The Tested run, its bag and the fields it would be held for.
 
-    No When check: Inspect applied it. ``HostBusyError`` propagates.
+    No When check: Inspect applied it. ``HostBusyError`` and ``httpx.TransportError``
+    propagate, saving no run.
     """
     pipeline = migration.pipeline
     assert pipeline is not None

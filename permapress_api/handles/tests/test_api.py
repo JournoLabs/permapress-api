@@ -367,6 +367,16 @@ def test_a_bought_claim_has_no_undo(client) -> None:
     assert Handle.objects.exists()
 
 
+def test_a_retired_claim_has_no_undo(client) -> None:
+    _row(claimed_at=timezone.now() - timedelta(seconds=10))
+    assert client.post("/api/handles/kaxline/retire").status_code == status.HTTP_200_OK
+    res = client.delete("/api/handles/kaxline")
+    assert res.status_code == status.HTTP_409_CONFLICT
+    assert res.json()["error"] == "retired"
+    assert Handle.objects.get().retired_at is not None
+    assert client.get("/api/handles").json()["used"] == 1
+
+
 def test_undo_someone_elses_handle_is_404(client) -> None:
     _row(wallet=STRANGER)
     assert (
