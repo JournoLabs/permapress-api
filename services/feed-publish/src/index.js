@@ -103,6 +103,7 @@ import {
 } from './chain.js'
 import { anchorRunRef, chainReads, runAnchor } from './anchor.js'
 import { publishErrorResponse } from './errors.js'
+import { seedGatewayConfig } from './gateway.js'
 import { lookupNonceKey, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
 import { gasUnderKey } from './gas.js'
 import { startPublish, stopRestoredRuns } from './resume.js'
@@ -189,12 +190,9 @@ async function bootstrapOnce() {
   if (bootstrapped) return
   const thirdwebClientId = requireEnv('THIRDWEB_CLIENT_ID')
   const secretKey = thirdwebSecretKey()
-  // Same gateway as the app (Path B): Seed resolves upload, read and GraphQL URLs from
-  // it. Without it Seed falls back to app.seedprotocol.io / ar.seedprotocol.io.
-  const gateway = {
-    transport: 'http-gateway',
-    proxyBaseUrl: requireEnv('SEED_GATEWAY_PROXY_URL', ': our seed-gateway-proxy URL'),
-  }
+  const gateway = seedGatewayConfig(
+    requireEnv('SEED_GATEWAY_PROXY_URL', ': our seed-gateway-proxy URL'),
+  )
   const endpoints = await resolveSeedGatewayEndpoints(gateway)
   const modularAccountModuleContract = requireEnv('MODULAR_ACCOUNT_MODULE_CONTRACT')
 
