@@ -25,6 +25,7 @@
  */
 import { createServer, request as httpRequest } from 'node:http'
 import { createGatewayProxy, stripMountPath } from '@seedprotocol/gateway-hyper'
+import { logErrorAnswers } from './errorLog.js'
 
 const MOUNT_PATH = '/api/seed-gateway'
 const DEFAULT_PORT = 1985
@@ -309,13 +310,15 @@ const server = createServer((req, res) => {
       if (settled) return res
       settled = true
       clearTimeout(timer)
-      if (timeoutMs === UPLOAD_TIMEOUT_MS) {
+      // logErrorAnswers logs the ones that fail.
+      if (timeoutMs === UPLOAD_TIMEOUT_MS && (res.statusCode < 400 || res.statusCode === 404)) {
         console.log(
           `[seed-gateway-proxy] ${req.method} ${req.url}: ${res.statusCode} in ${Date.now() - started} ms`,
         )
       }
       return origEnd(...args)
     })
+    logErrorAnswers(req, res)
 
     if (localUpstream) {
       upstreamReq = handleLocalUpstream(req, res)

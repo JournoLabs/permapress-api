@@ -12,7 +12,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-SIDECARS=(feed-ingest feed-publish feed-fixture key-signer)
+SIDECARS=(feed-ingest feed-publish feed-fixture key-signer seed-gateway-proxy)
 if [[ $# -gt 0 ]]; then
   SIDECARS=("$@")
 fi
