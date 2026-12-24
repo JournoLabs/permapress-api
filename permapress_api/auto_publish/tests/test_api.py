@@ -661,6 +661,20 @@ def test_pipeline_test_happy_path_no_seal(
 
     assert res.status_code == status.HTTP_200_OK
     body = res.json()
+    assert set(body) == {
+        "run",
+        "bag",
+        "skipped",
+        "missing",
+        "message",
+        "outcome",
+        "reason",
+        "field",
+        "unmet",
+    }
+    assert body["outcome"] == "publish"
+    assert [body["reason"], body["field"], body["unmet"]] == [None, None, None]
+    assert FeedItemRun.objects.filter(pipeline=pipeline).count() == 1
     assert body["message"] is None
     assert body["bag"] == bag
     assert body["run"]["status"] == "Tested"
@@ -726,6 +740,8 @@ def test_pipeline_test_resolve_failure_returns_tested_with_error(
     assert body["bag"] is None
     assert body["run"]["status"] == "Tested"
     assert body["run"]["error"] == "Could not extract this URL."
+    assert body["outcome"] == "fail"
+    assert body["reason"] == "Could not extract this URL."
     assert body["run"]["seedUid"] is None
     publish_delay.assert_not_called()
 
@@ -1598,8 +1614,14 @@ def test_pipeline_test_skipped_when_does_not_match(
             HTTP_AUTHORIZATION="Bearer fake-token",
         )
     assert res.status_code == status.HTTP_200_OK
-    assert res.json()["skipped"] is True
-    assert "run" not in res.json() or res.json().get("run") is None
+    assert res.json() == {
+        "skipped": True,
+        "message": None,
+        "outcome": "skip",
+        "reason": None,
+        "field": None,
+        "unmet": [0],
+    }
     assert FeedItemRun.objects.filter(pipeline=pipeline).count() == 0
 
 
