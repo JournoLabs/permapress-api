@@ -162,9 +162,10 @@ jobs:
         run: scripts/test-sidecars
 
   # 0172: promotion fast-forwards main onto a staging commit, which needs main inside staging.
+  # Only this repository's main is production; a fork or copy may have no main at all.
   staging-contains-main:
     name: Staging contains main
-    if: github.ref == 'refs/heads/staging'
+    if: github.repository == 'JournoLabs/permapress-api' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code Repository
