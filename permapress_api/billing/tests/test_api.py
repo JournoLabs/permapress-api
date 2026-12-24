@@ -57,6 +57,7 @@ def test_health(api_client: APIClient, settings) -> None:
             "archive-migration",
             "auth",
             "auto-publish",
+            "auto-publish.test-outcome",
             "beta",
             "billing",
             "handles",
@@ -72,6 +73,7 @@ def test_health_without_stripe_or_sha(api_client: APIClient, settings) -> None:
     body = api_client.get("/health").json()
     assert body["sha"] is None
     assert "billing" not in body["capabilities"]
+    assert "auto-publish.test-outcome" in body["capabilities"]
 
 
 @pytest.mark.django_db

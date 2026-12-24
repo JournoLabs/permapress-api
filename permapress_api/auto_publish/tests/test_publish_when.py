@@ -5,6 +5,7 @@ import pytest
 from permapress_api.auto_publish.publish_when import InvalidPublishWhenError
 from permapress_api.auto_publish.publish_when import item_matches_when
 from permapress_api.auto_publish.publish_when import parse_publish_when
+from permapress_api.auto_publish.publish_when import unmet_conditions
 
 NEWS = {"category": "News", "dc:creator": "Mara Chen", "title": "The case for paper"}
 OPINION = {"category": "Opinion", "dc:creator": "Mara Chen", "title": "Winter dispatch"}
@@ -56,3 +57,21 @@ def test_parse_rejects_unknown_op() -> None:
                 ],
             },
         )
+
+
+def test_unmet_conditions() -> None:
+    when = {
+        "join": "all",
+        "conditions": [
+            {"field": "rss-category", "op": "is", "value": "News"},
+            {"field": "rss-title", "op": "contains", "value": "weekly"},
+        ],
+    }
+    assert unmet_conditions(when, NEWS) == [1]
+    assert unmet_conditions(when, OPINION) == [0, 1]
+    when["join"] = "any"
+    # One match is enough, so the item fails nothing.
+    assert unmet_conditions(when, NEWS) == []
+    assert unmet_conditions(when, OPINION) == [0, 1]
+    assert unmet_conditions({}, OPINION) == []
+    assert unmet_conditions(None, OPINION) == []

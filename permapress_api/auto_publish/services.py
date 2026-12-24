@@ -68,6 +68,8 @@ from permapress_api.billing.entitlement import wallet_is_premium
 if TYPE_CHECKING:
     from django.db.models import QuerySet
 
+    from permapress_api.auto_publish.assessment import ItemAssessment
+
 logger = logging.getLogger(__name__)
 
 PREMIUM_ENDED_NAMED_MAX = 5
@@ -1054,18 +1056,42 @@ def missing_required(
     return missing
 
 
+def _absent_source(
+    name: str,
+    raw_item: dict[str, Any],
+    mapping_document: dict[str, Any],
+) -> str:
+    """The item field `name` is mapped from, when this item doesn't have it."""
+    entry = _mapping_entry(mapping_document, name)
+    source_id = entry.get("sourceId") if entry else None
+    if isinstance(source_id, str) and not source_value(raw_item, source_id):
+        return _rss_field_key(source_id)
+    return ""
+
+
+def first_missing(
+    missing: list[str],
+    raw_item: dict[str, Any],
+    mapping_document: dict[str, Any],
+) -> str:
+    """The property held_sentence speaks of: the first whose source this item lacks,
+    otherwise the first missing."""
+    for name in missing:
+        if _absent_source(name, raw_item, mapping_document):
+            return name
+    return missing[0] if missing else ""
+
+
 def held_sentence(
     missing: list[str],
     raw_item: dict[str, Any],
     mapping_document: dict[str, Any],
 ) -> str:
     """One run sentence for a held item, naming the field it lacked when we know it."""
-    for name in missing:
-        entry = _mapping_entry(mapping_document, name)
-        source_id = entry.get("sourceId") if entry else None
-        if isinstance(source_id, str) and not source_value(raw_item, source_id):
-            field = source_id[4:] if source_id.startswith("rss-") else source_id
-            return f"Missing {name}: this item has no {field}."
+    name = first_missing(missing, raw_item, mapping_document)
+    field = _absent_source(name, raw_item, mapping_document)
+    if field:
+        return f"Missing {name}: this item has no {field}."
     if len(missing) == 1:
         return f"Missing {missing[0]}. Every post needs a title, slug and html."
     return f"Missing {', '.join(missing)}. Every post needs a title, slug and html."
@@ -1334,6 +1360,28 @@ def _test_item_key(natural_key: str) -> str:
     return f"{prefix}{natural_key[: max(room, 0)]}"
 
 
+def _save_tested_run(
+    pipeline: FeedPipeline,
+    raw_item: dict[str, Any],
+    assessment: ItemAssessment,
+    *,
+    natural_key: str,
+    migration: Migration | None = None,
+) -> FeedItemRun:
+    return FeedItemRun.objects.create(
+        pipeline=pipeline,
+        item_key=_test_item_key(natural_key),
+        item_title=item_title_for(raw_item),
+        raw_item=raw_item,
+        property_bag=assessment.bag,
+        status=FeedItemRun.Status.TESTED,
+        error=assessment.reason,
+        held_author=assessment.held_author,
+        seed_uid="",
+        migration=migration,
+    )
+
+
 def dry_run_raw_item(  # noqa: PLR0913
     pipeline: FeedPipeline,
     raw_item: dict[str, Any],
@@ -1347,50 +1395,27 @@ def dry_run_raw_item(  # noqa: PLR0913
     Map + resolve one item without sealing, and keep it as a Tested run (0118). With
     `error`, the item couldn't be read: the run carries that sentence and no bag.
     """
-    bag: dict[str, Any] | None = None
-    held_author = ""
-    if not error:
-        try:
-            bag = compose_property_bag(
-                pipeline,
-                raw_item,
-                migration=migration,
-                prefetched=prefetched,
-            )
-            mapping_document = pipeline_mapping_document(pipeline)
-            missing = missing_required(bag, raw_item, mapping_document)
-            authors = item_author(pipeline, raw_item, mapping_document, migration)
-            if missing:
-                error = held_sentence(missing, raw_item, mapping_document)
-            elif authors.held:
-                # Would hold: the choice working, not a broken map (0184).
-                held_author = authors.held_author
-                error = authors.held_sentence
-        except Exception as exc:  # noqa: BLE001
-            logger.info(
-                "dry run failed for %s: %s",
-                pipeline.publication_seed_uid,
-                exc,
-            )
-            error = (
-                republish_error(migration, MAP_FAILED)
-                if migration is not None
-                else str(exc)[:2000]
-            )
-            bag = None
-    run = FeedItemRun.objects.create(
-        pipeline=pipeline,
-        item_key=_test_item_key(natural_key),
-        item_title=item_title_for(raw_item),
-        raw_item=raw_item,
-        property_bag=bag,
-        status=FeedItemRun.Status.TESTED,
-        error=error,
-        held_author=held_author,
-        seed_uid="",
+    from permapress_api.auto_publish.assessment import assess_item  # noqa: PLC0415
+    from permapress_api.auto_publish.assessment import failed  # noqa: PLC0415
+
+    assessment = (
+        failed(error)
+        if error
+        else assess_item(
+            pipeline,
+            raw_item,
+            migration=migration,
+            prefetched=prefetched,
+        )
+    )
+    run = _save_tested_run(
+        pipeline,
+        raw_item,
+        assessment,
+        natural_key=natural_key,
         migration=migration,
     )
-    return run, bag
+    return run, assessment.bag
 
 
 def dry_run_pipeline_item(
@@ -1398,10 +1423,14 @@ def dry_run_pipeline_item(
     *,
     item_index: int = 0,
     feed_url: str | None = None,
-) -> tuple[FeedItemRun | None, dict[str, Any] | None]:
+) -> tuple[FeedItemRun | None, ItemAssessment]:
     """
-    Dry-run map + resolve for one feed item (0118). Persists a Tested run; never seals.
+    Dry-run map + resolve for one feed item (0118). Persists a Tested run, or none for
+    an item When leaves out; never seals.
     """
+    from permapress_api.auto_publish.assessment import assess_feed_item  # noqa: PLC0415
+    from permapress_api.auto_publish.assessment import failed  # noqa: PLC0415
+
     url = (feed_url or pipeline.feed_url or "").strip()
     raw_item: dict[str, Any] = {}
     natural_key = "unknown"
@@ -1431,15 +1460,13 @@ def dry_run_pipeline_item(
             pipeline.publication_seed_uid,
             exc,
         )
-        return dry_run_raw_item(
-            pipeline,
-            raw_item,
-            natural_key=natural_key,
-            error=str(exc)[:2000],
-        )
-    if not item_matches_when(pipeline.publish_when, raw_item):
-        return None, None
-    return dry_run_raw_item(pipeline, raw_item, natural_key=natural_key)
+        assessment = failed(str(exc))
+    else:
+        assessment = assess_feed_item(pipeline, raw_item)
+        if assessment.outcome == "skip":
+            return None, assessment
+    run = _save_tested_run(pipeline, raw_item, assessment, natural_key=natural_key)
+    return run, assessment
 
 
 PREMIUM_LAPSED = "Premium lapsed"

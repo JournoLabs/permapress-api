@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from datetime import timedelta
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -189,6 +190,49 @@ def test_a_404_at_test_is_a_tested_run_with_the_sentence(ready_migration, sideca
     assert missing == []
     assert run.migration_id == ready_migration.pk
     sidecar.assert_not_called()
+
+
+def test_a_held_author_comes_first_and_the_test_still_counts(
+    ready_migration,
+    sidecar,
+):
+    pipeline = ready_migration.pipeline
+    with_authors(pipeline, unassigned="hold")
+    for edge in pipeline.mapping_document["mappings"]:
+        if edge.get("propertyName") == "html":
+            edge["sourceId"] = "rss-body"
+    pipeline.save()
+    fetcher: Any = site_for(ready_migration)
+    run, bag, missing = trial.test_candidate(
+        ready_migration,
+        first(ready_migration),
+        fetcher,
+    )
+    assert run.status == Status.TESTED
+    assert run.held_author == "Ada Lovelace"
+    assert run.error == "Ada Lovelace isn't on the authors list."
+    assert bag is not None
+    assert missing == ["html"]
+    assert trial.tested_since_map_change(ready_migration)
+
+
+def test_a_mapping_failure_is_a_sentence_and_the_test_still_counts(
+    ready_migration,
+    sidecar,
+):
+    sidecar.side_effect = ValueError("KeyError: 'x'")
+    fetcher: Any = site_for(ready_migration)
+    run, bag, _ = trial.test_candidate(
+        ready_migration,
+        first(ready_migration),
+        fetcher,
+    )
+    assert run.status == Status.TESTED
+    assert run.error == (
+        "PermaPress couldn't shape this post from ghost.test with the map. Try again."
+    )
+    assert bag is None
+    assert trial.tested_since_map_change(ready_migration)
 
 
 def test_tested_since_map_change_follows_mapping_updated_at(ready_migration, sidecar):

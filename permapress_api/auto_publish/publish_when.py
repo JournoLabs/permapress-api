@@ -121,11 +121,18 @@ def _condition_matches(cond: dict[str, Any], item: dict[str, Any]) -> bool:
     return raw.strip() != ""
 
 
-def item_matches_when(when: dict[str, Any] | None, item: dict[str, Any]) -> bool:
+def unmet_conditions(when: dict[str, Any] | None, item: dict[str, Any]) -> list[int]:
+    """The conditions that leave the item out, by index; empty when it matches.
+
+    With join "any" a mismatch means none matched, so every condition is listed.
+    """
     parsed = parse_publish_when(when) if when else empty_publish_when()
-    if not is_when_active(parsed):
-        return True
-    hits = [_condition_matches(cond, item) for cond in parsed["conditions"]]
-    if parsed["join"] == "any":
-        return any(hits)
-    return all(hits)
+    conditions = parsed["conditions"]
+    unmet = [i for i, c in enumerate(conditions) if not _condition_matches(c, item)]
+    if parsed["join"] == "any" and len(unmet) < len(conditions):
+        return []
+    return unmet
+
+
+def item_matches_when(when: dict[str, Any] | None, item: dict[str, Any]) -> bool:
+    return not unmet_conditions(when, item)

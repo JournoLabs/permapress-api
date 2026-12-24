@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import uuid
 from datetime import timedelta
 from unittest import mock
 from urllib.parse import urlsplit
@@ -906,3 +907,42 @@ def test_support_cannot_delete_a_pipeline() -> None:
     res = _call("delete", path, _support_token())
     assert res.status_code == status.HTTP_401_UNAUTHORIZED
     assert FeedPipeline.objects.filter(pk=pipeline.pk).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("extra", [{}, {"testId": str(uuid.uuid4())}])
+@pytest.mark.parametrize(
+    ("enabled", "wallet", "expected"),
+    [
+        (True, WALLET, status.HTTP_200_OK),
+        (False, WALLET, status.HTTP_403_FORBIDDEN),
+        (True, OTHER, status.HTTP_403_FORBIDDEN),
+    ],
+    ids=["on", "off", "another-owner"],
+)
+def test_support_runs_a_test_with_or_without_a_test_id(
+    extra: dict,
+    enabled: bool,  # noqa: FBT001
+    wallet: str,
+    expected: int,
+) -> None:
+    _premium()
+    _premium(OTHER)
+    _access(enabled=enabled)
+    _access(wallet=OTHER)
+    pipeline = _pipeline()
+    base = "permapress_api.auto_publish"
+    with (
+        mock.patch(f"{base}.services.fetch_feed_xml", return_value="<rss/>"),
+        mock.patch(f"{base}.feed_test.fetch_feed_xml", return_value="<rss/>"),
+        mock.patch(f"{base}.services.parse_feed_xml", return_value=[{"guid": "g"}]),
+        mock.patch(f"{base}.views.parse_feed_xml", return_value=[{"guid": "g"}]),
+        mock.patch(f"{base}.services.apply_mapping", return_value={}),
+    ):
+        res = _call(
+            "post",
+            f"/api/auto-publish/pipelines/{pipeline.pk}/test",
+            _support_token(wallet),
+            {"itemIndex": 0, **extra},
+        )
+    assert res.status_code == expected

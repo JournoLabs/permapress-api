@@ -47,7 +47,7 @@ def capabilities() -> list[str]:
     dark feature's name is listed only where ``feature_served`` says so (permapress
     0291): on for everyone here, or for testers only (0305).
     """
-    names = ["auth", "beta", "auto-publish"]
+    names = ["auth", "beta", "auto-publish", "auto-publish.test-outcome"]
     if settings.STRIPE_API_KEY and settings.STRIPE_PRICE_ID:
         names.append("billing")
     if feature_served("handles"):

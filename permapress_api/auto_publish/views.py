@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import uuid
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -19,7 +20,15 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
+from permapress_api.auto_publish.assessment import assess_feed_item
+from permapress_api.auto_publish.assessment import failed
+from permapress_api.auto_publish.assessment import outcome_fields
 from permapress_api.auto_publish.authors import AuthorsRefusedError
+from permapress_api.auto_publish.feed_test import ITEM_GONE
+from permapress_api.auto_publish.feed_test import NOT_A_FEED
+from permapress_api.auto_publish.feed_test import bag_with_file_addresses
+from permapress_api.auto_publish.feed_test import feed_xml_for_test
+from permapress_api.auto_publish.feed_test import find_item
 from permapress_api.auto_publish.fetch_text import FetchTextError
 from permapress_api.auto_publish.fetch_text import fetch_text
 from permapress_api.auto_publish.grants import GrantRefusedError
@@ -34,6 +43,7 @@ from permapress_api.auto_publish.ingest_client import classify_url
 from permapress_api.auto_publish.ingest_client import extract_article
 from permapress_api.auto_publish.ingest_client import fetch_feed_xml
 from permapress_api.auto_publish.ingest_client import fetch_remote_file
+from permapress_api.auto_publish.ingest_client import parse_feed_xml
 from permapress_api.auto_publish.key_removal import check_removal
 from permapress_api.auto_publish.key_removal import refresh_open
 from permapress_api.auto_publish.key_removal import removal_to_dict
@@ -64,9 +74,7 @@ from permapress_api.auto_publish.services import dry_run_pipeline_item
 from permapress_api.auto_publish.services import feed_item_keys
 from permapress_api.auto_publish.services import has_run_in_flight
 from permapress_api.auto_publish.services import mapping_changed
-from permapress_api.auto_publish.services import missing_required
 from permapress_api.auto_publish.services import parse_unassigned_author
-from permapress_api.auto_publish.services import pipeline_mapping_document
 from permapress_api.auto_publish.services import pipeline_to_dict
 from permapress_api.auto_publish.services import release_held_author
 from permapress_api.auto_publish.services import retry_run
@@ -660,7 +668,7 @@ class FeedPipelineTestView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
-    def post(self, request: Request, pipeline_id: str) -> Response:
+    def post(self, request: Request, pipeline_id: str) -> Response:  # noqa: PLR0911
         actor, err = _actor_from_request(request)
         if err:
             return err
@@ -682,32 +690,94 @@ class FeedPipelineTestView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         item_index = int(raw_index)
+        if "testId" in data:
+            return self._one_of_several(pipeline, data, item_index)
 
         feed_url_raw = data.get("feedUrl")
         feed_url: str | None = None
         if isinstance(feed_url_raw, str) and feed_url_raw.strip():
             feed_url = feed_url_raw.strip()
 
-        run, bag = dry_run_pipeline_item(
+        run, assessment = dry_run_pipeline_item(
             pipeline,
             item_index=item_index,
             feed_url=feed_url,
         )
+        outcome = outcome_fields(assessment)
         if run is None:
-            return Response({"skipped": True, "message": None})
-        missing = (
-            missing_required(bag, run.raw_item, pipeline_mapping_document(pipeline))
-            if bag is not None
-            else []
-        )
+            return Response({"skipped": True, "message": None, **outcome})
         return Response(
             {
                 "run": run_to_dict(run),
-                "bag": bag,
+                "bag": assessment.bag,
                 "skipped": False,
                 # Non-empty means ingest would hold this item, not seal it.
-                "missing": missing,
+                "missing": list(assessment.missing),
                 "message": None,
+                **outcome,
+            },
+        )
+
+    @staticmethod
+    def _items(xml: str) -> list[dict[str, Any]]:
+        try:
+            return parse_feed_xml(xml)
+        except (httpx.HTTPStatusError, TypeError) as exc:
+            # The error's own text names feed-ingest's address.
+            logger.info("Run test: feed-ingest couldn't parse the feed: %s", exc)
+            raise TypeError(NOT_A_FEED) from exc
+
+    def _one_of_several(
+        self,
+        pipeline: FeedPipeline,
+        data: dict[str, Any],
+        item_index: int,
+    ) -> Response:
+        """One item of a test over several. Writes no run: the runs list is for items
+        that arrived."""
+        try:
+            test_id = uuid.UUID(data["testId"])
+        except AttributeError, TypeError, ValueError:
+            return Response(
+                {"error": "testId must be a UUID"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not pipeline.feed_url.strip():
+            return Response(
+                {"error": "This Auto-publish has no feed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            items = self._items(feed_xml_for_test(pipeline, test_id))
+        except FetchRefusedError as exc:
+            return Response(
+                {"error": f"Failed to fetch feed: {exc}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except (httpx.HTTPError, TypeError) as exc:
+            return Response(
+                {"error": f"Failed to fetch feed: {exc}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        wanted = data.get("item")
+        raw_item = find_item(
+            items,
+            wanted if isinstance(wanted, dict) else None,
+            item_index,
+        )
+        if raw_item is None:
+            assessment = failed(ITEM_GONE)
+        else:
+            assessment = assess_feed_item(pipeline, raw_item)
+        bag = assessment.bag
+        if raw_item is not None and bag is not None:
+            bag = bag_with_file_addresses(pipeline, raw_item, bag)
+        return Response(
+            {
+                **outcome_fields(assessment),
+                "heldAuthor": assessment.held_author or None,
+                "bag": bag,
+                "missing": list(assessment.missing),
             },
         )
 
