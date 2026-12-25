@@ -2,7 +2,9 @@
 
 Every endpoint answers 404 where the ``archive-migration`` flag isn't served, or
 isn't on for the wallet where it is on for testers only; 401 without a billing JWT
-(a support token is refused); 403 without Premium.
+(a support token is refused); 403 without Premium, except Cancel and the reads a lapsed
+owner needs to see what they are cancelling: the list, the Re-publish, its candidates
+and its tests.
 """
 
 from __future__ import annotations
@@ -39,8 +41,10 @@ from permapress_api.auto_publish.site_migration import discovery
 from permapress_api.auto_publish.site_migration import trial
 from permapress_api.auto_publish.site_migration.extract import ExtractFailedError
 from permapress_api.auto_publish.site_migration.extract import migration_raw_item
+from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.site_migration.inspect import candidate_raw_item
 from permapress_api.auto_publish.site_migration.inspect import held_name
 from permapress_api.auto_publish.site_migration.inspect import refresh_when
@@ -72,7 +76,7 @@ FINISHED = (
     Migration.Status.CANCELLED,
     Migration.Status.FAILED,
 )
-# Extra sources may be added from the link-back's pass until approval (plan 3).
+# Extra sources may be added from the link-back's pass until the author approves.
 SOURCES_OPEN = (
     Migration.Status.DISCOVERING,
     Migration.Status.INSPECTING,
@@ -319,9 +323,6 @@ class MigrationView(WalletAPIView):
 
 class MigrationListView(MigrationView):
     def get(self, request: Request) -> Response:
-        refused = self.premium_refusal()
-        if refused:
-            return refused
         wallet = self.wallet
         qs = Migration.objects.on_this_chain().filter(wallet_address=wallet)
         raw = request.query_params.get("pipelineId")
@@ -422,7 +423,7 @@ def _wallets_pipeline(
 
 class MigrationDetailView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(migration_id)
+        m, err = self.owned(migration_id, premium=False)
         if err:
             return err
         assert m is not None
@@ -530,7 +531,7 @@ def _limit(params) -> int | None:
 
 class MigrationCandidatesView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(migration_id)
+        m, err = self.owned(migration_id, premium=False)
         if err:
             return err
         assert m is not None
@@ -641,8 +642,12 @@ def _candidate_id(raw: Any) -> int | None:
     return None
 
 
+# A post that couldn't be read just now: the site is busy, slow or out of reach.
+NOT_NOW = (HostBusyError, OverBudgetError, httpx.TransportError)
+
+
 def _not_now(exc: Exception, site: str) -> Response:
-    """The 503 for a post that couldn't be read just now: a wait, or no connection."""
+    """The 503 for a ``NOT_NOW`` error."""
     why = (
         f"{site} asked us to wait."
         if isinstance(exc, HostBusyError)
@@ -675,8 +680,9 @@ class MigrationTestView(MigrationView):
                 status.HTTP_409_CONFLICT,
             )
         try:
-            run, bag, missing = trial.test_candidate(m, candidate, trial.Fetcher())
-        except (HostBusyError, httpx.TransportError) as exc:
+            fetcher = trial.Fetcher(budget_s=REQUEST_BUDGET_S)
+            run, bag, missing = trial.test_candidate(m, candidate, fetcher)
+        except NOT_NOW as exc:
             return _not_now(exc, site)
         return Response(
             {
@@ -735,11 +741,12 @@ class MigrationSampleView(MigrationView):
         raw = cache.get(key)
         if raw is None:
             try:
-                raw, _ = migration_raw_item(candidate, Fetcher())
+                fetcher = Fetcher(budget_s=REQUEST_BUDGET_S)
+                raw, _ = migration_raw_item(candidate, fetcher)
             except ExtractFailedError:
                 # The fields Inspect read, without a body: Setup still shapes them.
                 raw = candidate_raw_item(candidate)
-            except (HostBusyError, httpx.TransportError) as exc:
+            except NOT_NOW as exc:
                 return _not_now(exc, site_label(m.scope))
             cache.set(key, raw, timeout=SAMPLE_CACHE_S)
         return Response(
@@ -754,7 +761,7 @@ class MigrationSampleView(MigrationView):
 
 class MigrationTestsView(MigrationView):
     def get(self, request: Request, migration_id: int) -> Response:
-        m, err = self.owned(migration_id)
+        m, err = self.owned(migration_id, premium=False)
         if err:
             return err
         assert m is not None

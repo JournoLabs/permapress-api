@@ -217,14 +217,18 @@ def _feed_url(data: dict[str, Any], *, enabled: bool) -> tuple[str, Response | N
     return feed_url, None
 
 
-def _write_fields(
+def _write_fields(  # noqa: PLR0911
     request: Request,
 ) -> tuple[dict[str, Any] | None, Response | None]:
     data = request.data if isinstance(request.data, dict) else {}
     enabled = data.get("enabled", False)
     mapping_raw = data.get("mappingDocument")
     if not isinstance(enabled, bool):
-        enabled = bool(enabled)
+        # bool("false") is True, which would turn the feed on.
+        return None, Response(
+            {"error": "enabled must be true or false"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     feed_url, feed_err = _feed_url(data, enabled=enabled)
     if feed_err:
         return None, feed_err

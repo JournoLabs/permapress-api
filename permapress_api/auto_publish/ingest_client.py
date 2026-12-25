@@ -10,6 +10,9 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
+# feed-ingest's own limit on a file (fetchFile.js), past which it answers 413.
+MAX_REMOTE_FILE_BYTES = 25 * 1024 * 1024
+
 
 class FetchRefusedError(Exception):
     """feed-ingest refused the read: a bad scheme or a host that isn't public (400), or,
@@ -113,13 +116,24 @@ def classify_url(url: str) -> dict[str, Any]:
     return body
 
 
-def fetch_remote_file(url: str) -> dict[str, Any]:
-    """Fetch media bytes via feed-ingest /fetch-file (base64)."""
+def fetch_remote_file(url: str, *, max_bytes: int | None = None) -> dict[str, Any]:
+    """Fetch a file via feed-ingest /fetch-file: ``contentType``, ``byteLength`` and
+    the bytes as ``base64``.
+
+    A file over ``max_bytes`` comes back without ``base64``. One over
+    ``MAX_REMOTE_FILE_BYTES`` raises ``httpx.HTTPStatusError`` (413) whatever
+    ``max_bytes`` is, so a caller that gives none always gets the bytes.
+    """
+    limit = min(max_bytes or MAX_REMOTE_FILE_BYTES, MAX_REMOTE_FILE_BYTES)
     endpoint = f"{_base_url()}/fetch-file"
     with httpx.Client(timeout=90.0) as client:
-        res = client.post(endpoint, json={"url": url})
+        res = client.post(endpoint, json={"url": url, "maxBytes": limit})
         res.raise_for_status()
         body = res.json()
+    if isinstance(body, dict) and "base64" not in body:
+        size = body.get("byteLength")
+        if isinstance(size, int) and size > limit:
+            return body
     if not isinstance(body, dict) or not isinstance(body.get("base64"), str):
         msg = "feed-ingest /fetch-file returned no base64"
         raise TypeError(msg)
@@ -182,9 +196,18 @@ def fetch_feed_xml(feed_url: str) -> str:
     raise httpx.TransportError(reason or "The feed couldn't be reached")
 
 
-def _archive_read(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _at_most(own: float, timeout: float | None) -> float:
+    """A read's own timeout, or the caller's when that is shorter."""
+    return own if timeout is None else min(own, timeout)
+
+
+def _archive_read(
+    path: str,
+    payload: dict[str, Any],
+    timeout: float | None,
+) -> dict[str, Any]:
     """POST a Re-publish read; a 400 is a refusal, any other error raises."""
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=_at_most(30.0, timeout)) as client:
         res = client.post(f"{_base_url()}{path}", json=payload)
     if res.status_code == httpx.codes.BAD_REQUEST:
         try:
@@ -200,7 +223,12 @@ def _archive_read(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
-def fetch_text(url: str, accept: str | None = None) -> dict[str, Any]:
+def fetch_text(
+    url: str,
+    accept: str | None = None,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
     """Re-publish's raw read via feed-ingest /fetch-text.
 
     ``{ status, finalUrl, contentType, retryAfter, body }`` for any upstream answer;
@@ -209,16 +237,16 @@ def fetch_text(url: str, accept: str | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {"url": url}
     if accept:
         payload["accept"] = accept
-    return _archive_read("/fetch-text", payload)
+    return _archive_read("/fetch-text", payload, timeout)
 
 
-def inspect_page(url: str) -> dict[str, Any]:
+def inspect_page(url: str, *, timeout: float | None = None) -> dict[str, Any]:
     """Re-publish's Inspect via feed-ingest /inspect: ``{ status, finalUrl, retryAfter,
     page }``, ``page`` null unless the status is 2xx."""
-    return _archive_read("/inspect", {"url": url})
+    return _archive_read("/inspect", {"url": url}, timeout)
 
 
-def extract_for_archive(url: str) -> dict[str, Any]:
+def extract_for_archive(url: str, *, timeout: float | None = None) -> dict[str, Any]:
     """A Re-publish post's body at its turn, via feed-ingest /extract under the archive
     user agent: ``{ status, finalUrl, page }``, ``page`` the extract body on 200.
 
@@ -226,7 +254,7 @@ def extract_for_archive(url: str) -> dict[str, Any]:
     page's own status; a refused URL (400) raises ``FetchRefusedError``; any other
     feed-ingest error raises ``httpx.HTTPStatusError``.
     """
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=_at_most(60.0, timeout)) as client:
         res = client.post(
             f"{_base_url()}/extract",
             json={"url": url, "archive": True, "allowEmpty": True},

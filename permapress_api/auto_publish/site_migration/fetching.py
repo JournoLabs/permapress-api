@@ -5,7 +5,8 @@ worker: the host's turn is a cache key taken with ``add`` and the earliest start
 next request is kept beside it. After a 429 or 503 the next request waits for
 ``Retry-After`` (capped at 300 s); after other 5xx, a doubling backoff. A 429, 5xx or
 timeout is tried three times in all. ``robots.txt`` is obeyed for the token
-``PermaPressArchive``.
+``PermaPressArchive``. A Fetcher that reads inside a web request has a budget, past
+which it raises ``OverBudgetError``; one in a Celery task has none.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ from permapress_api.auto_publish import ingest_client
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    # A read through feed-ingest, given the seconds it may take (None: its own limit).
+    type Call = Callable[[float | None], dict[str, Any]]
+
 USER_AGENT_TOKEN = "PermaPressArchive"  # noqa: S105 (robots.txt's agent token)
 
 TRIES = 3
@@ -40,6 +44,10 @@ ROBOTS_REFUSED = 0
 # How long to wait when robots.txt can't be read.
 ROBOTS_RETRY_S = 60.0
 NOT_RETRIED = frozenset({404, 410})
+# What Approve, Run test and Sample may spend on the author's site.
+REQUEST_BUDGET_S = 25
+# With less than this left of the budget, no read starts.
+MIN_READ_S = 0.5
 
 
 class HostBusyError(Exception):
@@ -49,6 +57,14 @@ class HostBusyError(Exception):
         super().__init__(f"{host} is busy; try again in {retry_in:.0f}s")
         self.host = host
         self.retry_in = retry_in
+
+
+class OverBudgetError(Exception):
+    """The Fetcher's budget ran out before ``url`` was read. Says nothing about it."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__(f"No time left to read {url}")
+        self.url = url
 
 
 @dataclass
@@ -88,7 +104,11 @@ def _delay_s() -> float:
 
 
 class Fetcher:
-    """One run's reader. Robots rules are kept per host for the Fetcher's life."""
+    """One run's reader. Robots rules are kept per host for the Fetcher's life.
+
+    ``budget_s`` counts from now and covers everything the Fetcher does: waits for a
+    host's turn and its next slot, every read and every retry.
+    """
 
     def __init__(
         self,
@@ -97,12 +117,14 @@ class Fetcher:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
         wait_s: float = 30,
+        budget_s: float | None = None,
     ) -> None:
         # Wall time, not monotonic: the next start is shared with other processes.
         self.token = user_agent_token
         self.clock = clock
         self.sleep = sleep
         self.wait_s = wait_s
+        self.deadline = None if budget_s is None else clock() + budget_s
         self._robots: dict[str, RobotFileParser | bool] = {}
 
     # --- public -------------------------------------------------------------
@@ -110,18 +132,27 @@ class Fetcher:
     def get(self, url: str, accept: str | None = None) -> Fetched:
         if not self.allowed(url):
             return Fetched(url, url, ROBOTS_REFUSED, "", "")
-        return self._fetch(url, lambda: ingest_client.fetch_text(url, accept))
+        return self._fetch(
+            url,
+            lambda t: ingest_client.fetch_text(url, accept, timeout=t),
+        )
 
     def inspect(self, url: str) -> Fetched:
         if not self.allowed(url):
             return Fetched(url, url, ROBOTS_REFUSED, "", "")
-        return self._fetch(url, lambda: ingest_client.inspect_page(url))
+        return self._fetch(
+            url,
+            lambda t: ingest_client.inspect_page(url, timeout=t),
+        )
 
     def extract(self, url: str) -> Fetched:
         """A post's body at its turn: ``page`` is feed-ingest's extract."""
         if not self.allowed(url):
             return Fetched(url, url, ROBOTS_REFUSED, "", "")
-        return self._fetch(url, lambda: ingest_client.extract_for_archive(url))
+        return self._fetch(
+            url,
+            lambda t: ingest_client.extract_for_archive(url, timeout=t),
+        )
 
     def allowed(self, url: str) -> bool:
         host = _host(url)
@@ -143,7 +174,7 @@ class Fetcher:
             robots_url = f"{_origin(url)}/robots.txt"
             got = self._fetch(
                 robots_url,
-                lambda: ingest_client.fetch_text(robots_url, "text/plain"),
+                lambda t: ingest_client.fetch_text(robots_url, "text/plain", timeout=t),
             )
             if got.ok:
                 cached = {"allow": None, "body": got.body}
@@ -161,9 +192,19 @@ class Fetcher:
         parser.modified()
         return parser
 
+    # --- the budget -----------------------------------------------------------
+
+    def _left(self) -> float | None:
+        return None if self.deadline is None else self.deadline - self.clock()
+
+    def _spent(self, wait: float = 0) -> bool:
+        """Whether too little of the budget is left to start a read after ``wait``."""
+        left = self._left()
+        return left is not None and left - wait < MIN_READ_S
+
     # --- the host's turn ------------------------------------------------------
 
-    def _fetch(self, url: str, call: Callable[[], dict[str, Any]]) -> Fetched:
+    def _fetch(self, url: str, call: Call) -> Fetched:
         host = _host(url)
         got: Fetched | None = None
         for _ in range(TRIES):
@@ -173,14 +214,18 @@ class Fetcher:
         assert got is not None
         return got
 
-    def _one(self, host: str, url: str, call: Callable[[], dict[str, Any]]) -> Fetched:
+    def _one(self, host: str, url: str, call: Call) -> Fetched:
         lock = f"migration:host:{_turn_key(host)}"
-        self._take_turn(host, lock)
+        self._take_turn(host, url, lock)
         try:
-            self._wait_for_next(host, lock)
+            self._wait_for_next(host, url, lock)
             try:
-                body = call()
-            except httpx.TimeoutException:
+                body = call(self._left())
+            except httpx.TimeoutException as exc:
+                if self._spent():
+                    # We hung up, so the site hasn't failed: no backoff, only the gap.
+                    self._keep_gap(lock, _delay_s())
+                    raise OverBudgetError(url) from exc
                 body = {"status": TIMEOUT_STATUS}
             except httpx.HTTPStatusError as exc:
                 # feed-ingest's own answer (413 past its size limit, say): a status
@@ -199,21 +244,24 @@ class Fetcher:
         finally:
             cache.delete(lock)
 
-    def _take_turn(self, host: str, lock: str) -> None:
+    def _take_turn(self, host: str, url: str, lock: str) -> None:
         deadline = self.clock() + self.wait_s
         while not cache.add(lock, 1, timeout=LOCK_TIMEOUT_S):
             if self.clock() >= deadline:
                 raise HostBusyError(host, POLL_S)
+            if self._spent():
+                raise OverBudgetError(url)
             self.sleep(POLL_S)
 
-    def _wait_for_next(self, host: str, lock: str) -> None:
+    def _wait_for_next(self, host: str, url: str, lock: str) -> None:
         next_at = float(cache.get(f"{lock}:next") or 0)
-        wait = next_at - self.clock()
-        if wait <= 0:
-            return
+        wait = max(next_at - self.clock(), 0)
         if wait > self.wait_s:
             raise HostBusyError(host, wait)
-        self.sleep(wait)
+        if self._spent(wait):
+            raise OverBudgetError(url)
+        if wait:
+            self.sleep(wait)
 
     def _set_next(self, lock: str, status: int, retry_after: Any) -> None:
         fails_key = f"{lock}:fails"
@@ -231,7 +279,11 @@ class Fetcher:
                 gap = min(max(waited, _delay_s()), RETRY_AFTER_CAP_S)
             else:
                 gap = min(_delay_s() * 2**fails, BACKOFF_CAP_S)
-        cache.set(f"{lock}:next", now + gap, timeout=int(RETRY_AFTER_CAP_S + 60))
+        self._keep_gap(lock, gap)
+
+    def _keep_gap(self, lock: str, gap: float) -> None:
+        next_at = self.clock() + gap
+        cache.set(f"{lock}:next", next_at, timeout=int(RETRY_AFTER_CAP_S + 60))
 
     @staticmethod
     def _retry_after_s(value: Any, now: float) -> float | None:

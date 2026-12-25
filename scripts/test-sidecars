@@ -2,7 +2,8 @@
 # Runs each Node sidecar's tests side by side: `npm ci` (when the sidecar has a lockfile) then
 # `npm test`. Prints a sidecar's output in one piece if it fails, and names every one that did. CI's
 # `sidecars` job runs this, and scripts/promote requires that job, so feed-ingest's SSRF vectors
-# (shared with fetch_text.py) are checked on both sides before production.
+# (shared with fetch_text.py) are checked on both sides before production. It checks first that the
+# sidecars' copies of http-util.js are the same.
 #
 # `npm ci` is skipped where the last one this script ran still stands: same package.json, lockfile
 # and Node, and nothing installed by hand since. CI always installs; `CI=1` does the same here.
@@ -44,6 +45,8 @@ run_sidecar() {
   fi
   npm test
 }
+
+"${root}/scripts/check-http-util"
 
 logs="$(mktemp -d)"
 pids=()

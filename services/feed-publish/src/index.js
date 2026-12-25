@@ -109,6 +109,7 @@ import { seedGatewayConfig } from './gateway.js'
 import { lookupNonceKey, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
 import { gasUnderKey } from './gas.js'
 import { bootstrapOnce } from './bootstrap.js'
+import { readJsonBody, trimEnv } from './http-util.js'
 import { startPublish, stopRestoredRuns } from './resume.js'
 import { waitForPublishDone, waitTimesFromEnv } from './wait.js'
 import {
@@ -119,6 +120,10 @@ import {
 } from './remoteSigner.js'
 
 const DEFAULT_PORT = 1987
+// A /publish carries the post with its files as base64 data URIs. Seed refuses a publish over
+// 100 MiB of files (maxUploadBytes), which is 134 MiB as base64, so anything larger than this
+// would fail there anyway.
+const MAX_BODY_BYTES = 160 * 1024 * 1024
 // Resolved at startup: a bad CHAIN* value fails the container, not the first publish.
 const chainProfile = resolveChainProfile()
 // Built at startup so a signer that is only half configured stops the process and names what is
@@ -132,11 +137,6 @@ const seedSchema = JSON.parse(
   readFileSync(join(__dirname, '../seedSchema.json'), 'utf8'),
 )
 
-function trimEnv(value) {
-  const trimmed = value?.trim()
-  return trimmed || undefined
-}
-
 function requireEnv(name, why = '') {
   const v = trimEnv(process.env[name])
   if (!v) throw new Error(`Missing required env ${name}${why}`)
@@ -148,22 +148,6 @@ function thirdwebSecretKey() {
     'THIRDWEB_SECRET_KEY',
     ': a server key from the thirdweb project (the client ID only works from the app)',
   )
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    req.on('data', (c) => chunks.push(c))
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8')
-        resolve(raw ? JSON.parse(raw) : {})
-      } catch (err) {
-        reject(err)
-      }
-    })
-    req.on('error', reject)
-  })
 }
 
 function sendJson(res, status, body) {
@@ -471,9 +455,10 @@ const server = createServer(async (req, res) => {
 
   let body
   try {
-    body = await readBody(req)
-  } catch {
-    sendJson(res, 400, { error: 'Invalid JSON' })
+    body = await readJsonBody(req, MAX_BODY_BYTES)
+  } catch (err) {
+    const tooLarge = err?.statusCode === 413
+    sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? err.message : 'Invalid JSON' })
     return
   }
 

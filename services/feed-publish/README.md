@@ -46,6 +46,8 @@
 # landed under a key (findPublishByNonceKey, modelName Post); src/nonceKey.js maps it to one
 # outcome.
 #
+# A request body past 160 MiB is a 413: Seed refuses more than 100 MiB of files, 134 MiB as base64.
+#
 # /anchor makes a Publish's preserved copy (permapress 0264) with Seed 0.8.2's anchorArchive:
 # it finds the run's Publish under its nonce key, waits for every attestation the
 # ManagedAccount made in that transaction (expectedAttestations), bags it as of the latest

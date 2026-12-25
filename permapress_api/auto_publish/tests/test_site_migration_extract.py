@@ -150,7 +150,7 @@ def test_fetcher_extract_goes_through_the_host_turn(settings, site, monkeypatch)
     settings.MIGRATION_HOST_DELAY_MS = 1000
     calls = []
 
-    def extract_for_archive(url):
+    def extract_for_archive(url, timeout=None):
         site.starts.append((url, site.clock.now))
         calls.append(url)
         return {"status": 200, "finalUrl": url, "page": body()}

@@ -3,6 +3,7 @@ import dns from 'node:dns'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import { classifyUrl } from '../src/classifyUrl.js'
 import { fetchFile } from '../src/fetchFile.js'
 import { fetchPage } from '../src/fetchPage.js'
@@ -38,6 +39,7 @@ afterEach(() => {
   mock.restoreAll()
 })
 
+const MIB = 1024 * 1024
 let server
 let base
 let endlessBytesWritten = 0
@@ -58,6 +60,21 @@ before(async () => {
     } else if (req.url === '/declared-large') {
       res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(50 * 1024 * 1024) })
       res.write(Buffer.alloc(1024))
+    } else if (req.url === '/declared-2mib') {
+      res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': String(2 * MIB) })
+      res.write(Buffer.alloc(1024))
+      // The rest never comes: only a caller that goes by the declared length gets an answer.
+    } else if (req.url === '/streamed-2mib') {
+      res.writeHead(200, { 'content-type': 'audio/mpeg' })
+      res.end(Buffer.alloc(2 * MIB))
+    } else if (req.url === '/gzipped-2mib') {
+      const zipped = gzipSync(Buffer.alloc(2 * MIB))
+      res.writeHead(200, {
+        'content-type': 'audio/mpeg',
+        'content-encoding': 'gzip',
+        'content-length': String(zipped.length),
+      })
+      res.end(zipped)
     } else if (req.url === '/endless') {
       // No Content-Length; keeps writing until the client hangs up.
       res.writeHead(200, { 'content-type': 'text/html' })
@@ -182,6 +199,34 @@ test('a declared Content-Length over the limit is refused before reading', async
   await assert.rejects(fetchFile(`${base}/declared-large`, { maxBytes: 1024 * 1024 }), {
     statusCode: 413,
   })
+})
+
+test('a file over keepBytes comes back as its size and type, without bytes', async () => {
+  for (const path of ['declared-2mib', 'streamed-2mib', 'gzipped-2mib']) {
+    assert.deepEqual(
+      await fetchFile(`${base}/${path}`, { keepBytes: MIB, timeoutMs: 10_000 }),
+      {
+        bytes: null,
+        byteLength: 2 * MIB,
+        contentType: 'audio/mpeg',
+        finalUrl: `${base}/${path}`,
+      },
+      path,
+    )
+  }
+})
+
+test('a file at keepBytes comes back whole', async () => {
+  const file = await fetchFile(`${base}/streamed-2mib`, { keepBytes: 2 * MIB })
+  assert.equal(file.byteLength, 2 * MIB)
+  assert.equal(file.bytes.byteLength, 2 * MIB)
+})
+
+test('keepBytes leaves the 413 past maxBytes', async () => {
+  await assert.rejects(fetchFile(`${base}/streamed-2mib`, { keepBytes: 10, maxBytes: MIB }), {
+    statusCode: 413,
+  })
+  await assert.rejects(fetchFile(`${base}/declared-large`, { keepBytes: 10 }), { statusCode: 413 })
 })
 
 test('a body without Content-Length stops at maxBytes instead of buffering', async () => {

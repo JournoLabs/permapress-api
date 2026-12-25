@@ -1,48 +1,12 @@
 import { Readability } from '@mozilla/readability'
 import { JSDOM } from 'jsdom'
+import { absolute, articleNode, imageOf, jsonLdNodes, meta, postNode, text, titleOf } from './pageFacts.js'
 
 const FLATTEN_WRAPPER_TAGS = new Set(['DIV', 'ARTICLE', 'SECTION', 'HEADER'])
 
-function trim(s) {
-  const t = typeof s === 'string' ? s.trim() : ''
-  return t || undefined
-}
-
-function getMetaContent(doc, property, useName = false) {
-  const attr = useName ? 'name' : 'property'
-  const el = doc.querySelector(`meta[${attr}="${property}"]`)
-  return trim(el?.getAttribute('content') ?? undefined)
-}
-
-function resolveUrl(url, baseUrl) {
-  try {
-    return new URL(url, baseUrl).href
-  } catch {
-    return url
-  }
-}
-
-function extractJsonLdArticle(doc) {
-  const scripts = doc.querySelectorAll('script[type="application/ld+json"]')
-  const articleTypes = new Set(['Article', 'NewsArticle', 'BlogPosting'])
-  for (const script of scripts) {
-    try {
-      const data = JSON.parse(script.textContent ?? '')
-      const candidates = Array.isArray(data)
-        ? data
-        : Array.isArray(data['@graph'])
-          ? data['@graph']
-          : [data]
-      for (const node of candidates) {
-        const type = node?.['@type']
-        const types = Array.isArray(type) ? type : [type]
-        if (types.some((t) => articleTypes.has(t))) return node
-      }
-    } catch {
-      // skip invalid JSON
-    }
-  }
-  return null
+/** `url` against `base`, or as the page wrote it when it isn't a URL. */
+function resolveUrl(url, base) {
+  return absolute(url, base) ?? url
 }
 
 /** Every JSON-LD `@type` the page names, top-level, in arrays or in a `@graph`, each once. */
@@ -76,14 +40,14 @@ export function extractPageIcons(doc, baseUrl) {
   for (const el of doc.querySelectorAll('link[rel][href]')) {
     const rels = (el.getAttribute('rel') ?? '').toLowerCase().split(/\s+/)
     if (!rels.includes('apple-touch-icon') && !rels.includes('apple-touch-icon-precomposed')) continue
-    const href = trim(el.getAttribute('href') ?? undefined)
+    const href = text(el.getAttribute('href'))
     if (!href) continue
     const icon = { url: resolveUrl(href, baseUrl) }
-    const sizes = trim(el.getAttribute('sizes') ?? undefined)
+    const sizes = text(el.getAttribute('sizes'))
     if (sizes) icon.sizes = sizes
     icons.push(icon)
   }
-  const manifest = trim(doc.querySelector('link[rel~="manifest"][href]')?.getAttribute('href') ?? undefined)
+  const manifest = text(doc.querySelector('link[rel~="manifest"][href]')?.getAttribute('href'))
   return { icons, manifestUrl: manifest ? resolveUrl(manifest, baseUrl) : undefined }
 }
 
@@ -103,8 +67,8 @@ function jsonLdImages(node, out, depth = 0) {
   }
   const image = node.image
   for (const item of Array.isArray(image) ? image : [image]) {
-    if (typeof item === 'string' && trim(item)) out.push({ url: item.trim() })
-    else if (item && typeof item === 'object' && typeof item.url === 'string' && trim(item.url)) {
+    if (text(item)) out.push({ url: item.trim() })
+    else if (item && typeof item === 'object' && text(item.url)) {
       const ref = { url: item.url.trim() }
       const width = positiveInt(item.width)
       const height = positiveInt(item.height)
@@ -137,7 +101,7 @@ export function extractPageImages(doc, baseUrl) {
   let og
   for (const el of doc.querySelectorAll('meta[property][content]')) {
     const property = (el.getAttribute('property') ?? '').toLowerCase()
-    const content = trim(el.getAttribute('content') ?? undefined)
+    const content = text(el.getAttribute('content'))
     if (!content) continue
     if (property === 'og:image' || property === 'og:image:url' || property === 'og:image:secure_url') {
       push('og:image', { url: content })
@@ -152,7 +116,7 @@ export function extractPageImages(doc, baseUrl) {
   for (const el of doc.querySelectorAll('meta[content]')) {
     const key = (el.getAttribute('name') ?? el.getAttribute('property') ?? '').toLowerCase()
     if (key === 'twitter:image' || key === 'twitter:image:src') {
-      push('twitter:image', { url: trim(el.getAttribute('content') ?? undefined) })
+      push('twitter:image', { url: text(el.getAttribute('content')) })
     }
   }
 
@@ -170,14 +134,14 @@ export function extractPageImages(doc, baseUrl) {
     const rels = (el.getAttribute('rel') ?? '').toLowerCase().split(/\s+/)
     const rel = rels.find((r) => PAGE_ICON_RELS.has(r))
     if (!rel) continue
-    const ref = { url: trim(el.getAttribute('href') ?? undefined) }
-    const sizes = trim(el.getAttribute('sizes') ?? undefined)
+    const ref = { url: text(el.getAttribute('href')) }
+    const sizes = text(el.getAttribute('sizes'))
     if (sizes) ref.sizes = sizes
     push(rel === 'fluid-icon' ? 'fluid-icon' : 'apple-touch-icon', ref)
   }
 
   for (const el of doc.querySelectorAll('body img[src]')) {
-    const ref = { url: trim(el.getAttribute('src') ?? undefined) }
+    const ref = { url: text(el.getAttribute('src')) }
     const width = positiveInt(el.getAttribute('width'))
     const height = positiveInt(el.getAttribute('height'))
     if (width) ref.width = width
@@ -185,7 +149,7 @@ export function extractPageImages(doc, baseUrl) {
     push('body', ref)
   }
 
-  const manifest = trim(doc.querySelector('link[rel~="manifest"][href]')?.getAttribute('href') ?? undefined)
+  const manifest = text(doc.querySelector('link[rel~="manifest"][href]')?.getAttribute('href'))
   return { images, manifestUrl: manifest ? resolveUrl(manifest, baseUrl) : undefined }
 }
 
@@ -202,8 +166,7 @@ function escapeHtmlText(text) {
  * Meta / og descriptions are a truncated dek — never treat them as extracted HTML.
  */
 function fallbackHtmlFromArticleBody(jsonLd) {
-  const body =
-    typeof jsonLd?.articleBody === 'string' ? trim(jsonLd.articleBody) : undefined
+  const body = text(jsonLd?.articleBody)
   if (!body) return null
   const paragraphs = body
     .split(/\n+/)
@@ -222,68 +185,32 @@ function extractFailure(metadata) {
 }
 
 /**
- * Port of packages/app extractPageMetadata — run before Readability mutates the DOM.
+ * What the page says about itself. Run before Readability mutates the DOM. The title and image
+ * follow pageFacts.js, as `/inspect`'s do.
  */
 export function extractPageMetadata(doc, baseUrl) {
-  const result = {}
-
-  result.title =
-    trim(getMetaContent(doc, 'og:title')) ??
-    trim(getMetaContent(doc, 'twitter:title', true)) ??
-    (() => {
-      const article = extractJsonLdArticle(doc)
-      const headline = article?.headline
-      return typeof headline === 'string' ? trim(headline) : undefined
-    })() ??
-    trim(doc.querySelector('title')?.textContent ?? undefined)
-
-  result.summary =
-    trim(getMetaContent(doc, 'og:description')) ??
-    trim(getMetaContent(doc, 'twitter:description', true)) ??
-    trim(getMetaContent(doc, 'description', true)) ??
-    (() => {
-      const article = extractJsonLdArticle(doc)
-      const desc = article?.description
-      return typeof desc === 'string' ? trim(desc) : undefined
-    })()
-
-  const ogImageWidth = parseInt(getMetaContent(doc, 'og:image:width') ?? '', 10)
-  const ogImage = getMetaContent(doc, 'og:image')
-  const twitterImage = getMetaContent(doc, 'twitter:image', true)
-
-  let imageUrl
-  if (ogImage && (Number.isNaN(ogImageWidth) || ogImageWidth >= 200)) {
-    imageUrl = ogImage
-  } else if (twitterImage) {
-    imageUrl = twitterImage
-  } else {
-    const article = extractJsonLdArticle(doc)
-    const image = article?.image
-    if (image && typeof image === 'object' && typeof image.url === 'string') {
-      imageUrl = image.url
-    } else if (typeof image === 'string') {
-      imageUrl = image
-    }
-  }
-
-  if (imageUrl) {
-    result.featuredImageUrl = resolveUrl(imageUrl, baseUrl)
-  }
-
-  // Outlet is og:site_name, else the caller uses the domain (0197). A JSON-LD publisher is
-  // often the owner rather than the outlet (Wikipedia's is the Wikimedia Foundation).
-  result.siteName = trim(getMetaContent(doc, 'og:site_name'))
-
-  result.datePublished = extractDatePublished(doc)
-
-  // What tells a page to visit from one to read (permapress 0210); the caller decides.
-  result.ogType = trim(getMetaContent(doc, 'og:type'))
-  result.jsonLdTypes = extractJsonLdTypes(doc)
+  const nodes = jsonLdNodes(doc)
+  const node = postNode(nodes)
   const { icons, manifestUrl } = extractPageIcons(doc, baseUrl)
-  result.icons = icons
-  result.manifestUrl = manifestUrl
-
-  return result
+  return {
+    title: titleOf(doc, node) ?? undefined,
+    summary:
+      meta(doc, 'og:description', 'property') ??
+      meta(doc, 'twitter:description', 'name') ??
+      meta(doc, 'description', 'name') ??
+      text(articleNode(nodes)?.description) ??
+      undefined,
+    featuredImageUrl: imageOf(doc, node, baseUrl) ?? undefined,
+    // Outlet is og:site_name, else the caller uses the domain (0197). A JSON-LD publisher is
+    // often the owner rather than the outlet (Wikipedia's is the Wikimedia Foundation).
+    siteName: meta(doc, 'og:site_name', 'property') ?? undefined,
+    datePublished: extractDatePublished(doc),
+    // What tells a page to visit from one to read (permapress 0210); the caller decides.
+    ogType: meta(doc, 'og:type', 'property') ?? undefined,
+    jsonLdTypes: extractJsonLdTypes(doc),
+    icons,
+    manifestUrl,
+  }
 }
 
 /**
@@ -293,18 +220,12 @@ export function extractPageMetadata(doc, baseUrl) {
  */
 export function extractDatePublished(doc) {
   const candidates = [
-    getMetaContent(doc, 'article:published_time'),
-    getMetaContent(doc, 'article:published_time', true),
-    (() => {
-      const value = extractJsonLdArticle(doc)?.datePublished
-      return typeof value === 'string' ? trim(value) : undefined
-    })(),
-    trim(doc.querySelector('time[datetime]')?.getAttribute('datetime') ?? undefined),
+    meta(doc, 'article:published_time', 'property'),
+    meta(doc, 'article:published_time', 'name'),
+    text(articleNode(jsonLdNodes(doc))?.datePublished),
+    text(doc.querySelector('time[datetime]')?.getAttribute('datetime')),
   ]
-  for (const value of candidates) {
-    if (value && !Number.isNaN(Date.parse(value))) return value
-  }
-  return undefined
+  return candidates.find((value) => value && !Number.isNaN(Date.parse(value)))
 }
 
 function flattenReadabilityContent(htmlContent, documentImpl) {
@@ -422,7 +343,7 @@ export function processHtml(rawHtml, url) {
 
   const metadata = extractPageMetadata(doc, url)
   // Capture JSON-LD before Readability mutates / strips the DOM.
-  const jsonLd = extractJsonLdArticle(doc)
+  const jsonLd = articleNode(jsonLdNodes(doc))
   // And the article's figures that sit outside its text block, which Readability drops.
   const stray = strayFigures(doc, Node)
 

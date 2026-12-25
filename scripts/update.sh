@@ -68,13 +68,18 @@ scripts/check-required-env.sh "${DJANGO_ENV}"
 scripts/check-required-env.sh "${POSTGRES_ENV}"
 
 if [[ "${SKIP_BUILD:-}" == 1 || "$(cat "${PREBUILT_MARK}" 2>/dev/null)" == "$(git rev-parse HEAD)" ]]; then
-  echo "=== compose: up (images prebuilt for $(git rev-parse --short HEAD); no build) ==="
-  docker-compose -f "${COMPOSE_FILE}" up -d --no-build --remove-orphans
+  echo "=== compose: images prebuilt for $(git rev-parse --short HEAD); no build ==="
 else
-  echo "=== compose: build + up ==="
+  echo "=== compose: build ==="
   docker-compose -f "${COMPOSE_FILE}" build
-  docker-compose -f "${COMPOSE_FILE}" up -d --remove-orphans
 fi
+
+echo "=== compose: up ==="
+# Postgres first, on its own. When its image changed, one `up` for everything removes the old
+# Postgres, then recreates every other container before it starts the new one. The old workers
+# keep running meanwhile, and a task that starts then waits 10 s for a connection and fails.
+docker-compose -f "${COMPOSE_FILE}" up -d --no-build postgres
+docker-compose -f "${COMPOSE_FILE}" up -d --no-build --remove-orphans
 
 echo "=== migrate ==="
 docker-compose -f "${COMPOSE_FILE}" run --rm django \

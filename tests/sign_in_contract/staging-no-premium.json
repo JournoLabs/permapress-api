@@ -378,8 +378,8 @@
   "OPTIONS, no handler": {"200": "every token"}
 },
 "api/migrations": {
-  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "403 {\"error\": \"Premium required\"}": "owner"},
-  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "403": "owner"},
+  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "200 keys: migrations": "owner"},
+  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "200": "owner"},
   "POST": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "403 {\"error\": \"Premium required\"}": "owner"},
   "POST, not JSON": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; support", "403 {\"error\": \"Premium required\"}": "owner"},
   "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
@@ -388,8 +388,8 @@
   "OPTIONS, no handler": {"200": "every token"}
 },
 "api/migrations/<int:migration_id>": {
-  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "403 {\"error\": \"Premium required\"}": "owner"},
-  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "403": "owner"},
+  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "200 keys: approvedAt, approvedCount, cancelledAt, counts, createdAt, discoveryLog, failure, feedUrl, finishedAt, id, linkBack, pausedAt, pausedReason, pipelineId, platform, progress, publicationSeedUid, scope, selection, selectionCounts, site, sourceUrl, status, unassignedAuthor, unassignedAuthorName, unassignedAuthorRef": "owner"},
+  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "200": "owner"},
   "POST, no handler": {"405 {\"detail\": \"Method \\\"POST\\\" not allowed.\"}": "every token"},
   "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
   "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
@@ -407,8 +407,8 @@
   "OPTIONS, no handler": {"200": "every token"}
 },
 "api/migrations/<int:migration_id>/candidates": {
-  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "403 {\"error\": \"Premium required\"}": "owner"},
-  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "403": "owner"},
+  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "200 keys: candidates, next": "owner"},
+  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "200": "owner"},
   "POST, no handler": {"405 {\"detail\": \"Method \\\"POST\\\" not allowed.\"}": "every token"},
   "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
   "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
@@ -445,8 +445,8 @@
   "OPTIONS, no handler": {"200": "every token"}
 },
 "api/migrations/<int:migration_id>/tests": {
-  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "403 {\"error\": \"Premium required\"}": "owner"},
-  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "403": "owner"},
+  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "200 keys: tests": "owner"},
+  "HEAD": {"401": "none; invalid; expired; support; support, access off; support, not staff; beta", "200": "owner"},
   "POST, no handler": {"405 {\"detail\": \"Method \\\"POST\\\" not allowed.\"}": "every token"},
   "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
   "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},

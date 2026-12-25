@@ -8,33 +8,15 @@
  */
 import { createServer } from 'node:http'
 import { renderControlPage } from './controlPage.js'
+import { readJsonBody, trimEnv } from './http-util.js'
 import { pngFor, renderArticle, renderAtom, renderRss } from './render.js'
 import { postUrl, renderSite } from './siteRender.js'
 import { buildSite, SITE_PROFILES } from './sites.js'
 import { createStore } from './store.js'
 
 const DEFAULT_PORT = 1988
-
-function trimEnv(value) {
-  const trimmed = value?.trim()
-  return trimmed || undefined
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    req.on('data', (c) => chunks.push(c))
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8')
-        resolve(raw ? JSON.parse(raw) : {})
-      } catch (err) {
-        reject(err)
-      }
-    })
-    req.on('error', reject)
-  })
-}
+// Item overrides, author lists and site settings, typed by hand or sent by the CLI.
+const MAX_BODY_BYTES = 1024 * 1024
 
 function send(res, status, contentType, body) {
   res.writeHead(status, {
@@ -115,7 +97,7 @@ function createSiteHandler({ store, sites, scheme }) {
     const baseUrl = `${scheme}://${host}`
     if (method === 'GET' && url.pathname === '/_truth.json') return sendJson(res, 200, truthOf(siteFor(host), baseUrl))
     if (method === 'POST' && url.pathname === '/_control/site') {
-      return sendJson(res, 200, store.setSite(host, profile, await readBody(req)))
+      return sendJson(res, 200, store.setSite(host, profile, await readJsonBody(req, MAX_BODY_BYTES)))
     }
     if (method === 'POST' && url.pathname === '/_control/reset') return sendJson(res, 200, store.resetSite(host, profile))
     if (method !== 'GET' || url.pathname.startsWith('/_')) return sendJson(res, 404, { error: 'Not found' })
@@ -188,18 +170,18 @@ export function createHandler({ store, baseUrl, autocreate = true, sites = {}, s
 
     if (method === 'GET' && parts.length === 2) return sendJson(res, 200, store.feed(name))
     if (method === 'POST' && sub === 'items' && parts.length === 3) {
-      const { preset = 'complete', ...overrides } = await readBody(req)
+      const { preset = 'complete', ...overrides } = await readJsonBody(req, MAX_BODY_BYTES)
       return sendJson(res, 201, store.addItem(name, preset, overrides))
     }
     if (method === 'PATCH' && sub === 'items' && parts.length === 4) {
-      const item = store.editItem(name, parts[3], await readBody(req))
+      const item = store.editItem(name, parts[3], await readJsonBody(req, MAX_BODY_BYTES))
       return item ? sendJson(res, 200, item) : sendJson(res, 404, { error: 'No such item' })
     }
     if (method === 'POST' && sub === 'fail' && parts.length === 3) {
-      return sendJson(res, 200, { fail: store.setFail(name, await readBody(req)) })
+      return sendJson(res, 200, { fail: store.setFail(name, await readJsonBody(req, MAX_BODY_BYTES)) })
     }
     if (method === 'POST' && sub === 'authors' && parts.length === 3) {
-      return sendJson(res, 200, store.setAuthors(name, await readBody(req)))
+      return sendJson(res, 200, store.setAuthors(name, await readJsonBody(req, MAX_BODY_BYTES)))
     }
     if (method === 'POST' && sub === 'reset' && parts.length === 3) {
       return sendJson(res, 200, store.reset(name))

@@ -70,11 +70,16 @@ def _upstream_error(upstream_status: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("502", request=request, response=response)
 
 
-def _files(by_url: dict[str, dict[str, Any]]) -> Callable[[str], dict[str, Any]]:
-    def fetch(url: str) -> dict[str, Any]:
+def _files(by_url: dict[str, dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """feed-ingest's answers: a file over ``max_bytes`` comes without its bytes."""
+
+    def fetch(url: str, *, max_bytes: int | None = None) -> dict[str, Any]:
         if url not in by_url:
             raise _upstream_error(404)
-        return by_url[url]
+        file = by_url[url]
+        if max_bytes is not None and len(base64.b64decode(file["base64"])) > max_bytes:
+            return {k: v for k, v in file.items() if k != "base64"}
+        return file
 
     return fetch
 

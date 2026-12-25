@@ -299,7 +299,7 @@ class StripeWebhookView(View):
             return JsonResponse({"error": "Missing stripe-signature"}, status=400)
         raw_body = request.body
         try:
-            services.configure_stripe()
+            # Checks the signature with the webhook secret; it needs no API key.
             event = stripe.Webhook.construct_event(
                 raw_body,
                 sig,

@@ -1,9 +1,9 @@
 import { JSDOM } from 'jsdom'
+import { EXTRACT_UA } from './fetchPage.js'
 import { discardBody, readBodyLimited, safeFetch } from './ssrf.js'
 
 const DEFAULT_TIMEOUT_MS = 15_000
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
-const UA = 'PermapressFeedExtract/1.0 (+https://permapress.xyz)'
 
 function wrapHtml(html) {
   const t = html.trim()
@@ -59,7 +59,7 @@ export async function materializeImages(html, baseUrl, opts = {}) {
     if (!src || src.startsWith('data:') || src.startsWith('blob:')) continue
     try {
       const resolved = new URL(src, baseUrl).href
-      const dataUrl = await fetchImageDataUrl(resolved, opts.userAgent ?? UA)
+      const dataUrl = await fetchImageDataUrl(resolved, opts.userAgent ?? EXTRACT_UA)
       img.setAttribute('src', dataUrl)
     } catch {
       // Keep original src

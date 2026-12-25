@@ -387,3 +387,26 @@ test('sites: FEED_FIXTURE_SITES parses into hosts', () => {
   assert.deepEqual(parseSiteHosts(undefined), {})
   assert.throws(() => parseSiteHosts('medium=c.test'), /medium/)
 })
+
+test('a control request past 1 MiB is refused as a 413', async () => {
+  const handle = createHandler({ store: createStore(), baseUrl: BASE })
+  let refused
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      refused = err
+      res.statusCode = err.statusCode ?? 500
+      res.end()
+    })
+  }).listen(0, '127.0.0.1')
+  await new Promise((resolve) => server.once('listening', resolve))
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/feeds/demo/items`, {
+      method: 'POST',
+      body: JSON.stringify({ html: 'x'.repeat(1024 * 1024) }),
+    })
+    assert.equal(res.status, 413)
+    assert.equal(refused.message, 'The request is larger than 1 MiB')
+  } finally {
+    server.close()
+  }
+})

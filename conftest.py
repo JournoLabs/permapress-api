@@ -2,7 +2,8 @@
 
 The guard wraps ``socket.getaddrinfo`` (by name) and ``socket.socket.connect`` (by
 address), so requests, httpx, urllib and redis-py are all covered. A blocked call raises
-``NetworkBlockedError``, and the test fails even if the code under test catches it.
+``NetworkBlockedError``, and the test fails even if the code under test, or a fixture in
+setup or teardown, catches it.
 libpq connects outside Python's socket module, so Postgres is not affected.
 """
 
@@ -110,12 +111,33 @@ socket.socket.connect = _guarded_connect
 socket.socket.connect_ex = _guarded_connect_ex
 
 
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_call(item):
-    _blocked.clear()
-    result = yield
-    # Reached only when the test passed, so a block it caught still fails it.
+def _check_phase():
+    try:
+        result = yield
+    except BaseException:
+        # The phase already fails, or skips the test; don't report it in the next one.
+        _blocked.clear()
+        raise
+    # Reached only when the phase passed, so a block its code caught still fails it.
     if _blocked:
         blocked = ", ".join(_blocked)
+        _blocked.clear()
         pytest.fail(f"Test tried to reach the network: {blocked}", pytrace=False)
     return result
+
+
+# Outermost, so a block in another plugin's hook counts too.
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    _blocked.clear()
+    return (yield from _check_phase())
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_call(item):
+    return (yield from _check_phase())
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    return (yield from _check_phase())

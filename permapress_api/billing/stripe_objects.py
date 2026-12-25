@@ -1,11 +1,26 @@
-"""Reading Stripe objects and webhook payloads, whether StripeObject or dict.
+"""The Stripe SDK with its key set, and reading its objects and webhook payloads,
+whether StripeObject or dict.
 
 Imports nothing from the apps, so billing and handles can both use it.
 """
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from typing import Any
+
+import stripe
+from django.conf import settings
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+
+def stripe_client() -> ModuleType:
+    """The ``stripe`` module with ``STRIPE_API_KEY`` set. Every call to Stripe goes
+    through this, so none depends on another having set the key first."""
+    stripe.api_key = settings.STRIPE_API_KEY
+    return stripe
 
 
 def event_object_dict(obj: object) -> dict[str, Any]:

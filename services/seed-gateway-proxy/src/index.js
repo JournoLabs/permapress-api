@@ -26,6 +26,7 @@
 import { createServer, request as httpRequest } from 'node:http'
 import { createGatewayProxy, stripMountPath } from '@seedprotocol/gateway-hyper'
 import { logErrorAnswers } from './errorLog.js'
+import { trimEnv } from './http-util.js'
 
 const MOUNT_PATH = '/api/seed-gateway'
 const DEFAULT_PORT = 1985
@@ -42,11 +43,6 @@ const RAW_PATH_RE = new RegExp(`^${MOUNT_PATH}/raw/[A-Za-z0-9_-]{43}$`)
 const DEFAULT_PUBLIC_RAW_BASE = 'https://arweave.net'
 // The public gateway's headers worth passing on; its CORS and hop-by-hop headers are not ours.
 const PUBLIC_RAW_HEADERS = ['content-type', 'content-length', 'cache-control', 'etag', 'last-modified']
-
-function trimEnv(value) {
-  const trimmed = value?.trim()
-  return trimmed || undefined
-}
 
 function parseCorsOrigins(raw) {
   if (!raw?.trim()) return []
