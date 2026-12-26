@@ -271,6 +271,48 @@ def test_files_are_kept_behind_the_media_proxy(  # noqa: PLR0913, PLR0917
     extract.assert_not_called()
 
 
+@pytest.mark.parametrize("content_type", ["image/svg+xml", "text/html"])
+def test_a_file_of_another_type_is_unreadable(
+    api_client: APIClient,
+    content_type: str,
+) -> None:
+    with (
+        mock.patch(
+            f"{MODULE}.classify_url",
+            return_value=_classified("image", content_type),
+        ),
+        mock.patch(
+            f"{MODULE}.fetch_remote_file",
+            return_value=_file(b"<svg/>", content_type),
+        ),
+    ):
+        body = _post(api_client, {"url": "https://files.example/logo"}).json()
+    assert body == {"state": "unreadable", "kind": "image", "outlet": "files.example"}
+
+
+def test_a_page_whose_image_is_an_svg_has_no_image(api_client: APIClient) -> None:
+    extracted = {
+        "html": PAGE_HTML,
+        "datePublished": "2025-06-03",
+        "featureImageUrl": "https://cdn.example.com/hero.svg",
+    }
+    with (
+        mock.patch(
+            f"{MODULE}.classify_url",
+            return_value=_classified("html", "text/html"),
+        ),
+        mock.patch(f"{MODULE}.extract_article", return_value=extracted),
+        mock.patch(
+            f"{MODULE}.fetch_remote_file",
+            return_value=_file(b"<svg/>", "image/svg+xml"),
+        ),
+    ):
+        body = _post(api_client, {"url": "https://www.ledger.example/a"}).json()
+    assert body["state"] == "ok"
+    assert body["html"] == PAGE_HTML
+    assert "imageUrl" not in body
+
+
 def test_pdf_by_extension_when_the_server_says_octet_stream(
     api_client: APIClient,
 ) -> None:

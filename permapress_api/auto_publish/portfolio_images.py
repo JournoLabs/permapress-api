@@ -252,10 +252,12 @@ def _collect(
         if digest in digests:
             continue
         digests.add(digest)
-        token = store_media_blob(content_type=got.content_type, data=got.data)
+        stored = store_media_blob(content_type=got.content_type, data=got.data)
+        if stored is None:
+            continue
         candidates.append(
             {
-                "imageUrl": f"{MEDIA_PROXY_PATH}{token}",
+                "imageUrl": f"{MEDIA_PROXY_PATH}{stored.token}",
                 "source": source or ref.source,
                 "icon": ref.is_icon,
                 "width": size[0],

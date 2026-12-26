@@ -49,6 +49,7 @@ from permapress_api.auto_publish.site_migration.inspect import candidate_raw_ite
 from permapress_api.auto_publish.site_migration.inspect import held_name
 from permapress_api.auto_publish.site_migration.inspect import refresh_when
 from permapress_api.auto_publish.site_migration.linkback import issue_phrase
+from permapress_api.auto_publish.site_migration.runs import feed_waiting
 from permapress_api.auto_publish.site_migration.urls import ScopeRefusedError
 from permapress_api.auto_publish.site_migration.urls import in_scope
 from permapress_api.auto_publish.site_migration.urls import refuse_out_of_scope
@@ -224,14 +225,7 @@ def progress(m: Migration) -> dict[str, Any]:
         "didntPublish": n(FeedItemRun.Status.FAILED, FeedItemRun.Status.SKIPPED),
         "lastPublishedAt": _iso(m.last_published_at),
         # A feed's post waits to publish: Re-publish posts go after it.
-        "feedAhead": FeedItemRun.objects.filter(
-            pipeline__chain_id=m.chain_id,
-            migration__isnull=True,
-            status__in=(
-                FeedItemRun.Status.AWAITING_SIGNER,
-                FeedItemRun.Status.PUBLISHING,
-            ),
-        ).exists(),
+        "feedAhead": feed_waiting(m.chain_id),
     }
 
 

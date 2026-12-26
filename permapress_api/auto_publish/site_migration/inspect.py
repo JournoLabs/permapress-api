@@ -34,6 +34,7 @@ from permapress_api.auto_publish.services import item_author
 from permapress_api.auto_publish.services import pipeline_mapping_document
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import unreadable_reason
 from permapress_api.auto_publish.site_migration.urls import canonicalize
 from permapress_api.auto_publish.site_migration.urls import in_scope
 from permapress_api.auto_publish.site_migration.urls import site_label
@@ -114,16 +115,6 @@ def _parse_date(raw: str) -> datetime | None:
     if timezone.is_naive(parsed):
         parsed = parsed.replace(tzinfo=UTC)
     return parsed
-
-
-def unreadable_reason(status: int, site: str) -> str:
-    if status == 0:
-        return f"{site}'s robots.txt doesn't let PermaPress read this page."
-    if status in (404, 410):
-        return f"The page is gone from {site} ({status})."
-    if status == 429 or status >= 500:  # noqa: PLR2004
-        return f"{site} didn't answer ({status})."
-    return f"{site} answered {status}."
 
 
 def refused_reason(exc: ingest_client.FetchRefusedError, site: str) -> str:
@@ -292,7 +283,7 @@ def apply_inspect(
     if not fetched.ok or page is None:
         site = site_label(candidate.migration.scope)
         _exclude(candidate, Reason.UNREADABLE)
-        candidate.inspect_error = unreadable_reason(fetched.status, site)
+        candidate.inspect_error = unreadable_reason(fetched, site)
         candidate.save()
         return
     if not in_scope(fetched.final_url, candidate.migration.scope):

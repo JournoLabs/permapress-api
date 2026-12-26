@@ -274,6 +274,24 @@ def test_a_wide_icon_is_not_offered(api_client: APIClient) -> None:
     assert body["candidates"] == []
 
 
+def test_an_svg_is_not_offered(api_client: APIClient) -> None:
+    svg = "https://site.example/hero.svg"
+    png = "https://site.example/hero.png"
+    page = {
+        "finalUrl": PROFILE,
+        "images": [
+            {"url": svg, "source": "og:image", "width": 1200, "height": 630},
+            {"url": png, "source": "twitter:image"},
+        ],
+    }
+    files = {
+        svg: _file(b"<svg/>", "image/svg+xml"),
+        png: _file(_png(1200, 630)),
+    }
+    body, _, _ = _candidates(api_client, {PROFILE: page}, files)
+    assert _strip(body) == [("twitter:image", 1200, 630)]
+
+
 def test_at_most_eight_candidates(api_client: APIClient) -> None:
     page: dict[str, Any] = {
         "images": [

@@ -17,7 +17,9 @@ from rest_framework.test import APIClient
 from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
+from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
 from permapress_api.auto_publish.tests.conftest import fake_apply
+from permapress_api.auto_publish.tests.fake_site import SlowSidecar
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
 
@@ -149,7 +151,7 @@ def test_five_requests_read_the_feed_once(ask, pipeline, feed):
     ]
     assert titles == [f"Post {n}" for n in range(5)]
     assert feed.fetch.call_count == 1
-    feed.fetch.assert_called_with("https://example.com/rss")
+    assert feed.fetch.call_args.args == ("https://example.com/rss",)
 
 
 def test_another_test_id_reads_it_again(ask, pipeline, feed):
@@ -171,7 +173,8 @@ def test_two_pipelines_never_share_a_copy(ask, pipeline, feed):
 
 def test_the_saved_feed_is_the_one_read(ask, pipeline, feed):
     ask(pipeline, feedUrl="https://example.net/other")
-    feed.fetch.assert_called_once_with("https://example.com/rss")
+    feed.fetch.assert_called_once()
+    assert feed.fetch.call_args.args == ("https://example.com/rss",)
 
 
 def test_writes_no_run_and_publishes_nothing(ask, pipeline, feed):
@@ -341,7 +344,8 @@ def image_host():
 def test_file_edges_come_back_as_addresses(ask, feed, image_host):
     feed.holds({**A, "enclosure": IMAGE})
     body = ask(make_pipeline(IMAGE_EDGE)).json()
-    image_host.assert_called_once_with(IMAGE)
+    image_host.assert_called_once()
+    assert image_host.call_args.args == (IMAGE,)
     assert body["outcome"] == "publish"
     assert body["bag"]["featureImage"] == IMAGE
     assert not [v for v in body["bag"].values() if str(v).startswith("data:")]
@@ -484,3 +488,148 @@ def test_no_feed_address_is_400(ask, feed):
     assert res.status_code == status.HTTP_400_BAD_REQUEST
     assert res.json() == {"error": "This Auto-publish has no feed."}
     feed.fetch.assert_not_called()
+
+
+# --- the time limit ---------------------------------------------------------
+
+STORY = "https://pages.example.com/story"
+PAGE_EDGE = {
+    "sourceId": "rss-comments",
+    "propertyName": "html",
+    "resolve": "extract",
+}
+OUT_OF_TIME = (
+    "Run test ran out of time before it read everything this item needs. "
+    "A real publish allows longer. Try again in a minute."
+)
+
+
+def slow_pipeline(job: str, *edges: dict[str, Any]) -> FeedPipeline:
+    """A map that reads another page for the body, or a file for the image."""
+    if job == "file":
+        return make_pipeline(IMAGE_EDGE, *edges)
+    pipeline = make_pipeline(PAGE_EDGE, *edges)
+    pipeline.mapping_document["mappings"].remove(MAPPING["mappings"][-1])
+    pipeline.save()
+    return pipeline
+
+
+@pytest.fixture
+def ask_slowly(ask, api, sidecar):
+    """Run test against a slow sidecar, with a testId or without one."""
+
+    def post(slow: SlowSidecar, pipeline: FeedPipeline, job: str, test_id: str | None):
+        items = [item("a", "A", enclosure=IMAGE, comments=STORY)]
+        media_class = "image" if job == "file" else "html"
+        fetch = slow.read("feed", "<rss/>")
+        parse = slow.read("parse", items)
+        with (
+            mock.patch("permapress_api.auto_publish.views.Fetcher", slow.fetcher),
+            mock.patch("permapress_api.auto_publish.feed_test.fetch_feed_xml", fetch),
+            mock.patch("permapress_api.auto_publish.views.parse_feed_xml", parse),
+            mock.patch(f"{SERVICES}.fetch_feed_xml", fetch),
+            mock.patch(f"{SERVICES}.parse_feed_xml", parse),
+            mock.patch(
+                f"{SERVICES}.classify_url",
+                slow.read("classify", {"class": media_class}),
+            ),
+            mock.patch(
+                f"{SERVICES}.extract_article",
+                slow.read("extract", {"html": "<p>Story</p>"}),
+            ),
+            mock.patch(
+                f"{SERVICES}.fetch_remote_file",
+                slow.read("file", {"base64": "AAAA", "contentType": "image/jpeg"}),
+            ),
+        ):
+            if test_id:
+                return ask(pipeline, testId=test_id)
+            return api.post(
+                f"/api/auto-publish/pipelines/{pipeline.pk}/test",
+                {"itemIndex": 0},
+                format="json",
+            )
+
+    cache.clear()
+    yield post
+    cache.clear()
+
+
+MAP_READS = [
+    ("extract", "classify"),
+    ("extract", "extract"),
+    ("file", "classify"),
+    ("file", "file"),
+]
+
+
+@pytest.mark.parametrize("test_id", [None, str(uuid.uuid4())])
+@pytest.mark.parametrize("slow_read", ["feed", "parse"])
+def test_a_feed_past_the_limit_is_503_and_no_run(ask_slowly, slow_read, test_id):
+    slow = SlowSidecar(**{slow_read: 80})
+    start = slow.now
+    res = ask_slowly(slow, slow_pipeline("file"), "file", test_id)
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, res.content
+    assert res.json() == {
+        "error": "PermaPress couldn't read example.com just now. "
+        "Try again in a minute.",
+    }
+    assert slow.now - start == REQUEST_BUDGET_S
+    assert not FeedItemRun.objects.exists()
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize(("job", "slow_read"), MAP_READS)
+def test_a_map_read_past_the_limit_is_503_and_no_run(ask_slowly, job, slow_read, held):
+    slow = SlowSidecar(feed=10, **{slow_read: 80})
+    start = slow.now
+    pipeline = slow_pipeline(job, *([AUTHORS_EDGE] if held else []))
+    res = ask_slowly(slow, pipeline, job, None)
+    host = "example.com" if job == "file" else "pages.example.com"
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, res.content
+    assert res.json() == {
+        "error": f"PermaPress couldn't read {host} just now. Try again in a minute.",
+    }
+    assert slow.now - start == REQUEST_BUDGET_S
+    assert not FeedItemRun.objects.exists()
+
+
+@pytest.mark.parametrize(("job", "slow_read"), MAP_READS)
+def test_with_a_test_id_only_the_slow_item_fails(ask_slowly, job, slow_read):
+    slow = SlowSidecar(feed=10, **{slow_read: 80})
+    start = slow.now
+    res = ask_slowly(slow, slow_pipeline(job), job, str(uuid.uuid4()))
+    assert res.status_code == status.HTTP_200_OK, res.content
+    assert (res.json()["outcome"], res.json()["reason"]) == ("fail", OUT_OF_TIME)
+    assert res.json()["bag"] is None
+    assert slow.now - start == REQUEST_BUDGET_S
+    assert not FeedItemRun.objects.exists()
+
+
+def test_with_a_test_id_a_slow_item_with_an_unknown_author_is_held(ask_slowly):
+    # Ingest holds on the author before it reads anything, however slow the file is.
+    pipeline = slow_pipeline("file", AUTHORS_EDGE)
+    slow = SlowSidecar(file=80)
+    items = item("a", "A", enclosure=IMAGE, creator="Ada Fake")
+    with mock.patch(f"{__name__}.item", return_value=items):
+        body = ask_slowly(slow, pipeline, "file", str(uuid.uuid4())).json()
+    assert (body["outcome"], body["heldAuthor"]) == ("hold", "Ada Fake")
+
+
+def test_a_retry_with_the_same_test_id_has_the_whole_limit_for_the_item(ask_slowly):
+    pipeline, test_id = slow_pipeline("file"), str(uuid.uuid4())
+    first = ask_slowly(SlowSidecar(feed=20, file=15), pipeline, "file", test_id)
+    assert first.json()["outcome"] == "fail"
+    slow = SlowSidecar(feed=20, file=15)
+    assert ask_slowly(slow, pipeline, "file", test_id).json()["outcome"] == "publish"
+    assert "feed" not in slow.timeouts
+
+
+@pytest.mark.parametrize("test_id", [None, str(uuid.uuid4())])
+@pytest.mark.parametrize("job", ["extract", "file"])
+def test_each_read_gets_what_the_ones_before_left(ask_slowly, job, test_id):
+    slow = SlowSidecar(feed=10, parse=1, classify=4, extract=5, file=5)
+    res = ask_slowly(slow, slow_pipeline(job), job, test_id)
+    assert res.status_code == status.HTTP_200_OK, res.content
+    assert res.json()["outcome"] == "publish", res.json()
+    assert slow.timeouts == {"feed": 25, "parse": 15, "classify": 14, job: 10}

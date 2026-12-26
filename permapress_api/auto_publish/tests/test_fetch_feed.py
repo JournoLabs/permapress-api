@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 from permapress_api.auto_publish import ingest_client
 from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.ingest_client import fetch_feed_xml
+from permapress_api.auto_publish.ingest_client import parse_feed_xml
 from permapress_api.auto_publish.views import _baseline_or_refuse
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
@@ -136,3 +137,25 @@ def test_preview(sidecar, answer: httpx.Response, code: int, body: dict) -> None
     )
     assert res.status_code == code
     assert res.json() == body
+
+
+@pytest.mark.parametrize(
+    ("given", "used"),
+    [(None, 30.0), (4.5, 4.5), (60, 30.0)],
+)
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [(fetch_feed_xml, {"xml": "<rss/>"}), (parse_feed_xml, {"items": []})],
+)
+def test_a_callers_limit_only_shortens_the_reads_own(read, answer, given, used):
+    response = httpx.Response(
+        200,
+        json=answer,
+        request=httpx.Request("POST", "http://feed-ingest/"),
+    )
+    with mock.patch(
+        "permapress_api.auto_publish.ingest_client.httpx.Client",
+    ) as client:
+        client.return_value.__enter__.return_value.post.return_value = response
+        read("x", timeout=given)
+    client.assert_called_once_with(timeout=used)

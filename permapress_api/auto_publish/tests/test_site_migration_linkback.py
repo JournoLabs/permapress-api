@@ -631,3 +631,24 @@ def test_a_deleted_post_is_a_miss_and_an_unreadable_one_a_failure(
     got = check_link(migration, blog(**{POST: Page(status=status)}))
     assert not got.passed
     assert got.failed is failed
+
+
+@pytest.mark.parametrize("before", ["", POST])
+def test_a_site_robots_txt_keeps_us_from_is_named(migration, chain, posts, before):
+    migration.verified_by_url = before
+    f = blog()
+    f.robots = {"ghost.test": "User-agent: PermaPressArchive\nDisallow: /\n"}
+    got = check_link(migration, f)
+    assert not got.passed
+    assert got.failed
+    assert got.reason == (
+        f"ghost.test's robots.txt doesn't let PermaPress read {before or ROOT}."
+    )
+
+
+def test_a_site_that_answers_an_error_says_which(migration, chain, posts):
+    f = blog()
+    f.pages[ROOT] = Page(status=503)
+    got = check_link(migration, f)
+    assert got.failed
+    assert got.reason == "Couldn't read ghost.test (503)."

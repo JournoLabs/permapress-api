@@ -9,13 +9,16 @@ from unittest import mock
 
 import httpx
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from permapress_api.auto_publish import ingest_client
 from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import MigrationCandidate
+from permapress_api.auto_publish.services import apply_resolve_mappings
 from permapress_api.auto_publish.services import item_author
 from permapress_api.auto_publish.services import map_run
 from permapress_api.auto_publish.services import pipeline_mapping_document
@@ -28,6 +31,7 @@ from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
 from permapress_api.auto_publish.tests.conftest import REPUBLISH_MAP
 from permapress_api.auto_publish.tests.fake_site import FakeFetcher
 from permapress_api.auto_publish.tests.fake_site import Page
+from permapress_api.auto_publish.tests.fake_site import SlowSidecar
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
 
@@ -361,6 +365,140 @@ def test_a_site_past_the_time_budget_is_503_and_no_test(api, ready_migration, si
         "PermaPress couldn't read ghost.test just now. Try again in a minute."
     )
     assert not FeedItemRun.objects.filter(status=Status.TESTED).exists()
+
+
+IMAGE = "https://cdn.test/cover.jpg"
+OTHER_PAGE = "https://elsewhere.test/story"
+
+
+def run_slow_test(api, m, slow: SlowSidecar, media_class: str):
+    page = {"status": 200, "page": {"html": BODY}}
+    services = "permapress_api.auto_publish.services"
+    cache.clear()
+    cache.set("migration:robots:ghost.test", {"allow": True, "body": ""})
+    with (
+        mock.patch.object(trial, "Fetcher", slow.fetcher),
+        mock.patch.object(
+            ingest_client,
+            "extract_for_archive",
+            slow.read("post", page),
+        ),
+        mock.patch(
+            f"{services}.classify_url",
+            slow.read("classify", {"class": media_class}),
+        ),
+        mock.patch(f"{services}.extract_article", slow.read("extract", {"html": BODY})),
+        mock.patch(
+            f"{services}.fetch_remote_file",
+            slow.read("file", {"base64": "AA==", "contentType": "image/jpeg"}),
+        ),
+    ):
+        return api.post(
+            f"/api/migrations/{m.pk}/test",
+            {"candidateId": first(m).pk},
+            format="json",
+        )
+
+
+@pytest.fixture
+def map_reads(ready_migration):
+    """A map that reads another page for the body, or a file for the image."""
+
+    def install(job: str) -> str:
+        pipeline = ready_migration.pipeline
+        url = OTHER_PAGE if job == "extract" else IMAGE
+        ready_migration.candidates.update(feature_image_url=url)
+        doc = copy.deepcopy(REPUBLISH_MAP)
+        target = "html" if job == "extract" else "featureImage"
+        doc["mappings"] = [e for e in doc["mappings"] if e["propertyName"] != target]
+        doc["mappings"].append(
+            {"sourceId": "rss-enclosure", "propertyName": target, "resolve": job},
+        )
+        pipeline.mapping_document = doc
+        pipeline.save()
+        return "html" if job == "extract" else "image"
+
+    return install
+
+
+@pytest.mark.parametrize(
+    ("job", "slow_read"),
+    [
+        ("extract", "classify"),
+        ("extract", "extract"),
+        ("file", "classify"),
+        ("file", "file"),
+    ],
+)
+@pytest.mark.parametrize("held", [False, True])
+def test_the_maps_reads_share_the_budget_and_past_it_is_503(  # noqa: PLR0913, PLR0917
+    api,
+    ready_migration,
+    sidecar,
+    map_reads,
+    job,
+    slow_read,
+    held,
+):
+    media_class = map_reads(job)
+    if held:
+        # An error in the map is a hold for a held author; running out of time isn't.
+        doc = ready_migration.pipeline.mapping_document
+        doc["mappings"].append(
+            {
+                "sourceId": "rss-creator",
+                "propertyName": "authors",
+                "resolve": "lookup",
+                "lookup": {"entries": []},
+            },
+        )
+        ready_migration.pipeline.save()
+    slow = SlowSidecar(post=10, **{slow_read: 80})
+    start = slow.now
+    res = run_slow_test(api, ready_migration, slow, media_class)
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, res.content
+    assert res.json()["error"] == (
+        "PermaPress couldn't read ghost.test just now. Try again in a minute."
+    )
+    assert slow.now - start == REQUEST_BUDGET_S
+    assert not FeedItemRun.objects.filter(status=Status.TESTED).exists()
+
+
+@pytest.mark.parametrize("job", ["extract", "file"])
+def test_the_maps_reads_get_what_the_post_left(
+    api,
+    ready_migration,
+    sidecar,
+    map_reads,
+    job,
+):
+    slow = SlowSidecar(post=10, classify=5, extract=5, file=5)
+    res = run_slow_test(api, ready_migration, slow, map_reads(job))
+    assert res.status_code == status.HTTP_200_OK, res.content
+    assert res.json()["run"]["error"] in ("", None)
+    assert slow.timeouts == {"post": 25, "classify": 15, job: 10}
+
+
+def test_a_publish_reads_at_the_reads_own_limits(ready_migration, map_reads):
+    map_reads("file")
+    with (
+        mock.patch(
+            "permapress_api.auto_publish.services.classify_url",
+            return_value={"class": "image"},
+        ) as classify,
+        mock.patch(
+            "permapress_api.auto_publish.services.fetch_remote_file",
+            return_value={"base64": "AA==", "contentType": "image/jpeg"},
+        ) as fetch,
+    ):
+        bag = apply_resolve_mappings(
+            {},
+            {"enclosure": {"url": IMAGE}},
+            ready_migration.pipeline.mapping_document,
+        )
+    assert bag["featureImage"] == "data:image/jpeg;base64,AA=="
+    classify.assert_called_once_with(IMAGE)
+    fetch.assert_called_once_with(IMAGE)
 
 
 def test_tests_list_marks_those_before_the_map_changed(

@@ -94,7 +94,8 @@ def _store_fetched(
     """Fetch a file and keep it behind the media proxy for ten minutes.
 
     Returns ``contentType``, ``fileBytes`` and ``fileUrl`` (absent when the file is over
-    ``max_bytes``), or None when it couldn't be fetched or isn't of the ``want`` type.
+    ``max_bytes``), or None when it couldn't be fetched, isn't of the ``want`` type or
+    is of a type resolve-media doesn't serve.
     """
     fetched = fetch_remote_file(url, max_bytes=max_bytes)
     b64 = fetched.get("base64")
@@ -106,11 +107,13 @@ def _store_fetched(
     if not isinstance(b64, str):
         return {"contentType": content_type, "fileBytes": fetched["byteLength"]}
     raw = base64.b64decode(b64)
-    token = store_media_blob(content_type=content_type, data=raw)
+    stored = store_media_blob(content_type=content_type, data=raw)
+    if stored is None:
+        return None
     return {
-        "contentType": content_type,
+        "contentType": stored.content_type,
         "fileBytes": len(raw),
-        "fileUrl": f"{MEDIA_PROXY_PATH}{token}",
+        "fileUrl": f"{MEDIA_PROXY_PATH}{stored.token}",
     }
 
 

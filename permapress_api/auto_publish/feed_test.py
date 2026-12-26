@@ -22,19 +22,31 @@ if TYPE_CHECKING:
     import uuid
 
     from permapress_api.auto_publish.models import FeedPipeline
+    from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 TTL_SECONDS = 600
 ITEM_GONE = "This item isn't in the feed any more."
+ITEM_OUT_OF_TIME = (
+    "Run test ran out of time before it read everything this item needs. "
+    "A real publish allows longer. Try again in a minute."
+)
 NOT_A_FEED = "This address didn't return a feed we can read."
 
 
-def feed_xml_for_test(pipeline: FeedPipeline, test_id: uuid.UUID) -> str:
+def feed_xml_for_test(
+    pipeline: FeedPipeline,
+    test_id: uuid.UUID,
+    fetcher: Fetcher,
+) -> str:
     """The feed as this test first read it. A read that fails raises what
-    ``fetch_feed_xml`` does and keeps nothing."""
+    ``fetch_feed_xml`` does, or ``OverBudgetError``, and keeps nothing."""
     key = f"feed-test:{pipeline.pk}:{test_id}"
     xml = cache.get(key)
     if not isinstance(xml, str):
-        xml = fetch_feed_xml(pipeline.feed_url)
+        xml = fetcher.within_budget(
+            pipeline.feed_url,
+            lambda t: fetch_feed_xml(pipeline.feed_url, timeout=t),
+        )
         cache.set(key, xml, TTL_SECONDS)
     return xml
 

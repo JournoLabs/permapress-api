@@ -33,7 +33,8 @@ def test_candidate(
     """The Tested run, its bag and the fields it would be held for.
 
     No When check: Inspect applied it. ``HostBusyError``, ``OverBudgetError`` and
-    ``httpx.TransportError`` propagate, saving no run.
+    ``httpx.TransportError`` propagate, saving no run. The pages and files the map
+    reads come out of the fetcher's budget too.
     """
     pipeline = migration.pipeline
     assert pipeline is not None
@@ -51,6 +52,7 @@ def test_candidate(
         natural_key=candidate.canonical_url,
         migration=migration,
         prefetched=prefetched,
+        fetcher=fetcher,
         error=error,
     )
     missing = (

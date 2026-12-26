@@ -243,6 +243,22 @@ def test_robots_disallowed_urls_are_never_kept():
     assert canonicals(m) == {f"{base}/b"}
 
 
+def test_a_listing_or_archive_robots_disallows_is_logged_as_that():
+    base = "https://example.test"
+    f = FakeFetcher(
+        pages={f"{base}/": '<script src="https://substackcdn.com/x.js"></script>'},
+        robots={"example.test": "User-agent: *\nDisallow: /api/\nDisallow: /list/\n"},
+    )
+    m = discover(make_migration(base), f)
+    refused = "example.test's robots.txt doesn't let PermaPress read"
+    archive = f"{base}/api/v1/archive?sort=new&offset=0&limit=50"
+    assert log_of(m)["substack-archive"]["error"] == f"{refused} {archive}."
+    m = discover(m, f, extra={"listing": [f"{base}/list/"]})
+    assert log_of(m)["listing"]["error"] == f"{refused} {base}/list/."
+    m = discover(m, f, extra={"listing": [f"{base}/gone/"]})
+    assert log_of(m)["listing"]["error"] == f"{base}/gone/ answered 404"
+
+
 def test_discovery_stops_at_max_candidates_and_logs_it(settings, site_dump):
     settings.MIGRATION_MAX_CANDIDATES = 5
     m = discover(make_migration(site_dump["base"]), FakeFetcher.from_dump(site_dump))

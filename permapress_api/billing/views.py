@@ -286,6 +286,23 @@ class BillingPortalView(WalletAPIView):
             )
         except ValueError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except stripe.StripeError as exc:
+            logger.exception("portal failed for %s", wallet)
+            if services.STALE_CUSTOMER_RE.search(str(exc)):
+                # The mapping stays: a key in the wrong mode reads the same, and the
+                # portal has no new customer to replace it with, as Checkout does.
+                return Response(
+                    {"error": services.NO_BILLING_CUSTOMER},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return Response(
+                {
+                    "error": (
+                        "Couldn't open the billing portal. Try again in a few minutes."
+                    ),
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
         return Response({"url": portal.url})
 
 

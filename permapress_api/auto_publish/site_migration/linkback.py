@@ -34,6 +34,7 @@ from permapress_api.auto_publish.site_migration.fetching import NOT_RETRIED
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
 from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
+from permapress_api.auto_publish.site_migration.fetching import robots_reason
 from permapress_api.auto_publish.site_migration.html import author_links
 from permapress_api.auto_publish.site_migration.html import author_text
 from permapress_api.auto_publish.site_migration.html import feed_links
@@ -273,14 +274,23 @@ class _Check:
         result = self.search(site, link_gone=was_read)
         if result.passed or was_read:
             return result
-        return self.missed(f"Couldn't read {before}.", failed=True)
+        return self.missed(
+            robots_reason(site, before)
+            if got.refused_by_robots
+            else f"Couldn't read {before}.",
+            failed=True,
+        )
 
     def search(self, site: str, *, link_gone: bool = False) -> LinkCheck:
         """``link_gone``: the page the link was on was read, and it isn't there now."""
         root = self.read(self.m.scope)
         if not root.ok:
-            status = f" ({root.status})" if root.status else ""
-            return self.missed(f"Couldn't read {site}{status}.", failed=True)
+            return self.missed(
+                robots_reason(site, self.m.scope)
+                if root.refused_by_robots
+                else f"Couldn't read {site} ({root.status}).",
+                failed=True,
+            )
         read = self.pages_to_read(root)
         for url, body in read:
             if self.counts(body, url):

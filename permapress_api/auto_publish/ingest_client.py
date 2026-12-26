@@ -64,7 +64,12 @@ def assemble_archive(*, head: dict[str, Any], body: str) -> str:
     return html
 
 
-def extract_article(url: str, *, allow_empty: bool = False) -> dict[str, Any]:
+def extract_article(
+    url: str,
+    *,
+    allow_empty: bool = False,
+    timeout: float | None = None,
+) -> dict[str, Any]:
     """Fetch + Readability extract via feed-ingest /extract.
 
     With ``allow_empty``, a page whose body can't be extracted comes back with
@@ -75,7 +80,7 @@ def extract_article(url: str, *, allow_empty: bool = False) -> dict[str, Any]:
     payload: dict[str, Any] = {"url": url}
     if allow_empty:
         payload["allowEmpty"] = True
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=_at_most(60.0, timeout)) as client:
         res = client.post(endpoint, json=payload)
         res.raise_for_status()
         body = res.json()
@@ -103,10 +108,10 @@ def page_images(url: str) -> dict[str, Any]:
     return body
 
 
-def classify_url(url: str) -> dict[str, Any]:
+def classify_url(url: str, *, timeout: float | None = None) -> dict[str, Any]:
     """HEAD/Range classify via feed-ingest /classify."""
     endpoint = f"{_base_url()}/classify"
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=_at_most(30.0, timeout)) as client:
         res = client.post(endpoint, json={"url": url})
         res.raise_for_status()
         body = res.json()
@@ -116,7 +121,12 @@ def classify_url(url: str) -> dict[str, Any]:
     return body
 
 
-def fetch_remote_file(url: str, *, max_bytes: int | None = None) -> dict[str, Any]:
+def fetch_remote_file(
+    url: str,
+    *,
+    max_bytes: int | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
     """Fetch a file via feed-ingest /fetch-file: ``contentType``, ``byteLength`` and
     the bytes as ``base64``.
 
@@ -126,7 +136,7 @@ def fetch_remote_file(url: str, *, max_bytes: int | None = None) -> dict[str, An
     """
     limit = min(max_bytes or MAX_REMOTE_FILE_BYTES, MAX_REMOTE_FILE_BYTES)
     endpoint = f"{_base_url()}/fetch-file"
-    with httpx.Client(timeout=90.0) as client:
+    with httpx.Client(timeout=_at_most(90.0, timeout)) as client:
         res = client.post(endpoint, json={"url": url, "maxBytes": limit})
         res.raise_for_status()
         body = res.json()
@@ -140,9 +150,13 @@ def fetch_remote_file(url: str, *, max_bytes: int | None = None) -> dict[str, An
     return body
 
 
-def parse_feed_xml(xml: str) -> list[dict[str, Any]]:
+def parse_feed_xml(
+    xml: str,
+    *,
+    timeout: float | None = None,
+) -> list[dict[str, Any]]:
     url = f"{_base_url()}/parse"
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=_at_most(30.0, timeout)) as client:
         res = client.post(url, json={"xml": xml})
         res.raise_for_status()
         body = res.json()
@@ -153,7 +167,7 @@ def parse_feed_xml(xml: str) -> list[dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
-def fetch_feed_xml(feed_url: str) -> str:
+def fetch_feed_xml(feed_url: str, *, timeout: float | None = None) -> str:
     """Fetch remote RSS/Atom XML via feed-ingest /fetch-feed (preview, poll, Turn on,
     Run test), which connects only to public addresses.
 
@@ -161,7 +175,7 @@ def fetch_feed_xml(feed_url: str) -> str:
     own failures raise what a direct GET would: ``httpx.HTTPStatusError`` with its
     status, ``httpx.ReadTimeout`` or ``httpx.TransportError``. Owners see their text.
     """
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=_at_most(30.0, timeout)) as client:
         res = client.post(f"{_base_url()}/fetch-feed", json={"url": feed_url})
     try:
         body = res.json()
