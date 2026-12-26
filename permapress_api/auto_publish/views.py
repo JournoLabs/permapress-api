@@ -8,6 +8,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from django.conf import settings
@@ -25,6 +26,7 @@ from permapress_api.auto_publish.auth import OwnerOrSupportAPIView
 from permapress_api.auto_publish.auth import support_refused
 from permapress_api.auto_publish.authors import AuthorsRefusedError
 from permapress_api.auto_publish.feed_test import ITEM_GONE
+from permapress_api.auto_publish.feed_test import ITEM_OUT_OF_TIME
 from permapress_api.auto_publish.feed_test import NOT_A_FEED
 from permapress_api.auto_publish.feed_test import bag_with_file_addresses
 from permapress_api.auto_publish.feed_test import feed_xml_for_test
@@ -83,6 +85,9 @@ from permapress_api.auto_publish.services import run_to_dict
 from permapress_api.auto_publish.services import set_author_entries
 from permapress_api.auto_publish.services import validate_mapping_document
 from permapress_api.auto_publish.site_migration.control import pause_on_pipeline
+from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
+from permapress_api.auto_publish.site_migration.fetching import Fetcher
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.support import Actor
 from permapress_api.auto_publish.support import InvalidSupportAccessError
 from permapress_api.auto_publish.support import pipeline_snapshot
@@ -600,7 +605,10 @@ class FeedPipelineAuthorsView(OwnerOrSupportAPIView):
 
 
 class FeedPipelineTestView(OwnerOrSupportAPIView):
-    """Dry-run map + resolve for one sample item (0118). Does not seal."""
+    """Dry-run map + resolve for one sample item (0118). Does not seal.
+
+    One budget covers the feed and every page and file the map reads.
+    """
 
     def post(self, request: Request, pipeline_id: str) -> Response:
         actor = self.actor
@@ -621,9 +629,29 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         item_index = int(raw_index)
-        if "testId" in data:
-            return self._one_of_several(pipeline, data, item_index)
+        fetcher = Fetcher(budget_s=REQUEST_BUDGET_S)
+        try:
+            if "testId" in data:
+                return self._one_of_several(pipeline, data, item_index, fetcher)
+            return self._one(pipeline, data, item_index, fetcher)
+        except OverBudgetError as exc:
+            site = urlsplit(exc.url).hostname or "the feed"
+            return Response(
+                {
+                    "error": f"PermaPress couldn't read {site} just now. "
+                    "Try again in a minute.",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
+    @staticmethod
+    def _one(
+        pipeline: FeedPipeline,
+        data: dict[str, Any],
+        item_index: int,
+        fetcher: Fetcher,
+    ) -> Response:
+        """One item, kept as a Tested run."""
         feed_url_raw = data.get("feedUrl")
         feed_url: str | None = None
         if isinstance(feed_url_raw, str) and feed_url_raw.strip():
@@ -631,6 +659,7 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
 
         run, assessment = dry_run_pipeline_item(
             pipeline,
+            fetcher=fetcher,
             item_index=item_index,
             feed_url=feed_url,
         )
@@ -650,9 +679,9 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
         )
 
     @staticmethod
-    def _items(xml: str) -> list[dict[str, Any]]:
+    def _items(xml: str, url: str, fetcher: Fetcher) -> list[dict[str, Any]]:
         try:
-            return parse_feed_xml(xml)
+            return fetcher.within_budget(url, lambda t: parse_feed_xml(xml, timeout=t))
         except (httpx.HTTPStatusError, TypeError) as exc:
             # The error's own text names feed-ingest's address.
             logger.info("Run test: feed-ingest couldn't parse the feed: %s", exc)
@@ -663,9 +692,11 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
         pipeline: FeedPipeline,
         data: dict[str, Any],
         item_index: int,
+        fetcher: Fetcher,
     ) -> Response:
         """One item of a test over several. Writes no run: the runs list is for items
-        that arrived."""
+        that arrived. An item past the budget fails alone, so the others still get
+        their answers."""
         try:
             test_id = uuid.UUID(data["testId"])
         except AttributeError, TypeError, ValueError:
@@ -679,7 +710,8 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            items = self._items(feed_xml_for_test(pipeline, test_id))
+            xml = feed_xml_for_test(pipeline, test_id, fetcher)
+            items = self._items(xml, pipeline.feed_url, fetcher)
         except FetchRefusedError as exc:
             return Response(
                 {"error": f"Failed to fetch feed: {exc}"},
@@ -699,7 +731,12 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
         if raw_item is None:
             assessment = failed(ITEM_GONE)
         else:
-            assessment = assess_feed_item(pipeline, raw_item)
+            assessment = assess_feed_item(
+                pipeline,
+                raw_item,
+                fetcher=fetcher,
+                out_of_time=ITEM_OUT_OF_TIME,
+            )
         bag = assessment.bag
         if raw_item is not None and bag is not None:
             bag = bag_with_file_addresses(pipeline, raw_item, bag)
@@ -751,6 +788,21 @@ class FeedPreviewView(OwnerOrSupportAPIView):
                 channel_title = xml[gt + 1 : end].strip()[:256] or None
 
         return Response({"xml": xml, "channelTitle": channel_title})
+
+
+def _media_preview(content_type: str, data: bytes) -> dict[str, str]:
+    """The sample's preview fields, or none for a type resolve-media doesn't serve.
+
+    Such a file still maps, so it isn't an ``error``: the app drops a file with one from
+    the map's sources.
+    """
+    stored = store_media_blob(content_type=content_type, data=data)
+    if stored is None:
+        return {}
+    return {
+        "contentType": stored.content_type,
+        "mediaProxyUrl": f"/api/auto-publish/resolve-media/{stored.token}",
+    }
 
 
 class FeedResolveView(OwnerOrSupportAPIView):
@@ -822,9 +874,7 @@ class FeedResolveView(OwnerOrSupportAPIView):
                     body["error"] = "Could not fetch this file."
                     return Response(body)
                 raw = base64.b64decode(b64)
-                token = store_media_blob(content_type=ct, data=raw)
-                body["contentType"] = ct
-                body["mediaProxyUrl"] = f"/api/auto-publish/resolve-media/{token}"
+                body.update(_media_preview(ct, raw))
             except (httpx.HTTPError, TypeError, ValueError, RuntimeError) as exc:
                 logger.info("resolve fetch-file failed for %s: %s", url, exc)
                 body["error"] = "Could not fetch this file."
@@ -961,6 +1011,7 @@ class FeedResolveMediaView(PublicAPIView):
     """Short-lived sample media for Preview file (0113).
 
     Auth is the opaque token — browsers cannot send Bearer on <img>/<audio> src.
+    Only the types in ``media_cache.SERVED_MEDIA_TYPES`` are served; any other is a 404.
     """
 
     def get(self, request: Request, token: str) -> HttpResponse:
@@ -970,7 +1021,11 @@ class FeedResolveMediaView(PublicAPIView):
         return HttpResponse(
             blob["data"],
             content_type=blob["contentType"],
-            headers={"Cache-Control": "private, max-age=60"},
+            headers={
+                "Cache-Control": "private, max-age=60",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
 

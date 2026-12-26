@@ -23,6 +23,7 @@ from permapress_api.auto_publish.services import item_key_for
 from permapress_api.auto_publish.services import map_run
 from permapress_api.auto_publish.services import poll_pipeline
 from permapress_api.auto_publish.services import publish_run
+from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.billing.models import Subscription
 
 PUB_UID = "pub-seed-uid-test-001"
@@ -819,7 +820,7 @@ def test_pipeline_test_does_not_block_later_poll(premium_wallet: str) -> None:
             return_value={"title": "Live", "publication": PUB_UID},
         ),
     ):
-        dry_run_pipeline_item(pipeline, item_index=0)
+        dry_run_pipeline_item(pipeline, fetcher=Fetcher(), item_index=0)
 
     with (
         mock.patch(

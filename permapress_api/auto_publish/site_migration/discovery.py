@@ -35,6 +35,7 @@ from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import robots_reason
 from permapress_api.auto_publish.site_migration.html import feed_links
 from permapress_api.auto_publish.site_migration.html import links
 from permapress_api.auto_publish.site_migration.html import meta_content
@@ -373,6 +374,14 @@ class _Run:
         _log_entry(self.m, source)["error"] = error
         _save_log(self.m)
 
+    def note_unread(self, source: str, url: str, got: Fetched) -> None:
+        self.note_error(
+            source,
+            robots_reason(site_label(self.scope), url)
+            if got.refused_by_robots
+            else f"{url} answered {got.status}",
+        )
+
     # --- platform ------------------------------------------------------------
 
     def platform(self, state: dict[str, Any]) -> bool:
@@ -388,7 +397,7 @@ class _Run:
             got = self.f.get(self.scope, HTML_ACCEPT)
         except ingest_client.FetchRefusedError as exc:
             raise SiteUnreadableError(exc.reason) from exc
-        if got.status == 0:
+        if got.refused_by_robots:
             msg = "its robots.txt doesn't let PermaPressArchive read it"
             raise SiteUnreadableError(msg)
         if not got.ok:
@@ -428,7 +437,7 @@ class _Run:
         got = self.read(url, JSON_ACCEPT, "substack-archive")
         if got is None or not got.ok:
             if got is not None:
-                self.note_error("substack-archive", f"{url} answered {got.status}")
+                self.note_unread("substack-archive", url, got)
             return True
         try:
             rows = json.loads(got.body)
@@ -532,8 +541,8 @@ class _Run:
         url = state["url"]
         got = self.read(url, FEED_ACCEPT, "feed-page")
         if got is None or not got.ok:
-            if got is not None and got.status:
-                self.note_error("feed-page", f"{url} answered {got.status}")
+            if got is not None and not got.refused_by_robots:
+                self.note_unread("feed-page", url, got)
             state["url"] = None
             return not state["queue"]
         try:
@@ -651,7 +660,7 @@ class _Run:
             ]
             self.keep(found, "listing")
         elif got is not None:
-            self.note_error("listing", f"{url} answered {got.status}")
+            self.note_unread("listing", url, got)
         return not urls
 
     def pasted(self, state: dict[str, Any]) -> bool:

@@ -87,14 +87,17 @@ def _subscription_event(sub_status: str, event_type: str) -> dict:
 
 
 def _handle(event: dict) -> None:
-    # The webhook re-fetches the subscription; Stripe answers with what the event says.
+    # The webhook lists the customer's subscriptions; Stripe answers with the event's.
     current = stripe.Subscription.construct_from(event["data"]["object"], "sk_test")
     with (
         mock.patch(
             "permapress_api.billing.services.extract_wallet_from_customer",
             return_value=WALLET,
         ),
-        mock.patch("stripe.Subscription.retrieve", return_value=current),
+        mock.patch(
+            "stripe.Subscription.list",
+            return_value=mock.Mock(data=[current]),
+        ),
     ):
         handle_stripe_event(event)  # type: ignore[arg-type]
 

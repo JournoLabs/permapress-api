@@ -40,11 +40,14 @@ BACKOFF_CAP_S = 60
 ROBOTS_CACHE_S = 60 * 60
 POLL_S = 0.25
 TIMEOUT_STATUS = 504
+# The status of a page robots.txt keeps us from reading: nothing was asked of the site.
 ROBOTS_REFUSED = 0
 # How long to wait when robots.txt can't be read.
 ROBOTS_RETRY_S = 60.0
 NOT_RETRIED = frozenset({404, 410})
-# What Approve, Run test and Sample may spend on the author's site.
+# What Approve, Run test and Sample may spend on the author's site, and Run test on
+# the pages and files its map reads. Auto-publish's Run test has the same for its feed,
+# pages and files.
 REQUEST_BUDGET_S = 25
 # With less than this left of the budget, no read starts.
 MIN_READ_S = 0.5
@@ -79,6 +82,26 @@ class Fetched:
     @property
     def ok(self) -> bool:
         return 200 <= self.status < 300  # noqa: PLR2004
+
+    @property
+    def refused_by_robots(self) -> bool:
+        return self.status == ROBOTS_REFUSED
+
+
+def robots_reason(site: str, page: str = "this page") -> str:
+    return f"{site}'s robots.txt doesn't let PermaPress read {page}."
+
+
+def unreadable_reason(got: Fetched, site: str) -> str:
+    """Why a page that isn't ``ok`` couldn't be read, as the author sees it."""
+    status = got.status
+    if got.refused_by_robots:
+        return robots_reason(site)
+    if status in (404, 410):
+        return f"The page is gone from {site} ({status})."
+    if status == 429 or status >= 500:  # noqa: PLR2004
+        return f"{site} didn't answer ({status})."
+    return f"{site} answered {status}."
 
 
 def _host(url: str) -> str:
@@ -193,6 +216,20 @@ class Fetcher:
         return parser
 
     # --- the budget -----------------------------------------------------------
+
+    def within_budget[T](self, url: str, call: Callable[[float | None], T]) -> T:
+        """A read of a feed, or one the map makes, given what is left of the budget.
+
+        Not a read of the archive: no robots.txt, no turn, no retry.
+        """
+        if self._spent():
+            raise OverBudgetError(url)
+        try:
+            return call(self._left())
+        except httpx.TimeoutException as exc:
+            if self._spent():
+                raise OverBudgetError(url) from exc
+            raise
 
     def _left(self) -> float | None:
         return None if self.deadline is None else self.deadline - self.clock()

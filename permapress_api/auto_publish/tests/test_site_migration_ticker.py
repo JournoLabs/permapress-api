@@ -150,6 +150,7 @@ def test_a_run_a_dead_worker_left_stops_holding_after_the_window(m, settings):
     )
     FeedItemRun.objects.filter(pk=rerun.pk).update(created_at=stale)
     assert not ticker.queue_busy()
+    assert progress(m)["feedAhead"] is False
     assert ticker.tick() is not None
 
 

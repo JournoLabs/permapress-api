@@ -101,14 +101,18 @@ def test_subscription_updated_does_not_enqueue_ops_email() -> None:
             "permapress_api.billing.services.extract_wallet_from_customer",
             return_value=WALLET,
         ),
-        # The webhook re-fetches the subscription rather than trust the event.
+        # The webhook lists the customer's subscriptions rather than trust the event.
         mock.patch(
-            "stripe.Subscription.retrieve",
+            "stripe.Subscription.list",
             return_value=SimpleNamespace(
-                id=SUB_ID,
-                status="active",
-                current_period_end=1_700_000_000,
-                cancel_at_period_end=False,
+                data=[
+                    SimpleNamespace(
+                        id=SUB_ID,
+                        status="active",
+                        current_period_end=1_700_000_000,
+                        cancel_at_period_end=False,
+                    ),
+                ],
             ),
         ),
         mock.patch(
@@ -138,12 +142,16 @@ def test_subscription_updated_reads_wallet_from_a_real_stripe_customer() -> None
     with (
         mock.patch("stripe.Customer.retrieve", return_value=customer),
         mock.patch(
-            "stripe.Subscription.retrieve",
+            "stripe.Subscription.list",
             return_value=SimpleNamespace(
-                id=SUB_ID,
-                status="canceled",
-                current_period_end=1_700_000_000,
-                cancel_at_period_end=False,
+                data=[
+                    SimpleNamespace(
+                        id=SUB_ID,
+                        status="canceled",
+                        current_period_end=1_700_000_000,
+                        cancel_at_period_end=False,
+                    ),
+                ],
             ),
         ),
     ):

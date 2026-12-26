@@ -30,6 +30,11 @@ STALE_CUSTOMER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# How long requests to make a wallet's customer share an idempotency key.
+CUSTOMER_KEY_SECONDS = 600
+
+NO_BILLING_CUSTOMER = "No billing customer for this wallet"
+
 # The ids `grant_premium` writes. Never a real Stripe id, so no webhook or pull matches
 # them.
 DEV_GRANT_PREFIX = "dev_grant_"
@@ -203,22 +208,67 @@ def extract_wallet_from_customer(customer_id: str) -> str | None:
     return event_object_dict(metadata).get("wallet_address")
 
 
+def current_subscription(customer_id: str) -> stripe.Subscription | None:
+    """
+    The subscription that speaks for a customer, who may hold several: a premium one,
+    else one Stripe is still retrying, else the newest. None when there are none.
+    Stripe errors raise.
+    """
+    listed = stripe_client().Subscription.list(
+        customer=customer_id,
+        status="all",
+        limit=10,
+    )
+    data = list(listed.data)
+    return (
+        next((s for s in data if s.status in PREMIUM_STATUSES), None)
+        or next((s for s in data if s.status == "past_due"), None)
+        or (data[0] if data else None)
+    )
+
+
+def _standing(sub: stripe.Subscription | None) -> int:
+    """How well a subscription speaks for a wallet: paid, retrying, any, none."""
+    if sub is None:
+        return 0
+    if sub.status in PREMIUM_STATUSES:
+        return 3
+    return 2 if sub.status == "past_due" else 1
+
+
+def settle_customer(
+    wallet: str,
+    customer_id: str,
+    sub: stripe.Subscription | None,
+) -> tuple[str, stripe.Subscription | None]:
+    """
+    The customer the wallet follows after an event for ``customer_id``, whose
+    subscription is ``sub``, and that customer's subscription. A wallet can have two
+    customers (one that was replaced can come back). It stays on the one it is
+    mapped to unless the event's has a better subscription, so an old customer can't
+    end Premium paid on another. Stripe errors raise.
+    """
+    mapped = get_customer_id(wallet)
+    if mapped and mapped != customer_id:
+        try:
+            mapped_sub = current_subscription(mapped)
+        except stripe.InvalidRequestError as exc:
+            # A customer Stripe doesn't know can't speak for the wallet.
+            if not STALE_CUSTOMER_RE.search(str(exc)):
+                raise
+        else:
+            if _standing(mapped_sub) >= _standing(sub):
+                return mapped, mapped_sub
+    set_customer_mapping(wallet, customer_id)
+    return customer_id, sub
+
+
 def pull_subscription_from_stripe(wallet: str) -> Subscription | None:
     customer_id = get_customer_id(wallet)
     if not customer_id:
         return get_subscription(wallet)
     try:
-        listed = stripe_client().Subscription.list(
-            customer=customer_id,
-            status="all",
-            limit=10,
-        )
-        data = list(listed.data)
-        sub = (
-            next((s for s in data if s.status in PREMIUM_STATUSES), None)
-            or next((s for s in data if s.status == "past_due"), None)
-            or (data[0] if data else None)
-        )
+        sub = current_subscription(customer_id)
         if not sub:
             return get_subscription(wallet)
         apply_subscription_to_db(wallet, customer_id, sub)
@@ -228,8 +278,19 @@ def pull_subscription_from_stripe(wallet: str) -> Subscription | None:
         return get_subscription(wallet)
 
 
-def ensure_customer(wallet: str) -> str:
-    customer = stripe_client().Customer.create(metadata={"wallet_address": wallet})
+def ensure_customer(wallet: str, replacing: str = "") -> str:
+    """
+    Make the wallet's Stripe customer and map the wallet to it. ``replacing`` is the
+    customer it had, when Stripe no longer knows that one. Requests at the same time
+    share a key, so Stripe gives them one customer.
+    """
+    # Stripe replays a key's first answer, even a 500, for a day. The window keeps one
+    # failure from blocking the wallet's Checkout that long.
+    window = int(timezone.now().timestamp()) // CUSTOMER_KEY_SECONDS
+    customer = stripe_client().Customer.create(
+        metadata={"wallet_address": wallet},
+        idempotency_key=f"customer-{wallet}-{replacing}-{window}",
+    )
     set_customer_mapping(wallet, customer.id)
     return customer.id
 
@@ -308,8 +369,7 @@ def _create_checkout(wallet: str, params: dict[str, Any]) -> stripe.checkout.Ses
         return stripe_client().checkout.Session.create(customer=customer_id, **params)
     except stripe.StripeError as first_err:
         if STALE_CUSTOMER_RE.search(str(first_err)):
-            clear_customer_mapping(wallet)
-            customer_id = ensure_customer(wallet)
+            customer_id = ensure_customer(wallet, replacing=customer_id)
             return stripe_client().checkout.Session.create(
                 customer=customer_id,
                 **params,
@@ -324,8 +384,7 @@ def create_portal_session(
 ) -> stripe.billing_portal.Session:
     customer_id = get_customer_id(wallet)
     if not customer_id:
-        msg = "No billing customer for this wallet"
-        raise ValueError(msg)
+        raise ValueError(NO_BILLING_CUSTOMER)
     return stripe_client().billing_portal.Session.create(
         customer=customer_id,
         return_url=return_url,
@@ -341,7 +400,9 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
             # A one-time payment for a handle: claim it, or refund in full (0303).
             bought = purchase.bought_handle(obj)
             if bought:
-                if bought.customer_id:
+                # A handle never moves a wallet off the customer it has: that one may
+                # hold its Premium.
+                if bought.customer_id and not get_customer_id(bought.wallet):
                     set_customer_mapping(bought.wallet, bought.customer_id)
                 purchase.claim_or_refund(bought)
             return
@@ -370,14 +431,22 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
         wallet = normalize_wallet_safe(wallet_raw)
         if not wallet:
             return
-        sub = stripe_client().Subscription.retrieve(sub_id)
-        set_customer_mapping(wallet, customer_id)
-        apply_subscription_to_db(wallet, customer_id, sub)
+        bought_sub = stripe_client().Subscription.retrieve(sub_id)
+        # The event can land late, after what it bought ended and a newer one was
+        # paid, so an unpaid purchase gives way to the customer's current one. A paid
+        # purchase is synced as it is, even if Stripe's list doesn't show it yet.
+        sub = bought_sub
+        if bought_sub.status not in PREMIUM_STATUSES:
+            sub = current_subscription(customer_id) or bought_sub
+        followed_id, followed_sub = settle_customer(wallet, customer_id, sub)
+        if followed_sub:
+            apply_subscription_to_db(wallet, followed_id, followed_sub)
+        # Ops hear about the subscription that was bought, not the one synced.
         notify_subscription_started.delay(
             wallet=wallet,
             stripe_customer_id=customer_id,
-            stripe_subscription_id=sub.id,
-            status=sub.status,
+            stripe_subscription_id=bought_sub.id,
+            status=bought_sub.status,
         )
         return
 
@@ -410,17 +479,18 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
         wallet = normalize_wallet_safe(wallet_raw)
         if not wallet:
             return
-        set_customer_mapping(wallet, customer_id)
-        # Stripe doesn't promise event order, so sync what the subscription is now,
-        # not the event's snapshot of it.
-        sub_id = obj.get("id")
-        sub = (
-            stripe_client().Subscription.retrieve(sub_id)
-            if isinstance(sub_id, str)
-            else stripe.Subscription.construct_from(obj, settings.STRIPE_API_KEY)
+        # Sync the customer's current subscription, not the one the event names: that
+        # may be an old one beside a paid one, and Stripe doesn't promise event order.
+        # An error here must reach the view, whose 500 makes Stripe send it again.
+        followed_id, followed_sub = settle_customer(
+            wallet,
+            customer_id,
+            current_subscription(customer_id),
         )
-        apply_subscription_to_db(wallet, customer_id, sub)
-        if sub.status in ENDED_STATUSES:
+        if not followed_sub:
+            return
+        apply_subscription_to_db(wallet, followed_id, followed_sub)
+        if followed_sub.status in ENDED_STATUSES:
             # Premium ended: turn its Auto-publish off and say which (0222).
             from permapress_api.auto_publish.services import (  # noqa: PLC0415
                 turn_off_for_ended_subscription,

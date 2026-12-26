@@ -33,6 +33,8 @@ from permapress_api.auto_publish.services import turn_off_for_ended_subscription
 from permapress_api.auto_publish.site_migration.control import pause
 from permapress_api.auto_publish.site_migration.inspect import candidate_raw_item
 from permapress_api.auto_publish.site_migration.inspect import run_index
+from permapress_api.auto_publish.site_migration.runs import FEED_WAITING
+from permapress_api.auto_publish.site_migration.runs import feed_waiting
 from permapress_api.auto_publish.site_migration.urls import canonicalize
 from permapress_api.auto_publish.site_migration.urls import in_scope
 from permapress_api.billing.entitlement import subscription_has_ended
@@ -54,7 +56,6 @@ Status = FeedItemRun.Status
 State = MigrationCandidate.State
 Reason = MigrationCandidate.Reason
 
-FEED_WAITING = (Status.AWAITING_SIGNER, Status.PUBLISHING)
 REPUBLISH_ON_ITS_WAY = (
     Status.DETECTED,
     Status.MAPPED,
@@ -90,12 +91,15 @@ def run_holds(run: FeedItemRun) -> bool:
 
 def queue_busy() -> bool:
     """A feed run waits to publish, or a Re-publish run is on its way, on this chain."""
-    runs = FeedItemRun.objects.filter(pipeline__chain_id=current_chain_id())
-    waiting = runs.filter(
-        Q(migration__isnull=True, status__in=FEED_WAITING)
-        | Q(migration__isnull=False, status__in=REPUBLISH_ON_ITS_WAY),
+    chain_id = current_chain_id()
+    if feed_waiting(chain_id):
+        return True
+    republishing = FeedItemRun.objects.filter(
+        pipeline__chain_id=chain_id,
+        migration__isnull=False,
+        status__in=REPUBLISH_ON_ITS_WAY,
     )
-    return moved_recently(waiting).exists()
+    return moved_recently(republishing).exists()
 
 
 def _holding_runs(migration: Migration) -> dict[str, FeedItemRun]:
@@ -208,9 +212,7 @@ def finish_if_done(migration: Migration) -> bool:
         # that may have sealed holds it until 0263's check settles it.
         if (
             moved_recently(on_its_way.filter(status__in=NOT_ATTESTING)).exists()
-            or on_its_way.filter(
-                status__in=(Status.AWAITING_SIGNER, Status.PUBLISHING),
-            ).exists()
+            or on_its_way.filter(status__in=FEED_WAITING).exists()
         ):
             return False
         locked.status = Migration.Status.DONE

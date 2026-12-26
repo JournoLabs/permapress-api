@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import time
 from types import SimpleNamespace
 from unittest import mock
 
 import jwt
 import pytest
+import stripe
 from django.test import Client
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -204,6 +209,78 @@ def test_stripe_webhook_idempotent(settings) -> None:
 
 
 @pytest.mark.django_db
+def test_a_webhook_whose_handler_raises_is_handled_again_when_resent() -> None:
+    event = {
+        "id": "evt_test_1",
+        "type": "customer.subscription.updated",
+        "data": {"object": {"id": "sub_x", "customer": "cus_x"}},
+    }
+
+    def deliver():
+        return Client().post(
+            "/api/webhooks/stripe",
+            data=b"{}",
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE="t=1,v1=abc",
+        )
+
+    with (
+        mock.patch("stripe.Webhook.construct_event", return_value=event),
+        mock.patch(
+            "permapress_api.billing.services.handle_stripe_event",
+            side_effect=[RuntimeError("the chain is out"), None],
+        ) as handle,
+    ):
+        failed = deliver()
+        assert failed.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        assert failed.json() == {"error": "Webhook handler failed"}
+        assert not StripeEvent.objects.filter(pk="evt_test_1").exists()
+
+        resent = deliver()
+
+    assert resent.status_code == status.HTTP_200_OK
+    assert resent.json() == {"received": True}
+    assert handle.call_args_list == [mock.call(event), mock.call(event)]
+    assert StripeEvent.objects.filter(pk="evt_test_1").exists()
+
+
+@pytest.mark.django_db
+def test_a_webhook_with_a_wrong_signature_is_400(settings) -> None:
+    settings.STRIPE_WEBHOOK_SECRET_FILE = ""
+    settings.STRIPE_WEBHOOK_SECRET = "whsec_test"  # noqa: S105 -- a made-up test value
+    body = json.dumps(
+        {
+            "id": "evt_forged",
+            "object": "event",
+            "type": "charge.refunded",
+            "data": {"object": {"id": "ch_1", "refunded": False}},
+        },
+    )
+    stamp = int(time.time())
+    # Signed as Stripe would, with another secret.
+    signature = hmac.new(
+        b"whsec_other",
+        f"{stamp}.{body}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+    with mock.patch(
+        "permapress_api.billing.services.handle_stripe_event",
+    ) as handle:
+        res = Client().post(
+            "/api/webhooks/stripe",
+            data=body,
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=f"t={stamp},v1={signature}",
+        )
+
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json()["error"].startswith("Webhook signature:")
+    handle.assert_not_called()
+    assert not StripeEvent.objects.exists()
+
+
+@pytest.mark.django_db
 def test_checkout_requires_auth(api_client: APIClient) -> None:
     res = api_client.post(
         "/api/billing/checkout",
@@ -275,6 +352,48 @@ def test_portal_without_a_customer_is_400(api_client: APIClient, wallet: str) ->
     assert res.status_code == status.HTTP_400_BAD_REQUEST
     assert res.json() == {"error": "No billing customer for this wallet"}
     create.assert_not_called()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "message",
+    [
+        "No such customer: 'cus_test'",
+        "A similar object exists in live mode, but a test mode key was used.",
+    ],
+)
+def test_portal_with_a_stale_customer_is_400_and_keeps_the_mapping(
+    api_client: APIClient,
+    wallet: str,
+    message: str,
+) -> None:
+    """A key in the wrong mode says the same thing about a paying wallet's customer."""
+    Customer.objects.create(wallet_address=wallet, stripe_customer_id="cus_test")
+    with mock.patch(
+        "stripe.billing_portal.Session.create",
+        side_effect=stripe.InvalidRequestError(message, param="customer"),
+    ):
+        res = _portal(api_client, wallet)
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json() == {"error": "No billing customer for this wallet"}
+    assert Customer.objects.get(pk=wallet).stripe_customer_id == "cus_test"
+
+
+@pytest.mark.django_db
+def test_portal_answers_json_when_stripe_fails(
+    api_client: APIClient,
+    wallet: str,
+) -> None:
+    Customer.objects.create(wallet_address=wallet, stripe_customer_id="cus_test")
+    with mock.patch(
+        "stripe.billing_portal.Session.create",
+        side_effect=stripe.APIConnectionError("Stripe is down"),
+    ):
+        res = _portal(api_client, wallet)
+    assert res.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert res.json() == {
+        "error": "Couldn't open the billing portal. Try again in a few minutes.",
+    }
 
 
 @pytest.mark.django_db

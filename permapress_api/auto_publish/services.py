@@ -62,13 +62,17 @@ from permapress_api.auto_publish.publish_client import read_block
 from permapress_api.auto_publish.publish_when import empty_publish_when
 from permapress_api.auto_publish.publish_when import item_matches_when
 from permapress_api.auto_publish.publish_when import parse_publish_when
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.billing.entitlement import subscription_has_ended
 from permapress_api.billing.entitlement import wallet_is_premium
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from django.db.models import QuerySet
 
     from permapress_api.auto_publish.assessment import ItemAssessment
+    from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 logger = logging.getLogger(__name__)
 
@@ -483,11 +487,23 @@ def _a_file(media_class: str) -> str:
     return f"{article} {media_class} file"
 
 
+def _map_read(
+    fetcher: Fetcher | None,
+    url: str,
+    read: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    """A read a resolve job makes: at its own limit, or what a Run test has left."""
+    if fetcher is None:
+        return read(url)
+    return fetcher.within_budget(url, lambda t: read(url, timeout=t))
+
+
 def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
     bag: dict[str, Any],
     raw_item: dict[str, Any],
     mapping_document: dict[str, Any],
     prefetched: dict[str, dict[str, Any]] | None = None,
+    fetcher: Fetcher | None = None,
 ) -> dict[str, Any]:
     """
     Apply FieldMapping.resolve extract|file edges (0114).
@@ -496,6 +512,9 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
 
     `prefetched` maps a page URL to an extract body already read (a Re-publish post,
     read at its turn): an extract edge on that URL uses it instead of fetching again.
+
+    The reads come out of the budget of `fetcher`, when given, and raise
+    OverBudgetError past it.
     """
     doc = normalize_mapping_document(mapping_document)
     mappings = doc.get("mappings")
@@ -538,7 +557,9 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
                 bag["html"] = ready["html"]
                 continue
             try:
-                classified = classify_url(page_url)
+                classified = _map_read(fetcher, page_url, classify_url)
+            except OverBudgetError:
+                raise
             except Exception as exc:
                 logger.info("classify failed for %s: %s", page_url, exc)
                 msg = "Could not extract this URL."
@@ -551,7 +572,9 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
                     msg = "Could not extract this URL."
                 raise ValueError(msg)
             try:
-                extracted = extract_article(page_url)
+                extracted = _map_read(fetcher, page_url, extract_article)
+            except OverBudgetError:
+                raise
             except Exception as exc:
                 msg = "Could not extract this URL."
                 raise ValueError(msg) from exc
@@ -564,7 +587,9 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
 
         # File resolve
         try:
-            classified = classify_url(page_url)
+            classified = _map_read(fetcher, page_url, classify_url)
+        except OverBudgetError:
+            raise
         except Exception as exc:
             logger.info("classify failed for %s: %s", page_url, exc)
             msg = "Could not fetch this file."
@@ -600,7 +625,9 @@ def apply_resolve_mappings(  # noqa: C901, PLR0912, PLR0915
             raise ValueError(msg)
 
         try:
-            fetched = fetch_remote_file(page_url)
+            fetched = _map_read(fetcher, page_url, fetch_remote_file)
+        except OverBudgetError:
+            raise
         except Exception as exc:
             msg = "Could not fetch this file."
             raise ValueError(msg) from exc
@@ -867,11 +894,13 @@ def compose_property_bag(
     *,
     migration: Migration | None = None,
     prefetched: dict[str, dict[str, Any]] | None = None,
+    fetcher: Fetcher | None = None,
 ) -> dict[str, Any]:
     """Apply saved map + resolve overlays (same path as production ingest).
 
     A Re-publish's post maps under the Re-publish's author rule, and reuses the page
-    it read at its turn (`prefetched`).
+    it read at its turn (`prefetched`). Its Run test passes the `fetcher` whose budget
+    caps the reads.
     """
     mapping_document = normalize_mapping_document(
         pipeline.mapping_document
@@ -888,7 +917,7 @@ def compose_property_bag(
     bag["publication"] = pipeline.publication_seed_uid
     # The sidecar matches lookup entries exactly; the authors step is the authority.
     bag = apply_author_resolution(bag, authors)
-    bag = apply_resolve_mappings(bag, raw_item, mapping_document, prefetched)
+    bag = apply_resolve_mappings(bag, raw_item, mapping_document, prefetched, fetcher)
     bag = with_item_date(bag, raw_item)
     if migration is not None and not bag.get("importUrl"):
         # A Re-publish's post cites the page it was read from (0256's Original).
@@ -1389,6 +1418,7 @@ def dry_run_raw_item(  # noqa: PLR0913
     natural_key: str,
     migration: Migration | None = None,
     prefetched: dict[str, dict[str, Any]] | None = None,
+    fetcher: Fetcher | None = None,
     error: str = "",
 ) -> tuple[FeedItemRun, dict[str, Any] | None]:
     """
@@ -1406,6 +1436,7 @@ def dry_run_raw_item(  # noqa: PLR0913
             raw_item,
             migration=migration,
             prefetched=prefetched,
+            fetcher=fetcher,
         )
     )
     run = _save_tested_run(
@@ -1421,12 +1452,14 @@ def dry_run_raw_item(  # noqa: PLR0913
 def dry_run_pipeline_item(
     pipeline: FeedPipeline,
     *,
+    fetcher: Fetcher,
     item_index: int = 0,
     feed_url: str | None = None,
 ) -> tuple[FeedItemRun | None, ItemAssessment]:
     """
     Dry-run map + resolve for one feed item (0118). Persists a Tested run, or none for
-    an item When leaves out; never seals.
+    an item When leaves out; never seals. Every read comes out of the fetcher's budget:
+    past it, OverBudgetError propagates and no run is saved.
     """
     from permapress_api.auto_publish.assessment import assess_feed_item  # noqa: PLC0415
     from permapress_api.auto_publish.assessment import failed  # noqa: PLC0415
@@ -1442,8 +1475,8 @@ def dry_run_pipeline_item(
             msg = "itemIndex must be zero or greater."
             raise ValueError(msg)  # noqa: TRY301
 
-        xml = fetch_feed_xml(url)
-        items = parse_feed_xml(xml)
+        xml = fetcher.within_budget(url, lambda t: fetch_feed_xml(url, timeout=t))
+        items = fetcher.within_budget(url, lambda t: parse_feed_xml(xml, timeout=t))
         if item_index >= len(items):
             msg = f"No feed item at index {item_index}."
             raise ValueError(msg)  # noqa: TRY301
@@ -1454,6 +1487,8 @@ def dry_run_pipeline_item(
             raise TypeError(msg)  # noqa: TRY301
         raw_item = item
         natural_key = item_key_for(raw_item)
+    except OverBudgetError:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.info(
             "dry_run_pipeline_item failed for %s: %s",
@@ -1462,7 +1497,7 @@ def dry_run_pipeline_item(
         )
         assessment = failed(str(exc))
     else:
-        assessment = assess_feed_item(pipeline, raw_item)
+        assessment = assess_feed_item(pipeline, raw_item, fetcher=fetcher)
         if assessment.outcome == "skip":
             return None, assessment
     run = _save_tested_run(pipeline, raw_item, assessment, natural_key=natural_key)

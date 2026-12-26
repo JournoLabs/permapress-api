@@ -15,10 +15,12 @@ from typing import Literal
 # The module, not its names: tests replace compose_property_bag there.
 from permapress_api.auto_publish import services
 from permapress_api.auto_publish.publish_when import unmet_conditions
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 
 if TYPE_CHECKING:
     from permapress_api.auto_publish.models import FeedPipeline
     from permapress_api.auto_publish.models import Migration
+    from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 logger = logging.getLogger(__name__)
 
@@ -44,14 +46,20 @@ def failed(reason: str) -> ItemAssessment:
     return ItemAssessment("fail", reason=reason[:REASON_MAX_LEN])
 
 
-def assess_item(
+def assess_item(  # noqa: PLR0913
     pipeline: FeedPipeline,
     raw_item: dict[str, Any],
     *,
     migration: Migration | None = None,
     prefetched: dict[str, dict[str, Any]] | None = None,
+    fetcher: Fetcher | None = None,
+    out_of_time: str = "",
 ) -> ItemAssessment:
-    """Map the item and say what ingest would do with it. Doesn't check When."""
+    """Map the item and say what ingest would do with it. Doesn't check When.
+
+    ``OverBudgetError`` propagates, since it says nothing about the item, unless
+    ``out_of_time`` gives the sentence to fail the item with.
+    """
     authors = None
     try:
         document = services.pipeline_mapping_document(pipeline)
@@ -61,11 +69,17 @@ def assess_item(
             raw_item,
             migration=migration,
             prefetched=prefetched,
+            fetcher=fetcher,
         )
         missing = services.missing_required(bag, raw_item, document)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
+        over_budget = isinstance(exc, OverBudgetError)
+        if over_budget and not out_of_time:
+            raise
         logger.info("dry run failed for %s: %s", pipeline.publication_seed_uid, exc)
         if authors is None or not authors.held:
+            if over_budget:
+                return failed(out_of_time)
             return failed(
                 services.republish_error(migration, services.MAP_FAILED)
                 if migration is not None
@@ -96,12 +110,20 @@ def assess_item(
 def assess_feed_item(
     pipeline: FeedPipeline,
     raw_item: dict[str, Any],
+    *,
+    fetcher: Fetcher | None = None,
+    out_of_time: str = "",
 ) -> ItemAssessment:
     """When first, as the poll does, then ``assess_item``."""
     unmet = unmet_conditions(pipeline.publish_when, raw_item)
     if unmet:
         return ItemAssessment("skip", unmet=tuple(unmet))
-    return assess_item(pipeline, raw_item)
+    return assess_item(
+        pipeline,
+        raw_item,
+        fetcher=fetcher,
+        out_of_time=out_of_time,
+    )
 
 
 def outcome_fields(a: ItemAssessment) -> dict[str, Any]:

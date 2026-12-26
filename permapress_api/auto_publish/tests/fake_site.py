@@ -5,12 +5,20 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from dataclasses import field
+from typing import TYPE_CHECKING
 from typing import Any
 from urllib.parse import urljoin
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
+import httpx
+
+from permapress_api.auto_publish.site_migration.fetching import ROBOTS_REFUSED
 from permapress_api.auto_publish.site_migration.fetching import Fetched
+from permapress_api.auto_publish.site_migration.fetching import Fetcher
+
+if TYPE_CHECKING:
+    from permapress_api.auto_publish.site_migration.fetching import Call
 
 
 def parse_feed(xml: str) -> list[dict]:
@@ -93,9 +101,12 @@ class FakeFetcher:
         parser.modified()
         return parser.can_fetch("PermaPressArchive", url)
 
+    def within_budget(self, url: str, call: Call) -> dict[str, Any]:
+        return call(None)
+
     def get(self, url: str, accept: str | None = None) -> Fetched:
         if not self.allowed(url):
-            return Fetched(url, url, 0, "", "")
+            return Fetched(url, url, ROBOTS_REFUSED, "", "")
         self.gets.append(url)
         p = self._page(url)
         ok = 200 <= p.status < 300  # noqa: PLR2004
@@ -109,7 +120,7 @@ class FakeFetcher:
 
     def inspect(self, url: str) -> Fetched:
         if not self.allowed(url):
-            return Fetched(url, url, 0, "", "")
+            return Fetched(url, url, ROBOTS_REFUSED, "", "")
         self.inspects.append(url)
         p = self._page(url)
         ok = 200 <= p.status < 300  # noqa: PLR2004
@@ -125,7 +136,7 @@ class FakeFetcher:
     def extract(self, url: str) -> Fetched:
         """feed-ingest /extract with ``archive``: ``page`` is the extract body."""
         if not self.allowed(url):
-            return Fetched(url, url, 0, "", "")
+            return Fetched(url, url, ROBOTS_REFUSED, "", "")
         self.extracts.append(url)
         p = self._page(url)
         ok = 200 <= p.status < 300  # noqa: PLR2004
@@ -137,3 +148,31 @@ class FakeFetcher:
             "",
             p.page if ok else None,
         )
+
+
+class SlowSidecar:
+    """feed-ingest where each read takes its seconds, or stops at the caller's limit."""
+
+    def __init__(self, **seconds: float) -> None:
+        self.now = 1_000_000.0
+        self.seconds = seconds
+        self.timeouts: dict[str, float | None] = {}
+
+    def fetcher(self, **kwargs: Any) -> Fetcher:
+        return Fetcher(clock=lambda: self.now, sleep=self.sleep, **kwargs)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def read(self, name: str, answer: Any):
+        def call(url: str, *, timeout: float | None = None) -> Any:
+            self.timeouts[name] = timeout
+            takes = self.seconds.get(name, 1)
+            if timeout is not None and takes > timeout:
+                self.now += timeout
+                msg = "timed out"
+                raise httpx.ReadTimeout(msg)
+            self.now += takes
+            return answer
+
+        return call
