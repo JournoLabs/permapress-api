@@ -33,6 +33,7 @@ from permapress_api.auto_publish.models import current_chain_id
 from permapress_api.auto_publish.site_migration.fetching import NOT_RETRIED
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.site_migration.html import author_links
 from permapress_api.auto_publish.site_migration.html import author_text
 from permapress_api.auto_publish.site_migration.html import feed_links
@@ -63,10 +64,6 @@ _COMMENTS_FEED_RE = re.compile(r"\bcomments\b", re.IGNORECASE)
 # text, where quoted markup reads as markup and the comment wrappers are gone.
 _ITEM_HTML = ("content:encoded", "content", "summary")
 _ITEM_TEXT = (*_ITEM_HTML, "contentSnippet")
-
-
-class LinkUncheckedError(Exception):
-    """The link-back check ran out of its budget inside the request."""
 
 
 @dataclass
@@ -294,7 +291,7 @@ class _Check:
                 return self.passed(url)
         try:
             found = self.post_page_that_counts([url for url, _item in posts])
-        except LinkUncheckedError:
+        except OverBudgetError:
             # Out of time with only post pages left. That is a miss when the page the
             # link was on no longer has it; otherwise nobody can say yet.
             if not link_gone:

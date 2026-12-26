@@ -70,9 +70,15 @@ repos:
         language: system
         files: ^services/[^/]+/package\.json$
         pass_filenames: false
+      - id: sidecar-http-util
+        name: sidecars share one http-util.js
+        entry: scripts/check-http-util
+        language: system
+        files: ^(services/[^/]+/src/http-util\.js|scripts/check-http-util)$
+        pass_filenames: false
 
 # sets up .pre-commit-ci.yaml to ensure pre-commit dependencies stay up to date
 ci:
   autoupdate_schedule: weekly
-  skip: [sidecar-locks, seed-sdk-unlinked]
+  skip: [sidecar-locks, seed-sdk-unlinked, sidecar-http-util]
   submodules: false

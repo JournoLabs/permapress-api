@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import time
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import date
@@ -31,11 +30,12 @@ from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
+from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.site_migration.inspect import held_name
 from permapress_api.auto_publish.site_migration.inspect import refresh_when
-from permapress_api.auto_publish.site_migration.linkback import LinkUncheckedError
 from permapress_api.auto_publish.site_migration.linkback import check_link
 from permapress_api.auto_publish.site_migration.trial import tested_since_map_change
 from permapress_api.auto_publish.site_migration.urls import site_label
@@ -43,12 +43,10 @@ from permapress_api.billing.siwe import recover_personal_signer
 from permapress_api.chain_rpc import ChainUnavailableError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from collections.abc import Iterable
 
     from django.db.models import QuerySet
 
-    from permapress_api.auto_publish.site_migration.fetching import Fetched
 
 BATCH_CACHE_S = 60 * 60
 LIMIT_DAYS = 30
@@ -244,7 +242,6 @@ def blockers(migration: Migration, batch: Batch) -> list[str]:
 
 SIGNATURE_TTL = timedelta(minutes=30)
 CLOCK_SKEW = timedelta(seconds=60)
-LINK_BUDGET_S = 25
 LINK_WAIT_S = 10
 APPROVABLE = (
     Migration.Status.READY,
@@ -277,27 +274,6 @@ class ApprovalRefusedError(Exception):
         self.code = code
         self.message = message
         self.extra = extra or {}
-
-
-class _BudgetFetcher(Fetcher):
-    """A Fetcher that stops reading once its budget is spent."""
-
-    def __init__(self, budget_s: float, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.deadline = self.clock() + budget_s
-
-    def _one(self, host: str, url: str, call: Callable[[], dict[str, Any]]) -> Fetched:
-        # Each try, not each page: a page is tried up to three times.
-        if self.clock() > self.deadline:
-            raise LinkUncheckedError(url)
-        return super()._one(host, url, call)
-
-
-def budget_fetcher(
-    budget_s: float = LINK_BUDGET_S,
-    clock: Callable[[], float] = time.time,
-) -> Fetcher:
-    return _BudgetFetcher(budget_s, wait_s=LINK_WAIT_S, clock=clock)
 
 
 def issued_from(message: str) -> datetime | None:
@@ -344,10 +320,11 @@ def _check_link_now(migration: Migration) -> None:
         "your signature counts for 30 minutes."
     )
     try:
-        result = check_link(migration, budget_fetcher())
+        fetcher = Fetcher(budget_s=REQUEST_BUDGET_S, wait_s=LINK_WAIT_S)
+        result = check_link(migration, fetcher)
     except (
         HostBusyError,
-        LinkUncheckedError,
+        OverBudgetError,
         ChainUnavailableError,
         FetchRefusedError,
         httpx.TransportError,

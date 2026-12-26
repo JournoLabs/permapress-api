@@ -22,7 +22,9 @@ from permapress_api.auto_publish.services import publish_run
 from permapress_api.auto_publish.site_migration import runs
 from permapress_api.auto_publish.site_migration import trial
 from permapress_api.auto_publish.site_migration import views
+from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
 from permapress_api.auto_publish.tests.conftest import REPUBLISH_MAP
 from permapress_api.auto_publish.tests.fake_site import FakeFetcher
@@ -168,6 +170,21 @@ def test_sample_transport_error_is_503_and_not_cached(api, ready_migration):
     url = f"/api/migrations/{ready_migration.pk}/sample"
     with mock.patch.object(views, "Fetcher", return_value=down):
         res = api.get(url)
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert res.json()["error"] == (
+        "PermaPress couldn't read ghost.test just now. Try again in a minute."
+    )
+    with mock.patch.object(views, "Fetcher", return_value=site_for(ready_migration)):
+        assert api.get(url).json()["rawItem"]["content:encoded"] == BODY
+
+
+def test_sample_past_the_time_budget_is_503_and_not_cached(api, ready_migration):
+    newest = ready_migration.candidates.get(canonical_url="https://ghost.test/post-5")
+    slow = FakeFetcher(fail_on={newest.url: OverBudgetError(newest.url)})
+    url = f"/api/migrations/{ready_migration.pk}/sample"
+    with mock.patch.object(views, "Fetcher", return_value=slow) as fetcher:
+        res = api.get(url)
+    fetcher.assert_called_once_with(budget_s=REQUEST_BUDGET_S)
     assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert res.json()["error"] == (
         "PermaPress couldn't read ghost.test just now. Try again in a minute."

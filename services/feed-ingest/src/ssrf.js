@@ -235,26 +235,47 @@ export async function safeFetch(url, init = {}) {
  * @returns {Promise<Buffer>}
  */
 export async function readBodyLimited(res, maxBytes, tooLargeMessage) {
+  const { bytes } = await readBodyKeeping(res, { maxBytes, keepBytes: maxBytes }, tooLargeMessage)
+  return bytes
+}
+
+/**
+ * `readBodyLimited`, except that a body over `keepBytes` comes back as its size with `bytes`
+ * null. A declared Content-Length answers without reading the body, unless it's compressed,
+ * when the header counts the compressed bytes. Otherwise the rest is counted and dropped.
+ *
+ * @param {Response} res
+ * @param {{ maxBytes: number, keepBytes: number }} limits
+ * @param {string} tooLargeMessage
+ * @returns {Promise<{ bytes: Buffer | null, byteLength: number }>}
+ */
+export async function readBodyKeeping(res, { maxBytes, keepBytes }, tooLargeMessage) {
   const tooLarge = () => {
     const err = new Error(tooLargeMessage)
     err.statusCode = 413
     return err
   }
   const declared = res.headers.get('content-length')
-  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+  const declaredBytes = declared && /^\d+$/.test(declared) ? Number(declared) : null
+  if (declaredBytes !== null && declaredBytes > maxBytes) {
     await res.body?.cancel().catch(() => {})
     throw tooLarge()
   }
-  if (!res.body) return Buffer.alloc(0)
-  const chunks = []
+  if (declaredBytes !== null && declaredBytes > keepBytes && !res.headers.get('content-encoding')) {
+    await res.body?.cancel().catch(() => {})
+    return { bytes: null, byteLength: declaredBytes }
+  }
+  if (!res.body) return { bytes: Buffer.alloc(0), byteLength: 0 }
+  let chunks = []
   let total = 0
   for await (const chunk of res.body) {
     total += chunk.byteLength
     // Leaving the loop cancels the stream, which closes the connection.
     if (total > maxBytes) throw tooLarge()
-    chunks.push(chunk)
+    if (total > keepBytes) chunks = null
+    chunks?.push(chunk)
   }
-  return Buffer.concat(chunks, total)
+  return { bytes: chunks && Buffer.concat(chunks, total), byteLength: total }
 }
 
 /** Discard a body without reading it. */

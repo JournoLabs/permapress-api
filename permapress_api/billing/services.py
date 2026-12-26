@@ -18,6 +18,7 @@ from permapress_api.billing.models import StripeEvent
 from permapress_api.billing.models import Subscription
 from permapress_api.billing.siwe import normalize_wallet_safe
 from permapress_api.billing.stripe_objects import event_object_dict
+from permapress_api.billing.stripe_objects import stripe_client
 from permapress_api.billing.stripe_objects import stripe_field
 from permapress_api.billing.tasks import notify_subscription_started
 from permapress_api.handles import purchase
@@ -62,10 +63,6 @@ def resolve_stripe_webhook_secret() -> str:
     return settings.STRIPE_WEBHOOK_SECRET
 
 
-def configure_stripe() -> None:
-    stripe.api_key = settings.STRIPE_API_KEY
-
-
 def get_customer_id(wallet: str) -> str | None:
     try:
         return Customer.objects.get(wallet_address=wallet).stripe_customer_id
@@ -92,9 +89,8 @@ def customer_email(wallet: str) -> str | None:
     customer_id = get_customer_id(wallet.lower())
     if not customer_id:
         return None
-    configure_stripe()
     try:
-        customer = stripe.Customer.retrieve(customer_id)
+        customer = stripe_client().Customer.retrieve(customer_id)
     except stripe.StripeError:
         logger.exception("Could not read the Stripe customer for %s", wallet)
         return None
@@ -200,8 +196,7 @@ def is_dev_grant(sub: Subscription) -> bool:
 
 
 def extract_wallet_from_customer(customer_id: str) -> str | None:
-    configure_stripe()
-    customer = stripe.Customer.retrieve(customer_id)
+    customer = stripe_client().Customer.retrieve(customer_id)
     if getattr(customer, "deleted", False):
         return None
     metadata = getattr(customer, "metadata", None) or {}
@@ -212,9 +207,8 @@ def pull_subscription_from_stripe(wallet: str) -> Subscription | None:
     customer_id = get_customer_id(wallet)
     if not customer_id:
         return get_subscription(wallet)
-    configure_stripe()
     try:
-        listed = stripe.Subscription.list(
+        listed = stripe_client().Subscription.list(
             customer=customer_id,
             status="all",
             limit=10,
@@ -235,8 +229,7 @@ def pull_subscription_from_stripe(wallet: str) -> Subscription | None:
 
 
 def ensure_customer(wallet: str) -> str:
-    configure_stripe()
-    customer = stripe.Customer.create(metadata={"wallet_address": wallet})
+    customer = stripe_client().Customer.create(metadata={"wallet_address": wallet})
     set_customer_mapping(wallet, customer.id)
     return customer.id
 
@@ -247,7 +240,6 @@ def create_checkout_session(
     success_url: str,
     cancel_url: str,
 ) -> stripe.checkout.Session:
-    configure_stripe()
     price_id = settings.STRIPE_PRICE_ID
     if not price_id.startswith("price_"):
         msg = (
@@ -284,7 +276,6 @@ def create_handle_checkout_session(
     claimed it first. The metadata rides on the PaymentIntent too, so a refund or a
     dispute in the Dashboard names the handle.
     """
-    configure_stripe()
     price_id = settings.STRIPE_HANDLE_PRICE_ID
     if not price_id.startswith("price_"):
         msg = "Handles can't be bought here: STRIPE_HANDLE_PRICE_ID isn't set."
@@ -314,12 +305,15 @@ def _create_checkout(wallet: str, params: dict[str, Any]) -> stripe.checkout.Ses
     """Create a Checkout session for the wallet's customer, replacing a stale one."""
     customer_id = get_customer_id(wallet) or ensure_customer(wallet)
     try:
-        return stripe.checkout.Session.create(customer=customer_id, **params)
+        return stripe_client().checkout.Session.create(customer=customer_id, **params)
     except stripe.StripeError as first_err:
         if STALE_CUSTOMER_RE.search(str(first_err)):
             clear_customer_mapping(wallet)
             customer_id = ensure_customer(wallet)
-            return stripe.checkout.Session.create(customer=customer_id, **params)
+            return stripe_client().checkout.Session.create(
+                customer=customer_id,
+                **params,
+            )
         raise
 
 
@@ -328,19 +322,17 @@ def create_portal_session(
     wallet: str,
     return_url: str,
 ) -> stripe.billing_portal.Session:
-    configure_stripe()
     customer_id = get_customer_id(wallet)
     if not customer_id:
         msg = "No billing customer for this wallet"
         raise ValueError(msg)
-    return stripe.billing_portal.Session.create(
+    return stripe_client().billing_portal.Session.create(
         customer=customer_id,
         return_url=return_url,
     )
 
 
 def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PLR0912
-    configure_stripe()
     event_type = event["type"]
     obj = event_object_dict(event["data"]["object"])
 
@@ -378,7 +370,7 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
         wallet = normalize_wallet_safe(wallet_raw)
         if not wallet:
             return
-        sub = stripe.Subscription.retrieve(sub_id)
+        sub = stripe_client().Subscription.retrieve(sub_id)
         set_customer_mapping(wallet, customer_id)
         apply_subscription_to_db(wallet, customer_id, sub)
         notify_subscription_started.delay(
@@ -423,9 +415,9 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
         # not the event's snapshot of it.
         sub_id = obj.get("id")
         sub = (
-            stripe.Subscription.retrieve(sub_id)
+            stripe_client().Subscription.retrieve(sub_id)
             if isinstance(sub_id, str)
-            else stripe.Subscription.construct_from(obj, stripe.api_key)
+            else stripe.Subscription.construct_from(obj, settings.STRIPE_API_KEY)
         )
         apply_subscription_to_db(wallet, customer_id, sub)
         if sub.status in ENDED_STATUSES:

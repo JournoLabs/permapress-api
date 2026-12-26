@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from permapress_api.billing.siwe import normalize_wallet_safe
 from permapress_api.billing.stripe_objects import event_object_dict
 from permapress_api.billing.stripe_objects import object_id
+from permapress_api.billing.stripe_objects import stripe_client
 from permapress_api.billing.stripe_objects import stripe_field
 from permapress_api.features import feature_on
 from permapress_api.handles import chain
@@ -173,7 +174,10 @@ def claim_or_refund(bought: BoughtHandle) -> None:
 
 def _payment_taken_back(payment_intent: str) -> bool:
     """Whether the payment's charge has any refund or a dispute."""
-    pi = stripe.PaymentIntent.retrieve(payment_intent, expand=["latest_charge"])
+    pi = stripe_client().PaymentIntent.retrieve(
+        payment_intent,
+        expand=["latest_charge"],
+    )
     charge = stripe_field(pi, "latest_charge")
     if charge is None or isinstance(charge, str):
         return False
@@ -183,7 +187,7 @@ def _payment_taken_back(payment_intent: str) -> bool:
 
 def _refund_payment(payment_intent: str, handle: object) -> None:
     try:
-        stripe.Refund.create(
+        stripe_client().Refund.create(
             payment_intent=payment_intent,
             metadata={"reason": "handle_unavailable", "handle": str(handle)},
             idempotency_key=f"handle-refund-{payment_intent}",

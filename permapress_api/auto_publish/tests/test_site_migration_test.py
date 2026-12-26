@@ -20,7 +20,9 @@ from permapress_api.auto_publish.services import item_author
 from permapress_api.auto_publish.services import map_run
 from permapress_api.auto_publish.services import pipeline_mapping_document
 from permapress_api.auto_publish.site_migration import trial
+from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.site_migration.inspect import held_name
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
 from permapress_api.auto_publish.tests.conftest import REPUBLISH_MAP
@@ -343,6 +345,22 @@ def test_a_transport_error_is_503_and_no_test(api, ready_migration, sidecar):
         "PermaPress couldn't read ghost.test just now. Try again in a minute."
     )
     assert not trial.tested_since_map_change(ready_migration)
+
+
+def test_a_site_past_the_time_budget_is_503_and_no_test(api, ready_migration, sidecar):
+    slow = FakeFetcher(fail_on={first(ready_migration).url: OverBudgetError("x")})
+    with mock.patch.object(trial, "Fetcher", return_value=slow) as fetcher:
+        res = api.post(
+            f"/api/migrations/{ready_migration.pk}/test",
+            {"candidateId": first(ready_migration).pk},
+            format="json",
+        )
+    fetcher.assert_called_once_with(budget_s=REQUEST_BUDGET_S)
+    assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert res.json()["error"] == (
+        "PermaPress couldn't read ghost.test just now. Try again in a minute."
+    )
+    assert not FeedItemRun.objects.filter(status=Status.TESTED).exists()
 
 
 def test_tests_list_marks_those_before_the_map_changed(

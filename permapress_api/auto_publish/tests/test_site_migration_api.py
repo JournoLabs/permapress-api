@@ -150,12 +150,58 @@ def test_support_token_is_refused_with_401(settings, premium, migration):
         assert res.status_code == status.HTTP_401_UNAUTHORIZED, path
 
 
-def test_premium_is_required(migration):
+def test_premium_is_required_to_write(migration):
     c = client_for(MIGRATION_WALLET)
-    for method, path in paths(migration.pk):
+    base = f"/api/migrations/{migration.pk}"
+    gated = [
+        ("post", "/api/migrations"),
+        ("post", f"{base}/verify"),
+        ("post", f"{base}/sources"),
+        ("post", f"{base}/test"),
+        ("post", f"{base}/approve"),
+        ("post", f"{base}/pause"),
+        ("post", f"{base}/resume"),
+        # Reads that serve a write: the batch to sign, and a page read off the site.
+        ("get", f"{base}/approval"),
+        ("get", f"{base}/sample"),
+    ]
+    for method, path in gated:
         res = getattr(c, method)(path, {}, format="json")
         assert res.status_code == status.HTTP_403_FORBIDDEN, path
         assert res.json() == {"error": "Premium required"}
+    res = c.put(f"{base}/selection", {"mode": "all"}, format="json")
+    assert res.status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_a_lapsed_owner_reads_cancels_then_deletes(migration):
+    pipeline = FeedPipeline.objects.create(
+        wallet_address=MIGRATION_WALLET,
+        publication_seed_uid=MIGRATION_PUBLICATION,
+        feed_url="https://ghost.test/rss/",
+    )
+    Migration.objects.filter(pk=migration.pk).update(pipeline=pipeline)
+    c = client_for(MIGRATION_WALLET)
+    base = f"/api/migrations/{migration.pk}"
+    delete = f"/api/auto-publish/pipelines/{pipeline.pk}"
+    assert c.delete(delete).status_code == status.HTTP_409_CONFLICT
+
+    res = c.get("/api/migrations", {"pipelineId": pipeline.pk})
+    assert res.status_code == status.HTTP_200_OK
+    assert [m["id"] for m in res.json()["migrations"]] == [migration.pk]
+    for path in (base, f"{base}/candidates", f"{base}/tests"):
+        assert c.get(path).status_code == status.HTTP_200_OK, path
+
+    assert c.post(f"{base}/cancel").json()["status"] == "cancelled"
+    assert c.get(base).json()["status"] == "cancelled"
+    assert c.delete(delete).status_code == status.HTTP_204_NO_CONTENT
+
+
+def test_without_premium_another_wallets_republish_is_still_404(migration):
+    c = client_for(STRANGER)
+    base = f"/api/migrations/{migration.pk}"
+    assert c.get("/api/migrations").json() == {"migrations": []}
+    for path in (base, f"{base}/candidates", f"{base}/tests"):
+        assert c.get(path).status_code == status.HTTP_404_NOT_FOUND, path
 
 
 def test_create_returns_scope_phrase_and_link_back_state(api):

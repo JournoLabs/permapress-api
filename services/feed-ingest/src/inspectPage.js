@@ -6,15 +6,16 @@
 import { Readability } from '@mozilla/readability'
 import { JSDOM } from 'jsdom'
 import { extractJsonLdTypes } from './extractArticle.js'
-
-const POST_TYPES = new Set([
-  'Article',
-  'BlogPosting',
-  'NewsArticle',
-  'Report',
-  'ScholarlyArticle',
-  'SocialMediaPosting',
-])
+import {
+  POST_TYPES,
+  absolute,
+  imageOf,
+  jsonLdNodes,
+  meta,
+  postNode,
+  text,
+  titleOf,
+} from './pageFacts.js'
 
 /** Platform paywall markers; the first that matches names the signal. */
 const PAYWALL_MARKERS = [
@@ -38,61 +39,10 @@ const SUBSCRIBE_RE = /\b(subscribe|sign up|sign in|become a (paid )?member|upgra
 const FEED_TYPES = new Set(['application/rss+xml', 'application/atom+xml'])
 const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figcaption,div,section,aside,td'
 
-function text(value) {
-  const t = typeof value === 'string' ? value.trim() : ''
-  return t || null
-}
-
-function absolute(url, base) {
-  if (!url) return null
-  try {
-    return new URL(url, base).href
-  } catch {
-    return null
-  }
-}
-
-function meta(doc, key) {
-  const el = doc.querySelector(`meta[property="${key}"], meta[name="${key}"]`)
-  return text(el?.getAttribute('content'))
-}
-
 function metaAll(doc, key) {
   return [...doc.querySelectorAll(`meta[property="${key}"], meta[name="${key}"]`)]
     .map((el) => text(el.getAttribute('content')))
     .filter(Boolean)
-}
-
-/** Every JSON-LD node on the page, `@graph` members included. */
-function jsonLdNodes(doc) {
-  const nodes = []
-  for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
-    try {
-      const data = JSON.parse(script.textContent ?? '')
-      for (const node of Array.isArray(data) ? data : [data]) {
-        if (!node || typeof node !== 'object') continue
-        nodes.push(node)
-        if (Array.isArray(node['@graph'])) nodes.push(...node['@graph'].filter((n) => n && typeof n === 'object'))
-      }
-    } catch {
-      // skip invalid JSON
-    }
-  }
-  return nodes
-}
-
-function typesOf(node) {
-  const type = node['@type']
-  return (Array.isArray(type) ? type : [type]).filter((t) => typeof t === 'string')
-}
-
-/** The node that describes the post: the first of a post type, else the first that dates itself. */
-function postNode(nodes) {
-  return (
-    nodes.find((n) => typesOf(n).some((t) => POST_TYPES.has(t))) ??
-    nodes.find((n) => typeof n.datePublished === 'string') ??
-    null
-  )
 }
 
 function validDate(value) {
@@ -128,24 +78,6 @@ function authorsOf(doc, node) {
   const metaAuthor = meta(doc, 'author')
   if (metaAuthor) return [metaAuthor]
   return metaAll(doc, 'article:author').filter((a) => !isUrl(a))
-}
-
-function imageOf(doc, node, base) {
-  const og = meta(doc, 'og:image')
-  if (og) return absolute(og, base)
-  const image = node?.image
-  const first = Array.isArray(image) ? image[0] : image
-  const url = typeof first === 'string' ? first : first?.url
-  return absolute(text(url), base)
-}
-
-function titleOf(doc, node) {
-  return (
-    meta(doc, 'og:title') ??
-    text(typeof node?.headline === 'string' ? node.headline : null) ??
-    text(doc.querySelector('title')?.textContent) ??
-    text(doc.querySelector('h1')?.textContent)
-  )
 }
 
 /** Either signal saying post is enough; a page is not a post only when a signal names something else and none says post. */

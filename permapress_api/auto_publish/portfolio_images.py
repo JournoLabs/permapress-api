@@ -172,9 +172,10 @@ def _measure(content_type: str, data: bytes) -> tuple[int | None, int | None]:
     return width, height
 
 
-def _fetch(url: str) -> _Fetched | None:
+def _fetch(url: str, max_bytes: int | None) -> _Fetched | None:
+    """The image, or None when it can't be fetched or is over ``max_bytes``."""
     try:
-        fetched = fetch_remote_file(url)
+        fetched = fetch_remote_file(url, max_bytes=max_bytes)
     except FETCH_ERRORS as exc:
         logger.info("portfolio images fetch failed for %s: %s", url, exc)
         return None
@@ -216,14 +217,8 @@ def _to_fetch(listed: dict[str, Any]) -> tuple[list[_Ref], int]:
     return refs[:MAX_FETCHES], skipped
 
 
-def _offerable(
-    ref: _Ref,
-    got: _Fetched,
-    max_bytes: int | None,
-) -> tuple[int, int] | None:
+def _offerable(ref: _Ref, got: _Fetched) -> tuple[int, int] | None:
     """The size to offer ``got`` at, or None when it isn't offered."""
-    if max_bytes is not None and len(got.data) > max_bytes:
-        return None
     width, height = got.width or ref.width, got.height or ref.height
     if not width or not height:
         return None
@@ -242,12 +237,12 @@ def _collect(
     """The candidates a page offers and how many smaller images were skipped."""
     to_fetch, skipped = _to_fetch(listed)
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-        fetched = list(pool.map(lambda r: _fetch(r.url), to_fetch))
+        fetched = list(pool.map(lambda r: _fetch(r.url, max_bytes), to_fetch))
 
     candidates: list[dict[str, Any]] = []
     digests: set[str] = set()
     for ref, got in zip(to_fetch, fetched, strict=True):
-        size = _offerable(ref, got, max_bytes) if got else None
+        size = _offerable(ref, got) if got else None
         if got is None or size is None or len(candidates) >= MAX_CANDIDATES:
             continue
         if _too_small(ref, *size):

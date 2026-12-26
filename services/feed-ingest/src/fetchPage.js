@@ -2,7 +2,10 @@ import { assertSafeHttpUrl, discardBody, readBodyLimited, safeFetch } from './ss
 
 const DEFAULT_TIMEOUT_MS = 25_000
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
-const UA = 'PermapressFeedExtract/1.0 (+https://permapress.xyz)'
+/** Sent for pages and the images in them. Sites may allow or block by either name. */
+export const EXTRACT_UA = 'PermapressFeedExtract/1.0 (+https://permapress.xyz)'
+/** Sent for probes and media files. */
+export const RESOLVE_UA = 'PermapressFeedResolve/1.0 (+https://permapress.xyz)'
 const HTML_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
 const MAX_HOPS = 8
 
@@ -49,21 +52,25 @@ function deadRedirect(message, status, finalUrl) {
  * A redirect without `Location`, or more than MAX_HOPS of them, throws a 502 carrying
  * `redirect`: the last redirect's `status` and its URL as `finalUrl`.
  *
+ * `request` makes one hop's request in place of the GET (classifyUrl's HEAD). It gets the hop's
+ * checked URL and the init to pass to `safeFetch`.
+ *
  * @param {string} url
- * @param {{ accept?: string, userAgent?: string, signal?: AbortSignal }} [opts]
+ * @param {{ accept?: string, userAgent?: string, signal?: AbortSignal, request?: (href: string, init: RequestInit) => Promise<Response> }} [opts]
  * @returns {Promise<{ res: Response, finalUrl: string }>}
  */
 export async function fetchUpstream(url, opts = {}) {
+  const request = opts.request ?? safeFetch
   let current = assertSafeHttpUrl(url)
   let last
   for (let hop = 0; hop < MAX_HOPS; hop++) {
-    const res = await safeFetch(current.href, {
+    const res = await request(current.href, {
       method: 'GET',
       redirect: 'manual',
       signal: opts.signal,
       headers: {
         Accept: opts.accept ?? HTML_ACCEPT,
-        'User-Agent': opts.userAgent ?? UA,
+        'User-Agent': opts.userAgent ?? EXTRACT_UA,
       },
     })
     if (res.status >= 300 && res.status < 400) {

@@ -52,8 +52,9 @@ def extract_candidate(
     """The extract body, the URL that answered and the elapsed ms.
 
     Raises ``ExtractFailedError``, for an address feed-ingest refuses too.
-    ``HostBusyError`` and ``httpx.TransportError`` (feed-ingest or the site couldn't be
-    reached) propagate: they say nothing about the post, so nothing is kept for them.
+    ``HostBusyError``, ``OverBudgetError`` and ``httpx.TransportError`` (feed-ingest or
+    the site couldn't be reached) propagate: they say nothing about the post, so nothing
+    is kept for them.
     """
     site = site_label(candidate.migration.scope)
     started = time.monotonic()

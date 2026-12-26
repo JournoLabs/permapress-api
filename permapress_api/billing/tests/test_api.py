@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest import mock
 
 import jwt
@@ -15,6 +16,7 @@ from permapress_api.billing.jwt_utils import verify_billing_jwt
 from permapress_api.billing.models import Customer
 from permapress_api.billing.models import StripeEvent
 from permapress_api.billing.models import Subscription
+from permapress_api.billing.services import friendly_checkout_error
 from permapress_api.billing.siwe import create_login_message
 from permapress_api.billing.siwe import generate_login_payload
 from permapress_api.billing.siwe import normalize_wallet
@@ -232,3 +234,114 @@ def test_a_body_that_is_not_an_object_is_400(
         api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {sign_billing_jwt(wallet)}")
     res = api_client.post(path, body, content_type="application/json")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
+
+
+# tests/sign_in_contract covers the portal's tokens and a missing returnUrl, and a login
+# with neither field; test_siwe covers unreadable signatures.
+
+
+def _portal(api_client: APIClient, wallet: str):
+    return api_client.post(
+        "/api/billing/portal",
+        {"returnUrl": "https://app.test/settings"},
+        format="json",
+        HTTP_AUTHORIZATION=f"Bearer {sign_billing_jwt(wallet)}",
+    )
+
+
+@pytest.mark.django_db
+def test_portal_opens_for_the_wallets_customer(
+    api_client: APIClient,
+    wallet: str,
+) -> None:
+    Customer.objects.create(wallet_address=wallet, stripe_customer_id="cus_test")
+    with mock.patch(
+        "stripe.billing_portal.Session.create",
+        return_value=SimpleNamespace(url="https://portal.test/s"),
+    ) as create:
+        res = _portal(api_client, wallet)
+    assert res.status_code == status.HTTP_200_OK
+    assert res.json() == {"url": "https://portal.test/s"}
+    create.assert_called_once_with(
+        customer="cus_test",
+        return_url="https://app.test/settings",
+    )
+
+
+@pytest.mark.django_db
+def test_portal_without_a_customer_is_400(api_client: APIClient, wallet: str) -> None:
+    with mock.patch("stripe.billing_portal.Session.create") as create:
+        res = _portal(api_client, wallet)
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json() == {"error": "No billing customer for this wallet"}
+    create.assert_not_called()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ({"payload": {"address": "0x1"}}, "Missing payload or signature"),
+        ({"signature": "0x00"}, "Missing payload or signature"),
+        ({"payload": "text", "signature": "0x00"}, "Invalid JSON"),
+        ({"payload": ["a"], "signature": "0x00"}, "Invalid JSON"),
+    ],
+)
+def test_login_refuses_a_malformed_body(
+    api_client: APIClient,
+    body: dict,
+    error: str,
+) -> None:
+    res = api_client.post("/api/auth/login", body, format="json")
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json() == {"error": error}
+
+
+@pytest.mark.django_db
+def test_login_refuses_another_wallets_signature(api_client: APIClient) -> None:
+    payload = generate_login_payload(normalize_wallet(Account.create().address))
+    message = encode_defunct(text=create_login_message(payload))
+    signed = Account.create().sign_message(message)
+    res = api_client.post(
+        "/api/auth/login",
+        {"payload": payload, "signature": signed.signature.to_0x_hex()},
+        format="json",
+    )
+    assert res.status_code == status.HTTP_401_UNAUTHORIZED
+    assert "token" not in res.json()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("payload", [{"address": "not a wallet"}, {"nonce": "1"}])
+def test_login_refuses_an_invalid_address(api_client: APIClient, payload: dict) -> None:
+    # The signature check refuses these first; the view must not depend on that.
+    with mock.patch(
+        "permapress_api.billing.views.verify_login_payload",
+        return_value=(True, None),
+    ):
+        res = api_client.post(
+            "/api/auth/login",
+            {"payload": payload, "signature": "0x00"},
+            format="json",
+        )
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json() == {"error": "Invalid address"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Invalid API Key provided: rk_test_****",
+        "The provided key does not have the required permission for this endpoint",
+    ],
+)
+def test_a_rejected_stripe_key_says_which_setting(message: str) -> None:
+    text = friendly_checkout_error(Exception(message), "STRIPE_PRICE_ID", "price_1")
+    assert "STRIPE_API_KEY" in text
+    assert "STRIPE_PRICE_ID" in text
+
+
+def test_any_other_checkout_failure_keeps_its_words() -> None:
+    message = "Your card was declined."
+    text = friendly_checkout_error(Exception(message), "STRIPE_PRICE_ID", "price_1")
+    assert text == message

@@ -116,7 +116,10 @@ def test_article_ok_without_premium(api_client: APIClient) -> None:
         "https://www.ledger.example/2025/06/council",
         allow_empty=True,
     )
-    fetch.assert_called_once_with("https://cdn.example.com/hero.jpg")
+    fetch.assert_called_once_with(
+        "https://cdn.example.com/hero.jpg",
+        max_bytes=None,
+    )
     blob = _blob(body["imageUrl"])
     assert blob == {"contentType": "image/jpeg", "data": JPEG}
 
@@ -297,13 +300,14 @@ def test_a_file_over_the_cap_is_reported_not_kept(api_client: APIClient) -> None
         ),
         mock.patch(
             f"{MODULE}.fetch_remote_file",
-            return_value=_file(MP3, "audio/mpeg"),
-        ),
+            return_value={"contentType": "audio/mpeg", "byteLength": len(MP3)},
+        ) as fetch,
     ):
         body = _post(
             api_client,
             {"url": "https://files.example/long.mp3", "maxFileBytes": 10},
         ).json()
+    fetch.assert_called_once_with("https://files.example/long.mp3", max_bytes=10)
     assert body["state"] == "ok"
     assert body["fileBytes"] == len(MP3)
     assert "fileUrl" not in body
@@ -428,7 +432,10 @@ def _resolve(api_client: APIClient, url: str, extracted: dict[str, Any], files: 
             return_value=_classified("html", "text/html"),
         ),
         mock.patch(f"{MODULE}.extract_article", return_value=extracted),
-        mock.patch(f"{MODULE}.fetch_remote_file", side_effect=files) as fetch,
+        mock.patch(
+            f"{MODULE}.fetch_remote_file",
+            side_effect=lambda url, **_: files(url),
+        ) as fetch,
     ):
         body = _post(api_client, {"url": url}).json()
     return body, [c.args[0] for c in fetch.call_args_list]

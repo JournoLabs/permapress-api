@@ -1,6 +1,6 @@
+import { RESOLVE_UA, fetchUpstream, withTimeout } from './fetchPage.js'
 import { assertSafeHttpUrl, discardBody, safeFetch } from './ssrf.js'
 
-const UA = 'PermapressFeedResolve/1.0 (+https://permapress.xyz)'
 const DEFAULT_TIMEOUT_MS = 15_000
 
 /**
@@ -34,107 +34,62 @@ export function classFromContentType(contentType, url = '') {
   return 'unknown'
 }
 
+/** HEAD, or a GET for one byte where the server refuses HEAD. */
+async function probe(href, init) {
+  const res = await safeFetch(href, { ...init, method: 'HEAD' })
+  if (res.status !== 405 && res.status !== 501) return res
+  await discardBody(res)
+  return safeFetch(href, { ...init, headers: { ...init.headers, Range: 'bytes=0-0' } })
+}
+
 /**
- * HEAD (Range GET fallback) to classify a remote URL. Does not download the body.
+ * HEAD (Range GET fallback) to classify a remote URL. Does not download the body. Throws only
+ * when `url` itself is refused; any later failure is class `unknown` with the reason in `error`
+ * and the last URL asked in `finalUrl`.
  *
  * @param {string} url
  * @param {{ timeoutMs?: number }} [opts]
  * @returns {Promise<{ class: string, contentType: string, finalUrl: string, status?: number, error?: string }>}
  */
 export async function classifyUrl(url, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  let current = assertSafeHttpUrl(url)
-
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-  const headers = {
-    'User-Agent': UA,
-    Accept: '*/*',
+  let asked = assertSafeHttpUrl(url).href
+  const request = (href, init) => {
+    asked = href
+    return probe(href, init)
   }
-
   try {
-    for (let hop = 0; hop < 8; hop++) {
-      let res = await safeFetch(current.href, {
-        method: 'HEAD',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers,
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    return await withTimeout(timeoutMs, 'URL probe timed out', async (signal) => {
+      const { res, finalUrl } = await fetchUpstream(url, {
+        accept: '*/*',
+        userAgent: RESOLVE_UA,
+        signal,
+        request,
       })
-
-      if (res.status === 405 || res.status === 501) {
-        await discardBody(res)
-        res = await safeFetch(current.href, {
-          method: 'GET',
-          redirect: 'manual',
-          signal: controller.signal,
-          headers: {
-            ...headers,
-            Range: 'bytes=0-0',
-          },
-        })
-      }
-
-      if (res.status >= 300 && res.status < 400) {
-        await discardBody(res)
-        const loc = res.headers.get('location')
-        if (!loc) {
-          return {
-            class: 'unknown',
-            contentType: '',
-            finalUrl: current.href,
-            error: 'Redirect without Location',
-          }
-        }
-        current = assertSafeHttpUrl(new URL(loc, current).href)
-        continue
-      }
-
-      if (!res.ok && res.status !== 206) {
-        await discardBody(res)
+      const contentType = res.headers.get('content-type') || ''
+      // A server may ignore Range and send the whole file; don't read it.
+      await discardBody(res)
+      if (!res.ok) {
         return {
           class: 'unknown',
-          contentType: res.headers.get('content-type') || '',
-          finalUrl: current.href,
+          contentType,
+          finalUrl,
           status: res.status,
           error: `Upstream probe failed (${res.status})`,
         }
       }
-
-      const contentType = res.headers.get('content-type') || ''
-      // A server may ignore Range and send the whole file; don't read it.
-      await discardBody(res)
-
       return {
-        class: classFromContentType(contentType, current.href),
+        class: classFromContentType(contentType, finalUrl),
         contentType: contentType.split(';')[0].trim(),
-        finalUrl: current.href,
+        finalUrl,
       }
-    }
-
-    return {
-      class: 'unknown',
-      contentType: '',
-      finalUrl: current.href,
-      error: 'Too many redirects',
-    }
+    })
   } catch (err) {
-    if (err?.name === 'AbortError') {
-      return {
-        class: 'unknown',
-        contentType: '',
-        finalUrl: current.href,
-        error: 'URL probe timed out',
-      }
-    }
-    const message = err instanceof Error ? err.message : String(err)
     return {
       class: 'unknown',
       contentType: '',
-      finalUrl: current.href,
-      error: message,
+      finalUrl: asked,
+      error: err instanceof Error ? err.message : String(err),
     }
-  } finally {
-    clearTimeout(timer)
   }
 }

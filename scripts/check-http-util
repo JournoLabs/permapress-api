@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Checks that every sidecar's src/http-util.js is the same file. Each sidecar's image builds from
+# its own folder, so the helpers are copied rather than shared.
+#
+#   scripts/check-http-util                    # exit 1 while any copy differs
+#   scripts/check-http-util --fix feed-ingest  # copy feed-ingest's over the others
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+SERVICES=(feed-ingest feed-publish feed-fixture seed-gateway-proxy)
+copy() { echo "${root}/services/$1/src/http-util.js"; }
+
+if [[ "${1:-}" == "--fix" ]]; then
+  source="$(copy "${2:?name the service to copy from}")"
+  for name in "${SERVICES[@]}"; do
+    [[ "$(copy "${name}")" == "${source}" ]] || cp "${source}" "$(copy "${name}")"
+  done
+fi
+
+status=0
+for name in "${SERVICES[@]:1}"; do
+  if ! cmp -s "$(copy "${SERVICES[0]}")" "$(copy "${name}")"; then
+    echo "check-http-util: services/${name}/src/http-util.js differs from ${SERVICES[0]}'s" >&2
+    status=1
+  fi
+done
+if [[ ${status} -ne 0 ]]; then
+  echo "check-http-util: run scripts/check-http-util --fix <the service you edited>" >&2
+fi
+exit "${status}"

@@ -8,6 +8,7 @@
  *   FEED_INGEST_PORT=1986 node src/index.js
  */
 import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import {
   applyMapping,
   rssItemToSources,
@@ -21,8 +22,12 @@ import { fetchFeed } from './fetchFeed.js'
 import { fetchFile } from './fetchFile.js'
 import { fetchText, inspectUrl } from './fetchText.js'
 import { flattenRssItemMedia } from './flattenRssItem.js'
+import { readJsonBody, trimEnv } from './http-util.js'
 
 const DEFAULT_PORT = 1986
+// feed-publish's limit, because /archive and /apply carry the same post before it is sealed: its
+// html with every image inlined as base64. /parse and /sources need less, a feed of at most 20 MiB.
+const MAX_BODY_BYTES = 160 * 1024 * 1024
 
 const parser = new Parser({
   customFields: {
@@ -51,27 +56,6 @@ function archiveHeadFrom(raw) {
   return head
 }
 
-function trimEnv(value) {
-  const trimmed = value?.trim()
-  return trimmed || undefined
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    req.on('data', (c) => chunks.push(c))
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8')
-        resolve(raw ? JSON.parse(raw) : {})
-      } catch (err) {
-        reject(err)
-      }
-    })
-    req.on('error', reject)
-  })
-}
-
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -94,10 +78,57 @@ async function parseXmlToItems(xml) {
   return (feed.items ?? []).map(toPlainItem)
 }
 
-const host = trimEnv(process.env.FEED_INGEST_HOST) ?? '0.0.0.0'
-const port = Number(trimEnv(process.env.FEED_INGEST_PORT) || DEFAULT_PORT)
+/** The mappings applyMapping runs. Django applies the extract and file edges itself. */
+export function sidecarMappings(mappings) {
+  return mappings.filter((m) => {
+    if (!m || typeof m.sourceId !== 'string') return false
+    if (m.resolve === 'extract' || m.resolve === 'file') return false
+    // Legacy host ids until pipelines are rewritten.
+    if (m.sourceId.startsWith('resolve:')) return false
+    return true
+  })
+}
 
-const server = createServer(async (req, res) => {
+/** What an error may add to its answer, in this order, and the type it must have. */
+const ERROR_FIELDS = { upstreamStatus: 'number', finalUrl: 'string', retryAfter: 'string' }
+
+/** `status` is for an error that carries none; `fields` are the ERROR_FIELDS the route answers. */
+function sendError(res, err, { status = 500, fields = [] } = {}) {
+  const out = { error: err instanceof Error ? err.message : String(err) }
+  for (const [field, type] of Object.entries(ERROR_FIELDS)) {
+    if (fields.includes(field) && typeof err?.[field] === type) out[field] = err[field]
+  }
+  sendJson(res, typeof err?.statusCode === 'number' ? err.statusCode : status, out)
+}
+
+/** Answers what `read` makes of the body's url: a 400 without one, `sendError`'s if it throws. */
+async function answerUrl(res, body, read, onError) {
+  const { url } = body
+  if (typeof url !== 'string' || !url.trim()) {
+    sendJson(res, 400, { error: 'Missing url' })
+    return
+  }
+  try {
+    sendJson(res, 200, await read(url.trim()))
+  } catch (err) {
+    sendError(res, err, onError)
+  }
+}
+
+/** A file as `/fetch-file` answers it. Over `maxBytes` it is reported, not returned: no base64. */
+async function fileAnswer(url, maxBytes) {
+  if (maxBytes !== undefined && !(Number.isSafeInteger(maxBytes) && maxBytes > 0)) {
+    const err = new Error('maxBytes must be a positive whole number')
+    err.statusCode = 400
+    throw err
+  }
+  const { bytes, byteLength, contentType, finalUrl } = await fetchFile(url, { keepBytes: maxBytes })
+  const file = { contentType, finalUrl, byteLength }
+  if (bytes) file.base64 = bytes.toString('base64')
+  return file
+}
+
+export async function handle(req, res) {
   const url = req.url ?? '/'
   const pathname = url.split('?', 1)[0]
 
@@ -113,9 +144,10 @@ const server = createServer(async (req, res) => {
 
   let body
   try {
-    body = await readBody(req)
-  } catch {
-    sendJson(res, 400, { error: 'Invalid JSON' })
+    body = await readJsonBody(req, MAX_BODY_BYTES)
+  } catch (err) {
+    const tooLarge = err?.statusCode === 413
+    sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? err.message : 'Invalid JSON' })
     return
   }
 
@@ -171,16 +203,8 @@ const server = createServer(async (req, res) => {
       const mappings = Array.isArray(mappingDocument.mappings)
         ? mappingDocument.mappings
         : []
-      // Extract/file stay host-applied. Lookup edges go through sync applyMapping (0.7).
-      const ordinary = mappings.filter((m) => {
-        if (!m || typeof m.sourceId !== 'string') return false
-        if (m.resolve === 'extract' || m.resolve === 'file') return false
-        // Legacy host ids until pipelines are rewritten.
-        if (m.sourceId.startsWith('resolve:')) return false
-        return true
-      })
       const sources = rssItemToSources(rawItem)
-      const propertyBag = applyMapping(sources, ordinary, targets)
+      const propertyBag = applyMapping(sources, sidecarMappings(mappings), targets)
       sendJson(res, 200, { propertyBag })
       return
     }
@@ -200,135 +224,56 @@ const server = createServer(async (req, res) => {
     }
 
     if (pathname === '/extract') {
-      const pageUrl = body.url
-      if (typeof pageUrl !== 'string' || !pageUrl.trim()) {
-        sendJson(res, 400, { error: 'Missing url' })
-        return
-      }
-      try {
-        const result = await extractFromUrl(pageUrl.trim(), {
-          allowEmpty: body.allowEmpty === true,
-          archive: body.archive === true,
-        })
-        sendJson(res, 200, result)
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const status = typeof err?.statusCode === 'number' ? err.statusCode : 500
-        const out = { error: message }
-        if (typeof err?.upstreamStatus === 'number') out.upstreamStatus = err.upstreamStatus
-        // Re-publish keeps the host's turn by these (archive reads).
-        if (typeof err?.finalUrl === 'string') out.finalUrl = err.finalUrl
-        if (typeof err?.retryAfter === 'string') out.retryAfter = err.retryAfter
-        sendJson(res, status, out)
-      }
+      const opts = { allowEmpty: body.allowEmpty === true, archive: body.archive === true }
+      // Re-publish keeps the host's turn by finalUrl and retryAfter (archive reads).
+      const fields = ['upstreamStatus', 'finalUrl', 'retryAfter']
+      await answerUrl(res, body, (url) => extractFromUrl(url, opts), { fields })
       return
     }
 
     if (pathname === '/page-images') {
-      const pageUrl = body.url
-      if (typeof pageUrl !== 'string' || !pageUrl.trim()) {
-        sendJson(res, 400, { error: 'Missing url' })
-        return
-      }
-      try {
-        sendJson(res, 200, await pageImagesFromUrl(pageUrl.trim()))
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const status = typeof err?.statusCode === 'number' ? err.statusCode : 500
-        const out = { error: message }
-        if (typeof err?.upstreamStatus === 'number') out.upstreamStatus = err.upstreamStatus
-        sendJson(res, status, out)
-      }
+      await answerUrl(res, body, pageImagesFromUrl, { fields: ['upstreamStatus'] })
       return
     }
 
     if (pathname === '/classify') {
-      const pageUrl = body.url
-      if (typeof pageUrl !== 'string' || !pageUrl.trim()) {
-        sendJson(res, 400, { error: 'Missing url' })
-        return
-      }
-      try {
-        const result = await classifyUrl(pageUrl.trim())
-        sendJson(res, 200, result)
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const status = typeof err?.statusCode === 'number' ? err.statusCode : 500
-        sendJson(res, status, { error: message })
-      }
+      await answerUrl(res, body, (url) => classifyUrl(url))
       return
     }
 
-    if (pathname === '/fetch-text' || pathname === '/inspect') {
-      const pageUrl = body.url
-      if (typeof pageUrl !== 'string' || !pageUrl.trim()) {
-        sendJson(res, 400, { error: 'Missing url' })
-        return
-      }
+    if (pathname === '/fetch-text') {
       const accept = typeof body.accept === 'string' ? body.accept : undefined
-      try {
-        const result =
-          pathname === '/inspect'
-            ? await inspectUrl(pageUrl.trim())
-            : await fetchText(pageUrl.trim(), { accept })
-        sendJson(res, 200, result)
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const status = typeof err?.statusCode === 'number' ? err.statusCode : 502
-        sendJson(res, status, { error: message })
-      }
+      await answerUrl(res, body, (url) => fetchText(url, { accept }), { status: 502 })
+      return
+    }
+
+    if (pathname === '/inspect') {
+      await answerUrl(res, body, inspectUrl, { status: 502 })
       return
     }
 
     if (pathname === '/fetch-feed') {
-      const feedUrl = body.url
-      if (typeof feedUrl !== 'string' || !feedUrl.trim()) {
-        sendJson(res, 400, { error: 'Missing url' })
-        return
-      }
-      try {
-        sendJson(res, 200, await fetchFeed(feedUrl.trim()))
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const status = typeof err?.statusCode === 'number' ? err.statusCode : 502
-        const out = { error: message }
-        if (typeof err?.upstreamStatus === 'number') out.upstreamStatus = err.upstreamStatus
-        sendJson(res, status, out)
-      }
+      const onError = { status: 502, fields: ['upstreamStatus'] }
+      await answerUrl(res, body, (url) => fetchFeed(url), onError)
       return
     }
 
     if (pathname === '/fetch-file') {
-      const pageUrl = body.url
-      if (typeof pageUrl !== 'string' || !pageUrl.trim()) {
-        sendJson(res, 400, { error: 'Missing url' })
-        return
-      }
-      try {
-        const { bytes, contentType, finalUrl } = await fetchFile(pageUrl.trim())
-        sendJson(res, 200, {
-          contentType,
-          finalUrl,
-          base64: bytes.toString('base64'),
-          byteLength: bytes.byteLength,
-        })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const status = typeof err?.statusCode === 'number' ? err.statusCode : 500
-        const out = { error: message }
-        if (typeof err?.upstreamStatus === 'number') out.upstreamStatus = err.upstreamStatus
-        sendJson(res, status, out)
-      }
+      const onError = { fields: ['upstreamStatus'] }
+      await answerUrl(res, body, (url) => fileAnswer(url, body.maxBytes), onError)
       return
     }
 
     sendJson(res, 404, { error: 'Not found' })
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    sendJson(res, 500, { error: message })
+    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
   }
-})
+}
 
-server.listen(port, host, () => {
-  console.log(`feed-ingest listening on http://${host}:${port}`)
-})
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const host = trimEnv(process.env.FEED_INGEST_HOST) ?? '0.0.0.0'
+  const port = Number(trimEnv(process.env.FEED_INGEST_PORT) || DEFAULT_PORT)
+  createServer(handle).listen(port, host, () => {
+    console.log(`feed-ingest listening on http://${host}:${port}`)
+  })
+}

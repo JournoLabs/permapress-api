@@ -16,9 +16,11 @@ Docker network (`http://feed-ingest:1986`). **Not** exposed via Traefik.
 | `POST` | `/page-images` | `{ url }` | `{ finalUrl, images: [{ url, source, width?, height?, sizes? }], manifestUrl? }`: every image the page names, for the clip image picker (permapress 0266) |
 | `POST` | `/classify` | `{ url }` | `{ class, contentType, finalUrl, error? }` |
 | `POST` | `/fetch-feed` | `{ url }` | `{ xml, finalUrl }`: an owner's RSS or Atom feed (see below) |
-| `POST` | `/fetch-file` | `{ url }` | `{ contentType, finalUrl, base64, byteLength }` |
+| `POST` | `/fetch-file` | `{ url, maxBytes? }` | `{ contentType, finalUrl, base64?, byteLength }`: no `base64` when the file is over `maxBytes`; a 413 when it is over 25 MiB |
 | `POST` | `/fetch-text` | `{ url, accept? }` | `{ status, finalUrl, contentType, retryAfter, body }`: Re-publish's raw reads (robots.txt, sitemaps, feeds, archive JSON) |
 | `POST` | `/inspect` | `{ url }` | `{ status, finalUrl, retryAfter, page }`: what a post page says about itself, for Re-publish |
+
+A request body past 160 MiB is a 413 (`MAX_BODY_BYTES` in `src/index.js` says why).
 
 ### `/archive`
 
@@ -41,6 +43,12 @@ Readability keeps only the post's text block, so a `<figure>` elsewhere in the p
 with 422 (no fake `<p>` from description); JSON-LD `articleBody` is allowed when present.
 Used when a pipeline mapping is `resolve:{rssSourceId}:extract` (0113) — not for silent
 thin-html fill.
+
+`title` and `featureImageUrl` follow `src/pageFacts.js`, as `/inspect`'s do. The title is
+`og:title`, `twitter:title`, the JSON-LD headline, `<title>`, then the first `<h1>`. The image is
+`og:image`, unless `og:image:width` is under 200, then `twitter:image`, then the JSON-LD image.
+`datePublished` is `article:published_time`, then JSON-LD `datePublished`, then the first
+`<time datetime>`; `/inspect` reads JSON-LD first, on purpose.
 
 `ogType`, `jsonLdTypes` (every JSON-LD `@type` on the page), `icons` (apple-touch-icons with their
 declared `sizes`) and `manifestUrl` are for the portfolio resolve, which uses them to tell a Site
@@ -85,7 +93,8 @@ retry.
 `page` is `{ canonicalUrl, ogType, jsonLdTypes, isPost, title, datePublished, authors,
 featureImageUrl, tags, wordEstimate, statedWords, imageCount, access, accessSignal, feedUrls }`.
 `datePublished` is JSON-LD `datePublished`, then `article:published_time`, then the first
-`<time datetime>` inside `<article>`. `isPost` is true when `og:type` is `article` or a JSON-LD
+`<time datetime>` inside `<article>`. `title` and `featureImageUrl` are read as `/extract` reads
+them. `isPost` is true when `og:type` is `article` or a JSON-LD
 type is an article type, false when either names something else, and true with neither.
 `access` is `paywalled` when a Ghost, Substack or WordPress membership marker is on the page
 (`accessSignal` names the selector), when a JSON-LD node says `isAccessibleForFree` is false

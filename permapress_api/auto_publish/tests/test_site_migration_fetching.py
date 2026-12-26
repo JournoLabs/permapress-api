@@ -12,6 +12,7 @@ from permapress_api.auto_publish import ingest_client
 from permapress_api.auto_publish.site_migration import fetching
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 
 ROBOTS = "https://ghost.test/robots.txt"
 
@@ -67,12 +68,12 @@ class Site:
         self.queue: dict[str, list[dict]] = {}
         self.starts: list[tuple[str, float]] = []
 
-    def fetch_text(self, url, accept=None):
+    def fetch_text(self, url, accept=None, timeout=None):
         if url.endswith("/robots.txt"):
             return {**self.robots, "finalUrl": url}
         return self._next(url)
 
-    def inspect_page(self, url):
+    def inspect_page(self, url, timeout=None):
         got = self._next(url)
         return {
             "status": got["status"],
@@ -188,7 +189,7 @@ def test_backoff_resets_after_a_success(settings, fake_clock, site):
 def test_a_feed_ingest_timeout_is_tried_again(fake_clock, site, monkeypatch):
     calls = []
 
-    def slow(url, accept=None):
+    def slow(url, accept=None, timeout=None):
         if url.endswith("/robots.txt"):
             return answer(404, url=url)
         calls.append(url)
@@ -267,7 +268,7 @@ def test_robots_is_read_once_and_cached(fake_clock, site, monkeypatch):
     reads = []
     real = site.fetch_text
 
-    def counting(url, accept=None):
+    def counting(url, accept=None, timeout=None):
         if url.endswith("/robots.txt"):
             reads.append(url)
         return real(url, accept)
@@ -310,7 +311,7 @@ def test_a_robots_redirect_that_goes_nowhere_allows(fake_clock, site):
 
 
 def test_a_refused_url_raises(fake_clock, monkeypatch):
-    def refuse(url, accept=None):
+    def refuse(url, accept=None, timeout=None):
         msg = "URL host is not allowed"
         raise ingest_client.FetchRefusedError(msg)
 
@@ -345,7 +346,7 @@ def test_user_agent_token_matches_the_header_feed_ingest_sends():
 
 
 def test_a_feed_ingest_4xx_is_a_status_not_an_error(fake_clock, monkeypatch):
-    def too_large(url, accept=None):
+    def too_large(url, accept=None, timeout=None):
         request = httpx.Request("POST", "http://feed-ingest/fetch-text")
         response = httpx.Response(413, request=request)
         msg = "too large"
@@ -355,3 +356,140 @@ def test_a_feed_ingest_4xx_is_a_status_not_an_error(fake_clock, monkeypatch):
     got = make_fetcher(fake_clock).get("https://ghost.test/sitemap.xml")
     assert got.status == 413  # noqa: PLR2004
     assert not got.ok
+
+
+# --- a budget -----------------------------------------------------------------------
+
+URL = "https://ghost.test/a"
+HOST_LOCK = "migration:host:ghost.test"
+
+
+class SlowReads:
+    """feed-ingest reads that each take ``read_s``, unless their timeout is shorter."""
+
+    def __init__(self, clock: FakeClock, read_s: float, status: int = 200) -> None:
+        self.clock = clock
+        self.read_s = read_s
+        self.status = status
+        self.timeouts: list[float | None] = []
+
+    def __call__(self, url, accept=None, timeout=None):
+        self.timeouts.append(timeout)
+        if timeout is not None and timeout < self.read_s:
+            self.clock.now += timeout
+            msg = "timed out"
+            raise httpx.ReadTimeout(msg)
+        self.clock.now += self.read_s
+        return {**answer(self.status), "page": {"html": "<p>x</p>"}}
+
+
+@pytest.fixture
+def slow_reads(fake_clock, monkeypatch, settings):
+    settings.MIGRATION_HOST_DELAY_MS = 1000
+    allow = {"allow": True, "body": ""}
+    cache.set("migration:robots:ghost.test", allow, timeout=60)
+
+    def install(read_s: float, status: int = 200) -> SlowReads:
+        reads = SlowReads(fake_clock, read_s, status)
+        for name in ("fetch_text", "inspect_page", "extract_for_archive"):
+            monkeypatch.setattr(ingest_client, name, reads)
+        return reads
+
+    return install
+
+
+@pytest.mark.parametrize("read", ["get", "inspect", "extract"])
+def test_a_read_past_the_budget_is_cut_off_and_not_tried_again(
+    fake_clock,
+    slow_reads,
+    read,
+):
+    reads = slow_reads(60)
+    start = fake_clock.now
+    with pytest.raises(OverBudgetError):
+        getattr(make_fetcher(fake_clock, budget_s=25), read)(URL)
+    assert reads.timeouts == [25]
+    assert fake_clock.now - start == 25  # noqa: PLR2004
+    # Not the site's failure: no backoff, only the usual gap, and the turn is free.
+    assert cache.get(f"{HOST_LOCK}:fails") is None
+    assert cache.get(f"{HOST_LOCK}:next") == fake_clock.now + 1
+    assert cache.get(HOST_LOCK) is None
+
+
+def test_each_read_gets_what_is_left_of_the_budget(fake_clock, slow_reads):
+    reads = slow_reads(10)
+    f = make_fetcher(fake_clock, budget_s=25)
+    f.get(URL)
+    f.get(URL)
+    with pytest.raises(OverBudgetError):
+        f.get(URL)
+    # 10 s a read and 1 s between them.
+    assert reads.timeouts == [25, 14, 3]
+
+
+def test_retries_stop_at_the_budget(fake_clock, slow_reads):
+    reads = slow_reads(20, status=503)
+    start = fake_clock.now
+    with pytest.raises(OverBudgetError):
+        make_fetcher(fake_clock, budget_s=25).get(URL)
+    assert len(reads.timeouts) == 2  # noqa: PLR2004
+    assert fake_clock.now - start == 25  # noqa: PLR2004
+
+
+def test_the_wait_for_a_turn_stops_at_the_budget(fake_clock, slow_reads):
+    reads = slow_reads(1)
+    cache.set(HOST_LOCK, 1, timeout=120)
+    start = fake_clock.now
+    with pytest.raises(OverBudgetError):
+        make_fetcher(fake_clock, budget_s=25).get(URL)
+    assert reads.timeouts == []
+    assert fake_clock.now - start <= 25  # noqa: PLR2004
+    # Another worker's turn is left alone.
+    assert cache.get(HOST_LOCK) == 1
+
+
+def test_a_wait_the_budget_cannot_cover_is_not_started(fake_clock, slow_reads):
+    reads = slow_reads(1)
+    cache.set(f"{HOST_LOCK}:next", fake_clock.now + 28)
+    start = fake_clock.now
+    with pytest.raises(OverBudgetError):
+        make_fetcher(fake_clock, budget_s=25).get(URL)
+    assert fake_clock.now == start
+    # Longer than any wait allows: the host asked for it, budget or not.
+    cache.set(f"{HOST_LOCK}:next", fake_clock.now + 100)
+    with pytest.raises(HostBusyError):
+        make_fetcher(fake_clock, budget_s=25).get(URL)
+    assert reads.timeouts == []
+
+
+def test_without_a_budget_a_timeout_is_the_sites_and_is_tried_again(
+    fake_clock,
+    slow_reads,
+    monkeypatch,
+):
+    reads = slow_reads(60)
+
+    def own_limit(url, accept=None, timeout=None):
+        return reads(url, accept, 30) if timeout is None else pytest.fail("a timeout")
+
+    monkeypatch.setattr(ingest_client, "fetch_text", own_limit)
+    assert make_fetcher(fake_clock).get(URL).status == 504  # noqa: PLR2004
+    assert len(reads.timeouts) == 3  # noqa: PLR2004
+
+
+@pytest.mark.parametrize(
+    ("read", "own"),
+    [("fetch_text", 30), ("inspect_page", 30), ("extract_for_archive", 60)],
+)
+def test_a_reads_timeout_is_its_own_unless_a_shorter_one_is_given(read, own):
+    seen = []
+
+    def client(*, timeout):
+        seen.append(timeout)
+        raise httpx.ConnectError("down")  # noqa: EM101
+
+    with mock.patch.object(ingest_client.httpx, "Client", client):
+        for kwargs in ({}, {"timeout": 4.5}, {"timeout": 500}):
+            with pytest.raises(httpx.ConnectError):
+                getattr(ingest_client, read)(URL, **kwargs)
+    assert seen == [own, 4.5, own]

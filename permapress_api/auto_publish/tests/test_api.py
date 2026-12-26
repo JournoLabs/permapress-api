@@ -226,6 +226,50 @@ def test_post_and_get_pipeline_roundtrip(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("enabled", ["false", "true", 0, 1, None, [], {}])
+def test_enabled_must_be_a_boolean(
+    api_client: APIClient,
+    premium_wallet: str,
+    enabled: object,
+) -> None:
+    pipeline = FeedPipeline.objects.create(
+        publication_seed_uid=PUB_UID,
+        wallet_address=premium_wallet,
+        feed_url="https://example.com/rss.xml",
+        mapping_document=MAPPING,
+        enabled=False,
+    )
+    created = _post_pipeline(api_client, premium_wallet, enabled=enabled)
+    with _jwt(premium_wallet):
+        updated = api_client.put(
+            f"/api/auto-publish/pipelines/{pipeline.pk}",
+            {
+                "feedUrl": "https://example.com/rss.xml",
+                "mappingDocument": MAPPING,
+                "enabled": enabled,
+            },
+            format="json",
+            HTTP_AUTHORIZATION="Bearer fake-token",
+        )
+    for res in (created, updated):
+        assert res.status_code == status.HTTP_400_BAD_REQUEST
+        assert res.json() == {"error": "enabled must be true or false"}
+    assert list(FeedPipeline.objects.values_list("pk", "enabled")) == [
+        (pipeline.pk, False),
+    ]
+
+
+@pytest.mark.django_db
+def test_an_absent_enabled_creates_the_pipeline_off(
+    api_client: APIClient,
+    premium_wallet: str,
+) -> None:
+    res = _post_pipeline(api_client, premium_wallet)
+    assert res.status_code == status.HTTP_201_CREATED
+    assert res.json()["enabled"] is False
+
+
+@pytest.mark.django_db
 def test_put_pipeline_does_not_create(
     api_client: APIClient,
     premium_wallet: str,

@@ -93,23 +93,25 @@ def _store_fetched(
 ) -> dict[str, Any] | None:
     """Fetch a file and keep it behind the media proxy for ten minutes.
 
-    Returns ``fileUrl`` (absent when the file is over ``max_bytes``), ``contentType``
-    and
-    ``fileBytes``, or None when it couldn't be fetched or isn't of the ``want`` type.
+    Returns ``contentType``, ``fileBytes`` and ``fileUrl`` (absent when the file is over
+    ``max_bytes``), or None when it couldn't be fetched or isn't of the ``want`` type.
     """
-    fetched = fetch_remote_file(url)
+    fetched = fetch_remote_file(url, max_bytes=max_bytes)
     b64 = fetched.get("base64")
     content_type = fetched.get("contentType")
-    if not isinstance(b64, str) or not isinstance(content_type, str):
+    if not isinstance(content_type, str):
         return None
     if want and not content_type.lower().startswith(want):
         return None
+    if not isinstance(b64, str):
+        return {"contentType": content_type, "fileBytes": fetched["byteLength"]}
     raw = base64.b64decode(b64)
-    out: dict[str, Any] = {"contentType": content_type, "fileBytes": len(raw)}
-    if max_bytes is None or len(raw) <= max_bytes:
-        token = store_media_blob(content_type=content_type, data=raw)
-        out["fileUrl"] = f"{MEDIA_PROXY_PATH}{token}"
-    return out
+    token = store_media_blob(content_type=content_type, data=raw)
+    return {
+        "contentType": content_type,
+        "fileBytes": len(raw),
+        "fileUrl": f"{MEDIA_PROXY_PATH}{token}",
+    }
 
 
 def _text(extracted: dict[str, Any], key: str) -> str:
