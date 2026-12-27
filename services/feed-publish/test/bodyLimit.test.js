@@ -16,7 +16,7 @@ before(async () => {
   port = probe.address().port
   probe.close()
   await once(probe, 'close')
-  child = spawn(process.execPath, ['--import', '@seedprotocol/sdk/node-eas-lodash', 'src/index.js'], {
+  child = spawn(process.execPath, ['src/index.js'], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     env: {
       ...process.env,

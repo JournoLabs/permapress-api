@@ -11,7 +11,7 @@
     "maizzle-build": "maizzle build"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   },
   "dependencies": {
     "@maizzle/framework": "^6.1.7"

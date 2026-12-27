@@ -6,13 +6,13 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --import @seedprotocol/sdk/node-eas-lodash --test"
+    "test": "node --test"
   },
   "dependencies": {
     "@aws-crypto/sha256-js": "^6.0.1",
-    "@seedprotocol/eas": "0.8.4",
-    "@seedprotocol/publish": "0.8.4",
-    "@seedprotocol/sdk": "0.8.4",
+    "@seedprotocol/eas": "0.8.5",
+    "@seedprotocol/publish": "0.8.5",
+    "@seedprotocol/sdk": "0.8.5",
     "@smithy/signature-v4": "^5.7.6",
     "drizzle-orm": "^0.45.4",
     "ethers": "^6.14.0",
@@ -20,6 +20,6 @@
     "xstate": "^5.28.0"
   },
   "engines": {
-    "node": "^20.19.0 || >=22.12.0 <25"
+    "node": ">=22.12.0 <25"
   }
 }

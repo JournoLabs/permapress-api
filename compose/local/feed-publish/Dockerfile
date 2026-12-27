@@ -21,6 +21,4 @@ ENV FEED_PUBLISH_HOST=0.0.0.0 \
 
 EXPOSE 1987
 
-# --import: eas-sdk's ESM build takes named imports from CommonJS lodash; Seed's
-# hook sends those to lodash-es.
-CMD ["node", "--import", "@seedprotocol/sdk/node-eas-lodash", "src/index.js"]
+CMD ["node", "src/index.js"]

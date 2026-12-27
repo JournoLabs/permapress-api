@@ -57,7 +57,7 @@
 # twin, seed-protocol's schemas/base-schemas.json registers it at `twin:up`. Without it the
 # answer is { outcome: stopped, reason: schema_missing }.
 #
-# Tests: `npm test` (node --test, with the SDK's EAS lodash loader the image runs with).
+# Tests: `npm test` (node --test).
 #
 # Local Seed SDK: `just seed-sdk-link` builds ../seed-protocol-sdk, packs every
 # @seedprotocol package this service reaches into vendor/ (git-ignored) and rebuilds
