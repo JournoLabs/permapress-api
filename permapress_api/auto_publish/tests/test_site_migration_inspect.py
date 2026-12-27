@@ -233,6 +233,48 @@ def test_a_run_on_another_publication_or_chain_is_not_a_duplicate(m, settings):
     assert duplicate_of(c) is None
 
 
+def feed_now_publishes_elsewhere(pipeline):
+    pipeline.publication_seed_uid = "0x" + "c3" * 32
+    pipeline.save()
+
+
+def republish_on_another_feed(m, publication=MIGRATION_PUBLICATION):
+    pipeline = FeedPipeline.objects.create(
+        wallet_address=MIGRATION_WALLET,
+        publication_seed_uid=publication,
+        feed_url="https://ghost.test/other.xml",
+    )
+    return Migration.objects.create(
+        wallet_address=MIGRATION_WALLET,
+        publication_seed_uid=publication,
+        pipeline=pipeline,
+        source_url=m.source_url,
+        scope=m.scope,
+    )
+
+
+def test_a_republish_run_counts_for_the_publication_it_was_signed_for(m):
+    run = run_for(m.pipeline, "https://ghost.test/a-post/", migration=m)
+    feed_now_publishes_elsewhere(m.pipeline)
+    same = republish_on_another_feed(m)
+    assert duplicate_of(cand(same, "a-post")) == run
+    new = republish_on_another_feed(m, m.pipeline.publication_seed_uid)
+    assert duplicate_of(cand(new, "a-post")) is None
+
+
+def test_a_sealed_feed_run_counts_for_the_publication_it_was_sealed_to(m):
+    run = run_for(
+        m.pipeline,
+        "https://ghost.test/a-post/",
+        property_bag={"publication": MIGRATION_PUBLICATION},
+    )
+    feed_now_publishes_elsewhere(m.pipeline)
+    same = republish_on_another_feed(m)
+    assert duplicate_of(cand(same, "a-post")) == run
+    new = republish_on_another_feed(m, m.pipeline.publication_seed_uid)
+    assert duplicate_of(cand(new, "a-post")) is None
+
+
 def test_a_failed_run_is_not_a_duplicate(m):
     run_for(m.pipeline, "https://ghost.test/a-post", status=FeedItemRun.Status.FAILED)
     run_for(

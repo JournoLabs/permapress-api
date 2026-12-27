@@ -22,9 +22,11 @@ from permapress_api.auto_publish.site_migration.approval import blockers
 from permapress_api.auto_publish.site_migration.approval import build_batch
 from permapress_api.auto_publish.site_migration.approval import limits
 from permapress_api.auto_publish.site_migration.approval import list_hash
+from permapress_api.auto_publish.site_migration.approval import publication_label
 from permapress_api.auto_publish.site_migration.approval import resolve_selection
 from permapress_api.auto_publish.tests.conftest import MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
+from permapress_api.auto_publish.tests.conftest import OTHER_MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import REPUBLISH_MAP
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
@@ -253,6 +255,14 @@ def test_batch_names_the_publication_and_caches_its_ids(ready_migration):
 
     key = f"migration:batch:{ready_migration.pk}:{batch.list_hash}"
     assert cache.get(key) == batch.candidate_ids
+
+
+def test_the_label_never_names_the_feeds_new_publication(ready_migration):
+    pipeline = ready_migration.pipeline
+    pipeline.publication_seed_uid = OTHER_MIGRATION_PUBLICATION
+    pipeline.publication_name = "Another"
+    pipeline.save()
+    assert publication_label(ready_migration) == MIGRATION_PUBLICATION
 
 
 def test_held_names_count_posts_per_name(ready_migration):

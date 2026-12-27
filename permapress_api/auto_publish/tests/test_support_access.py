@@ -19,6 +19,7 @@ from rest_framework.test import APIClient
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
+from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import PublishAutomationGrant
 from permapress_api.auto_publish.models import SupportAccess
 from permapress_api.auto_publish.models import SupportAccessChange
@@ -649,6 +650,59 @@ def test_support_turning_a_running_feed_off_changes_nothing_else() -> None:
     assert pipeline.enabled is False
     assert pipeline.mapping_document == MAPPING
     assert FeedPipelineChange.objects.get(pipeline=pipeline).fields == ["enabled"]
+
+
+def _running_republish(pipeline: FeedPipeline) -> Migration:
+    return Migration.objects.create(
+        wallet_address=pipeline.wallet_address,
+        publication_seed_uid=pipeline.publication_seed_uid,
+        pipeline=pipeline,
+        source_url="https://saltline.example/",
+        scope="https://saltline.example/",
+        status=Migration.Status.RUNNING,
+    )
+
+
+@pytest.mark.django_db
+def test_support_turning_a_feed_off_ignores_its_publication() -> None:
+    _premium()
+    _access()
+    pipeline = _pipeline(enabled=True)
+    _running_republish(pipeline)
+    res = _call(
+        "put",
+        f"/api/auto-publish/pipelines/{pipeline.pk}",
+        _support_token(),
+        _body(pipeline, publicationSeedUid="other-uid", enabled=False),
+    )
+    assert res.status_code == status.HTTP_200_OK, res.content
+    pipeline.refresh_from_db()
+    assert pipeline.enabled is False
+    assert pipeline.publication_seed_uid == "pub-uid"
+
+
+@pytest.mark.django_db
+def test_support_cannot_change_the_publication_during_a_republish() -> None:
+    _premium()
+    _access()
+    pipeline = _pipeline()
+    _running_republish(pipeline)
+    res = _call(
+        "put",
+        f"/api/auto-publish/pipelines/{pipeline.pk}",
+        _support_token(),
+        _body(
+            pipeline,
+            publicationSeedUid="other-uid",
+            mappingDocument=CHANGED_MAPPING,
+        ),
+    )
+    assert res.status_code == status.HTTP_409_CONFLICT, res.content
+    assert res.json()["error"].startswith("A Re-publish is using this feed")
+    pipeline.refresh_from_db()
+    assert pipeline.publication_seed_uid == "pub-uid"
+    assert pipeline.mapping_document == MAPPING
+    assert not FeedPipelineChange.objects.filter(pipeline=pipeline).exists()
 
 
 @pytest.mark.django_db

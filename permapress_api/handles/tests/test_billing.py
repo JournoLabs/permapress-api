@@ -118,11 +118,23 @@ def test_buying_checks_the_page_first(client, priced, fake_chain) -> None:
     create.assert_not_called()
 
 
-def test_buying_without_the_price_is_refused(client, priced, pages, settings) -> None:
-    settings.STRIPE_HANDLE_PRICE_ID = ""
+# Unset, or a Product id where a Price id belongs.
+PRICE_UNUSABLE = pytest.mark.parametrize("unusable", ["", "prod_handle"])
+
+
+@PRICE_UNUSABLE
+def test_buying_without_a_price_is_refused(
+    client,
+    priced,
+    pages,
+    settings,
+    unusable,
+) -> None:
+    settings.STRIPE_HANDLE_PRICE_ID = unusable
     with mock.patch("stripe.checkout.Session.create") as create:
         res = _buy(client)
     assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json() == {"error": "Handles can't be bought here."}
     create.assert_not_called()
 
 
@@ -196,15 +208,22 @@ def test_subscribing_carries_no_handle(priced) -> None:
     assert kw["metadata"] == {"wallet_address": WALLET}
 
 
-def test_capability_follows_the_price(handles_on, priced, settings) -> None:
+@PRICE_UNUSABLE
+def test_capability_follows_the_price(handles_on, priced, settings, unusable) -> None:
     assert "handles.buy" in capabilities()
-    settings.STRIPE_HANDLE_PRICE_ID = ""
+    settings.STRIPE_HANDLE_PRICE_ID = unusable
     assert "handles.buy" not in capabilities()
 
 
-def test_the_list_says_whether_handles_can_be_bought(client, priced, settings) -> None:
+@PRICE_UNUSABLE
+def test_the_list_says_whether_handles_can_be_bought(
+    client,
+    priced,
+    settings,
+    unusable,
+) -> None:
     assert client.get("/api/handles").json()["purchaseAvailable"] is True
-    settings.STRIPE_HANDLE_PRICE_ID = ""
+    settings.STRIPE_HANDLE_PRICE_ID = unusable
     assert client.get("/api/handles").json()["purchaseAvailable"] is False
 
 

@@ -114,9 +114,11 @@ jobs:
             docs.cache-from=type=gha,scope=cached-docs
             docs.cache-to=type=gha,scope=cached-docs,mode=max
 
-  # The production image installs without dev dependencies and runs config.settings.production,
-  # which pytest never loads. This starts its Django, Celery and gunicorn without a database, so a
-  # runtime dependency only dev pulled in fails here instead of on staging.
+  # The production image installs without dev dependencies and runs config.settings.production.
+  # pytest imports that module only in the local image, which has the dev dependencies
+  # (tests/test_production_settings.py). This starts Django, Celery and gunicorn in the production
+  # image without a database, so a runtime dependency only dev pulled in fails here instead of on
+  # staging.
   production-image:
     runs-on: ubuntu-latest
     steps:

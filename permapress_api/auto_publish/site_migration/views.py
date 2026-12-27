@@ -405,8 +405,11 @@ def _wallets_pipeline(
         pk = int(pipeline_id)
     except ValueError:
         return None, refused
+    # Locked until the Re-publish is saved: a save changing the publication waits, then
+    # sees it; one that got here first leaves no row for this publication.
     pipeline = (
         FeedPipeline.objects.on_this_chain()
+        .select_for_update(no_key=True)
         .filter(pk=pk, wallet_address=wallet, publication_seed_uid=publication)
         .first()
     )

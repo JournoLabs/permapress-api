@@ -23,6 +23,12 @@ def stripe_client() -> ModuleType:
     return stripe
 
 
+def price_configured(price_id: str) -> bool:
+    """Whether this deployment can sell ``price_id``: Stripe has a key, and the value
+    is a Price id, not blank or a Product id (``prod_``)."""
+    return bool(settings.STRIPE_API_KEY) and price_id.startswith("price_")
+
+
 def event_object_dict(obj: object) -> dict[str, Any]:
     """Normalize webhook data.object to a plain dict (StripeObject has no .get)."""
     if isinstance(obj, dict):

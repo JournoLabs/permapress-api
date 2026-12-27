@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -524,84 +520,6 @@ def test_tag_signer_keys_does_nothing_without_the_signer() -> None:
     _grant(key_id=KEY_ID)
     with override_settings(KEY_SIGNER_URL=""):
         assert "nothing to tag" in _tag_command()
-
-
-# --- production refuses to start without the signer once it's required (Task 7) ----
-
-PRODUCTION_ENV = {
-    "DJANGO_SECRET_KEY": "x" * 50,
-    "DJANGO_ADMIN_URL": "admin/",
-    "MAILGUN_API_KEY": "key",
-    "MAILGUN_DOMAIN": "mg.example.com",
-    "REDIS_URL": "redis://redis:6379/0",
-    "DATABASE_URL": "postgres://u:p@postgres:5432/db",
-    "SENTRY_DSN": "",
-}
-
-
-def _load_production(
-    code: str = "import config.settings.production",
-    **extra: str,
-) -> subprocess.CompletedProcess[str]:
-    """Import config.settings.production in a fresh interpreter with a clean env."""
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "PYTHONPATH": str(Path(settings.BASE_DIR)),
-        **PRODUCTION_ENV,
-        **extra,
-    }
-    return subprocess.run(  # noqa: S603
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=settings.BASE_DIR,
-        check=False,
-    )
-
-
-def test_production_loads_without_the_signer_by_default() -> None:
-    result = _load_production()
-    assert result.returncode == 0, result.stderr
-
-
-def test_production_refuses_a_required_signer_that_is_unset() -> None:
-    result = _load_production(KEY_SIGNER_REQUIRED="true")
-    assert result.returncode != 0
-    assert "ImproperlyConfigured" in result.stderr
-    assert "KEY_SIGNER_URL" in result.stderr
-
-
-def test_production_loads_with_a_required_signer_that_is_set() -> None:
-    result = _load_production(
-        KEY_SIGNER_REQUIRED="true",
-        KEY_SIGNER_URL=SIGNER_URL,
-        KEY_SIGNER_REGION="eu-west-1",
-        KEY_SIGNER_CREATE_ACCESS_KEY_ID="AKIDEXAMPLE",
-        KEY_SIGNER_CREATE_SECRET_ACCESS_KEY="secret",  # noqa: S106
-    )
-    assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize(
-    ("extra", "expected"),
-    [
-        ({}, "production"),
-        ({"PERMAPRESS_ENV": "staging"}, "staging"),
-        ({"PERMAPRESS_ENV": "staging", "SENTRY_ENVIRONMENT": "drill"}, "drill"),
-    ],
-)
-def test_sentry_files_errors_under_the_deploys_environment(
-    extra: dict[str, str],
-    expected: str,
-) -> None:
-    result = _load_production(
-        "import config.settings.production, sentry_sdk;"
-        "print(sentry_sdk.get_client().options['environment'])",
-        **extra,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.split()[-1] == expected
 
 
 # --- Turn on while the signer is failing ---------------------------------------------

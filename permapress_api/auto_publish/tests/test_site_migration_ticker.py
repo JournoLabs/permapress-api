@@ -13,16 +13,19 @@ from django.utils import timezone
 from django_celery_beat.models import PeriodicTask
 
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.models import PublishAutomationGrant
 from permapress_api.auto_publish.notifications import preference_for
 from permapress_api.auto_publish.notifications import republish_email_context
+from permapress_api.auto_publish.run_claims import IN_FLIGHT_GRACE_SECONDS
 from permapress_api.auto_publish.services import poll_pipeline
 from permapress_api.auto_publish.site_migration import ticker
 from permapress_api.auto_publish.site_migration.views import progress
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
+from permapress_api.auto_publish.tests.conftest import OTHER_MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import OTHER_MIGRATION_WALLET
 from permapress_api.auto_publish.tests.conftest import make_grant
 from permapress_api.billing.models import Subscription
@@ -136,7 +139,7 @@ def test_a_republish_run_in_flight_holds_every_republish(m, other_ready_migratio
 def test_a_run_a_dead_worker_left_stops_holding_after_the_window(m, settings):
     settings.FEED_PUBLISH_TIMEOUT_SECONDS = 60
     approve(m, "post-1")
-    stale = timezone.now() - timedelta(seconds=60 + ticker.IN_FLIGHT_GRACE_SECONDS + 5)
+    stale = timezone.now() - timedelta(seconds=60 + IN_FLIGHT_GRACE_SECONDS + 5)
     run = feed_run(m, status=Status.PUBLISHING, queued_at=stale)
     FeedItemRun.objects.filter(pk=run.pk).update(
         publishing_at=stale,
@@ -299,7 +302,13 @@ def second_republish(a: Migration, *slugs: str) -> Migration:
 def test_a_failed_post_of_a_cancelled_republish_publishes_through_the_next(m):
     approve(m, "post-1")
     first = ticker.tick()
-    FeedItemRun.objects.filter(pk=first).update(status=Status.FAILED, error="gone")
+    old = timezone.now() - timedelta(days=2)
+    FeedItemRun.objects.filter(pk=first).update(
+        status=Status.FAILED,
+        error="gone",
+        created_at=old,
+        queued_at=old,
+    )
     Migration.objects.filter(pk=m.pk).update(status=Migration.Status.CANCELLED)
     b = second_republish(m, "post-1")
     approve(b, "post-1")
@@ -307,6 +316,7 @@ def test_a_failed_post_of_a_cancelled_republish_publishes_through_the_next(m):
     run = FeedItemRun.objects.get(pk=first)
     assert run.migration_id == b.pk
     assert run.status == Status.DETECTED
+    assert run.queued_at > old
     assert cand(b, "post-1").state == State.QUEUED
 
 
@@ -481,6 +491,98 @@ def test_another_publications_republish_does_not_stop_the_feed(
     assert feed_poll(m, {"guid": "g", "link": "https://other.test/post-1/"}) == 1
 
 
+def finish_and_change_publication(m):
+    Migration.objects.filter(pk=m.pk).update(status=Migration.Status.DONE)
+    m.pipeline.publication_seed_uid = OTHER_MIGRATION_PUBLICATION
+    m.pipeline.save()
+
+
+@pytest.mark.parametrize("state", [Status.SEALED, Status.HELD])
+def test_the_feed_skips_its_republishs_posts_after_changing_publication(m, state):
+    """A published post stays where it is: the feed doesn't publish it again."""
+    approve(m, "post-1")
+    run_id = ticker.tick()
+    assert run_id is not None
+    FeedItemRun.objects.filter(pk=run_id).update(status=state)
+    finish_and_change_publication(m)
+    item = {"guid": "ghost-123", "link": "https://ghost.test/post-1/", "title": "P1"}
+    assert feed_poll(m, item) == 0
+
+
+@pytest.mark.parametrize("state", [Status.SEALED, Status.HELD, Status.SKIPPED])
+def test_a_republish_to_the_new_publication_starts_its_own_run(m, state):
+    """The feed's run of the same post for the old publication is left alone."""
+    approve(m, "post-1")
+    first = ticker.tick()
+    assert first is not None
+    FeedItemRun.objects.filter(pk=first).update(status=state, seed_uid="0xold")
+    finish_and_change_publication(m)
+    b = second_republish(m, "post-1")
+    Migration.objects.filter(pk=b.pk).update(
+        publication_seed_uid=OTHER_MIGRATION_PUBLICATION,
+    )
+    b.refresh_from_db()
+    approve(b, "post-1")
+    second = ticker.tick()
+    assert second is not None
+    assert second != first
+    assert started(second).migration_id == b.pk
+    old = FeedItemRun.objects.get(pk=first)
+    assert (old.migration_id, old.status, old.seed_uid) == (m.pk, state, "0xold")
+    # A third for the same publication finds the second's run.
+    FeedItemRun.objects.filter(pk=second).update(status=Status.SEALED)
+    c = second_republish(b, "post-1")
+    approve(c, "post-1")
+    assert ticker.tick() is None
+    assert cand(c, "post-1").duplicate_of_run_id == second
+
+
+def timed_out_then_changed(m, status) -> FeedItemRun:
+    """A feed run whose publish to the first publication went out with no answer,
+    then the feed's publication changed."""
+    run = feed_run(
+        m,
+        status=status,
+        link="https://ghost.test/post-1/",
+        item_key="https://ghost.test/post-1",
+        property_bag={"publication": m.publication_seed_uid},
+        nonce_from_block=900,
+        nonce_sender="0x00000000000000000000000000000000000000bb",
+    )
+    finish_and_change_publication(m)
+    return run
+
+
+def test_a_feed_run_that_may_have_landed_holds_its_post_on_the_old_publication(m):
+    run = timed_out_then_changed(m, Status.FAILED)
+    b = second_republish(m, "post-1")
+    b.pipeline = FeedPipeline.objects.create(
+        wallet_address=m.wallet_address,
+        publication_seed_uid=m.publication_seed_uid,
+        feed_url="https://ghost.test/other.xml",
+    )
+    b.save()
+    approve(b, "post-1")
+    assert ticker.tick() is None
+    assert cand(b, "post-1").duplicate_of_run_id == run.pk
+
+
+@pytest.mark.parametrize("state", [Status.FAILED, Status.SKIPPED])
+def test_a_republish_to_the_new_publication_leaves_a_run_that_may_have_landed(m, state):
+    run = timed_out_then_changed(m, state)
+    b = second_republish(m, "post-1")
+    Migration.objects.filter(pk=b.pk).update(
+        publication_seed_uid=OTHER_MIGRATION_PUBLICATION,
+    )
+    b.refresh_from_db()
+    approve(b, "post-1")
+    second = ticker.tick()
+    assert second is not None
+    assert second != run.pk
+    run.refresh_from_db()
+    assert (run.status, run.migration_id) == (state, None)
+
+
 def test_setup_command_is_idempotent_and_in_deploy_setup():
     assert "setup_migration_queue_schedule" in SETUP_COMMANDS
     call_command("setup_migration_queue_schedule")
@@ -503,87 +605,29 @@ def test_the_task_runs_a_tick():
     tick.assert_called_once_with()
 
 
-# --- A run a dead worker left (plan 4, Task 2) -----------------------------------
+# --- A run a dead worker left: the sweep settles it (test_run_sweep.py) -----------
 
 
-def stale_run(m, slug, status, settings) -> FeedItemRun:
-    """A Re-publish run that last moved before the window, its candidate queued."""
-    settings.FEED_PUBLISH_TIMEOUT_SECONDS = 60
-    stale = timezone.now() - timedelta(seconds=60 + ticker.IN_FLIGHT_GRACE_SECONDS + 5)
-    c = cand(m, slug)
+@pytest.mark.parametrize(
+    "status",
+    [Status.DETECTED, Status.MAPPED, Status.AWAITING_SIGNER, Status.PUBLISHING],
+)
+@pytest.mark.parametrize("age", [timedelta(0), timedelta(hours=2)])
+def test_a_run_on_its_way_holds_the_republish_open(m, status, age):
+    c = cand(m, "post-1")
+    at = timezone.now() - age
     run = FeedItemRun.objects.create(
         pipeline=m.pipeline,
         migration=m,
         item_key=c.canonical_url,
         status=status,
-    )
-    FeedItemRun.objects.filter(pk=run.pk).update(
-        created_at=stale,
-        queued_at=stale if status != Status.DETECTED else None,
-        publishing_at=stale if status == Status.PUBLISHING else None,
+        created_at=at,
+        queued_at=at,
     )
     MigrationCandidate.objects.filter(pk=c.pk).update(state=State.QUEUED, run=run)
     Migration.objects.filter(pk=m.pk).update(status=Migration.Status.RUNNING)
-    m.refresh_from_db()
-    run.refresh_from_db()
-    return run
-
-
-def test_a_stalled_detected_run_fails_and_the_republish_finishes(m, settings):
-    run = stale_run(m, "post-1", Status.DETECTED, settings)
-    with mock.patch.object(ticker, "schedule_republish_email"):
-        ticker.tick()
-    run.refresh_from_db()
-    assert run.status == Status.FAILED
-    assert run.error == ticker.STALLED
-    m.refresh_from_db()
-    assert m.status == Migration.Status.DONE
-    assert progress(m)["didntPublish"] == 1
-
-
-def test_a_stalled_publishing_run_is_left_alone(m, settings):
-    run = stale_run(m, "post-1", Status.PUBLISHING, settings)
-    assert ticker.settle_stalled(m) == 0
     ticker.tick()
     run.refresh_from_db()
-    assert run.status == Status.PUBLISHING
+    assert run.status == status
     m.refresh_from_db()
     assert m.status == Migration.Status.RUNNING
-
-
-def test_a_run_inside_the_window_still_holds_it_open(m):
-    c = cand(m, "post-1")
-    run = FeedItemRun.objects.create(
-        pipeline=m.pipeline,
-        migration=m,
-        item_key=c.canonical_url,
-        status=Status.MAPPED,
-    )
-    MigrationCandidate.objects.filter(pk=c.pk).update(state=State.QUEUED, run=run)
-    Migration.objects.filter(pk=m.pk).update(status=Migration.Status.RUNNING)
-    m.refresh_from_db()
-    assert ticker.settle_stalled(m) == 0
-    assert not ticker.finish_if_done(m)
-    run.refresh_from_db()
-    assert run.status == Status.MAPPED
-
-
-def test_try_again_accepts_a_stalled_detected_run(m, settings, mapped):
-    from permapress_api.auto_publish.services import retry_run  # noqa: PLC0415
-
-    run = stale_run(m, "post-1", Status.MAPPED, settings)
-    run = retry_run(run)
-    assert run.status == Status.DETECTED
-    mapped.assert_called_once_with(run.pk)
-    # Stamped as moved: the next tick doesn't fail it before the worker maps it.
-    assert ticker.settle_stalled(m) == 0
-    run.refresh_from_db()
-    assert run.status == Status.DETECTED
-
-
-def test_a_try_again_of_an_old_failed_run_is_not_failed_as_stalled(m, settings, mapped):
-    from permapress_api.auto_publish.services import retry_run  # noqa: PLC0415
-
-    run = stale_run(m, "post-1", Status.FAILED, settings)
-    retry_run(run)
-    assert ticker.settle_stalled(m) == 0

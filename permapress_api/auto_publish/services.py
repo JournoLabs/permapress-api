@@ -17,8 +17,6 @@ from django.db import transaction
 from django.db.models import F
 from django.db.models import Max
 from django.db.models import Q
-from django.db.models.functions import Coalesce
-from django.db.models.functions import Greatest
 from django.utils import dateformat
 from django.utils import timezone
 
@@ -35,8 +33,6 @@ from permapress_api.auto_publish.authors import resolve_item_author
 from permapress_api.auto_publish.authors import with_author_entries
 from permapress_api.auto_publish.constants import OFF_PREMIUM_ENDED
 from permapress_api.auto_publish.constants import POST_FEED_MAP_TARGETS
-from permapress_api.auto_publish.constants import PUBLISH_TASK_HARD_LIMIT
-from permapress_api.auto_publish.constants import PUBLISH_TIMEOUT_SECONDS
 from permapress_api.auto_publish.constants import REQUIRED_POST_TARGETS
 from permapress_api.auto_publish.derive_assemble import apply_derive_assemble
 from permapress_api.auto_publish.derive_assemble import source_value
@@ -62,6 +58,12 @@ from permapress_api.auto_publish.publish_client import read_block
 from permapress_api.auto_publish.publish_when import empty_publish_when
 from permapress_api.auto_publish.publish_when import item_matches_when
 from permapress_api.auto_publish.publish_when import parse_publish_when
+from permapress_api.auto_publish.run_claims import claim_mapping
+from permapress_api.auto_publish.run_claims import claim_publish
+from permapress_api.auto_publish.run_claims import claim_settle
+from permapress_api.auto_publish.run_claims import moved_recently
+from permapress_api.auto_publish.run_sweep import MAY_HAVE_GONE
+from permapress_api.auto_publish.run_sweep import NOTHING_SENT
 from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.billing.entitlement import subscription_has_ended
 from permapress_api.billing.entitlement import wallet_is_premium
@@ -69,9 +71,8 @@ from permapress_api.billing.entitlement import wallet_is_premium
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from django.db.models import QuerySet
-
     from permapress_api.auto_publish.assessment import ItemAssessment
+    from permapress_api.auto_publish.run_claims import Claim
     from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 logger = logging.getLogger(__name__)
@@ -770,6 +771,19 @@ def _note_poll(pipeline: FeedPipeline, error: str) -> None:
     )
 
 
+def queue_mapping(run: FeedItemRun) -> None:
+    """Send the run to a worker once it is committed.
+
+    Requests run in one transaction. A worker that got the message sooner would read
+    the run as it was, claim nothing and use the message up. A message the broker
+    doesn't take is logged, and the sweep sends another.
+    """
+    from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
+
+    run_id = run.pk
+    transaction.on_commit(lambda: map_feed_item.delay(run_id), robust=True)
+
+
 def poll_pipeline(pipeline: FeedPipeline) -> int:
     """Fetch feed, enqueue new items. Returns number of new runs created."""
     if not pipeline.enabled:
@@ -810,9 +824,7 @@ def poll_pipeline(pipeline: FeedPipeline) -> int:
             except IntegrityError:
                 continue
             created += 1
-            from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
-
-            map_feed_item.delay(run.id)
+            queue_mapping(run)
 
         _note_poll(pipeline, "")
     except Exception as exc:
@@ -888,6 +900,21 @@ def feed_item_keys(feed_url: str) -> list[str]:
     return [item_key_for(item) for item in items if isinstance(item, dict)]
 
 
+def republished_item_keys(
+    feed_url: str,
+    migrated: list[tuple[str, set[str]]],
+) -> list[str]:
+    """The item_key of each item in the feed now that a Re-publish run holds."""
+    from permapress_api.auto_publish.site_migration.ticker import held_by_republish  # noqa: PLC0415
+
+    items = parse_feed_xml(fetch_feed_xml(feed_url))
+    return [
+        item_key_for(item)
+        for item in items
+        if isinstance(item, dict) and held_by_republish(item, migrated)
+    ]
+
+
 def compose_property_bag(
     pipeline: FeedPipeline,
     raw_item: dict[str, Any],
@@ -913,8 +940,10 @@ def compose_property_bag(
         mapping_document=mapping_document,
         targets=POST_FEED_MAP_TARGETS,
     )
-    # Publication is fixed at connect/save time, not from RSS.
-    bag["publication"] = pipeline.publication_seed_uid
+    # Never from RSS. A Re-publish's post goes to the publication its owner signed for
+    # (0320), which the feed may have left since; a feed item to the feed's own.
+    source = pipeline if migration is None else migration
+    bag["publication"] = source.publication_seed_uid
     # The sidecar matches lookup entries exactly; the authors step is the authority.
     bag = apply_author_resolution(bag, authors)
     bag = apply_resolve_mappings(bag, raw_item, mapping_document, prefetched, fetcher)
@@ -1022,11 +1051,19 @@ def release_held_author(
         authors = item_author(pipeline, run.raw_item, mapping_document, run.migration)
         if authors.held:
             if author_key(authors.held_author) != author_key(run.held_author):
-                run.held_author = authors.held_author
-                run.error = authors.held_sentence
-                run.save(update_fields=["held_author", "error"])
+                FeedItemRun.objects.filter(
+                    pk=run.pk,
+                    status=FeedItemRun.Status.HELD,
+                ).update(
+                    held_author=authors.held_author,
+                    error=authors.held_sentence,
+                )
             continue
-        released.append(retry_run(run))
+        try:
+            released.append(retry_run(run))
+        except RunMovedError:
+            # Tried again or cancelled since it was read: the rest still go.
+            continue
     return released
 
 
@@ -1144,21 +1181,6 @@ IN_FLIGHT_STATUSES = frozenset(
         FeedItemRun.Status.PUBLISHING,
     },
 )
-# Past FEED_PUBLISH_TIMEOUT_SECONDS plus this, no task can still be working on a run:
-# the publish task's hard limit has passed, plus 60 s for the mapping before it.
-IN_FLIGHT_GRACE_SECONDS = PUBLISH_TASK_HARD_LIMIT - PUBLISH_TIMEOUT_SECONDS + 60
-
-
-def moved_recently(qs: QuerySet[FeedItemRun]) -> QuerySet[FeedItemRun]:
-    """The runs that queued or started publishing inside the publish timeout and its
-    grace. A run a dead worker left behind drops out once that has passed (0263)."""
-    limit = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS) + IN_FLIGHT_GRACE_SECONDS
-    return qs.annotate(
-        moved_at=Greatest(
-            Coalesce("queued_at", "created_at"),
-            Coalesce("publishing_at", "created_at"),
-        ),
-    ).filter(moved_at__gte=timezone.now() - timedelta(seconds=limit))
 
 
 def has_run_in_flight(pipeline: FeedPipeline) -> bool:
@@ -1173,6 +1195,10 @@ def has_run_in_flight(pipeline: FeedPipeline) -> bool:
 
 class RetryRefusedError(ValueError):
     """The run cannot be tried again; the message is the author-facing sentence."""
+
+
+class RunMovedError(RetryRefusedError):
+    """The run left Held or Failed since it was read."""
 
 
 class SupportRepublishRefusedError(RetryRefusedError):
@@ -1191,17 +1217,44 @@ PARTIAL_NOT_CONTINUED = (
 )
 
 
+def _record_seal(run: FeedItemRun, landed: dict[str, Any]) -> None:
+    """
+    Mark the run sealed, whoever holds its claim: what is on the chain is so. Once:
+    a second reader of the same seal, or a run deleted meanwhile, changes nothing.
+    """
+    sealed = {
+        "seed_uid": landed["seedUid"],
+        "status": FeedItemRun.Status.SEALED,
+        "error": "",
+        "held_author": "",
+    }
+    recorded = (
+        FeedItemRun.objects.filter(pk=run.pk)
+        .exclude(status=FeedItemRun.Status.SEALED)
+        .update(**sealed)
+    )
+    if not recorded:
+        return
+    for name, value in sealed.items():
+        setattr(run, name, value)
+    if run.migration_id:
+        _stamp_republish_seal(run, landed)
+    # Its preserved copy follows on its own; it never holds up the seal (0264).
+    mark_pending(run)
+
+
 def _apply_landed(
     run: FeedItemRun,
     landed: dict[str, Any],
+    claim: Claim,
     *,
     from_publish: bool = False,
 ) -> bool:
     """
     Act on what landed under the run's current nonce key. True when that settles the
-    run (sealed, or left for a person); False when a publish may go ahead, under the
-    same key (nothing landed, or parts without the Post) or the next one (a landed
-    revert raised the try).
+    run (sealed, or left for a person) or the claim is lost; False when a publish may
+    go ahead, under the same key (nothing landed, or parts without the Post) or the
+    next one (a landed revert raised the try).
     """
     outcome = landed["outcome"]
     if outcome == "partial":
@@ -1220,14 +1273,7 @@ def _apply_landed(
         }
         outcome = "needs_check"
     if outcome == "sealed":
-        run.seed_uid = landed["seedUid"]
-        run.status = FeedItemRun.Status.SEALED
-        run.error = ""
-        run.save(update_fields=["seed_uid", "status", "error"])
-        if run.migration_id:
-            _stamp_republish_seal(run, landed)
-        # Its preserved copy follows on its own; it never holds up the seal (0264).
-        mark_pending(run)
+        _record_seal(run, landed)
         return True
     if outcome == "needs_check":
         # Never pick a uid: a person checks the transaction and edits the run.
@@ -1239,11 +1285,14 @@ def _apply_landed(
             parts.append(f"Transaction {tx}.")
         if uids:
             parts.append(f"Seed uids: {', '.join(uids)}.")
-        run.status = FeedItemRun.Status.FAILED
-        run.needs_check = True
-        run.error = " ".join(parts)[:2000]
-        run.save(update_fields=["status", "needs_check", "error"])
-        logger.warning("run %s needs a person: %s", run.pk, run.error)
+        error = " ".join(parts)[:2000]
+        claim.write(
+            run,
+            status=FeedItemRun.Status.FAILED,
+            needs_check=True,
+            error=error,
+        )
+        logger.warning("run %s needs a person: %s", run.pk, error)
         return True
     if outcome == "reverted":
         # The revert attested nothing but spent the key; the next publish needs a new
@@ -1254,10 +1303,16 @@ def _apply_landed(
             run.publish_try,
             landed.get("transactionHash"),
         )
-        run.publish_try += 1
-        run.nonce_from_block = None
-        run.nonce_sender = ""
-        run.save(update_fields=["publish_try", "nonce_from_block", "nonce_sender"])
+        # Raised from the value read, so two readers of one revert raise it once.
+        next_key = {
+            "publish_try": run.publish_try + 1,
+            "nonce_from_block": None,
+            "nonce_sender": "",
+        }
+        if not claim.rows().filter(publish_try=run.publish_try).update(**next_key):
+            return True
+        for name, value in next_key.items():
+            setattr(run, name, value)
         return False
     return False
 
@@ -1275,26 +1330,110 @@ def _stamp_republish_seal(run: FeedItemRun, landed: dict[str, Any]) -> None:
     Migration.objects.filter(pk=migration_id).update(last_published_at=now)
 
 
-def _settle_nonce_key(run: FeedItemRun) -> bool:
-    """
-    Before a run that has published under its key maps again, ask what landed under it.
-    True when the run is settled (or the chain couldn't be read) and must not publish.
-    """
-    if run.nonce_from_block is None:
-        return False
+def _look_up(run: FeedItemRun, claim: Claim) -> dict[str, Any] | None:
+    """What landed under the run's key. None when the chain can't be read: the run
+    fails, and Try again asks again."""
+    assert run.nonce_from_block is not None
     try:
-        landed = lookup_nonce_key(
+        return lookup_nonce_key(
             managed_address=run.nonce_sender,
             nonce_key=run.nonce_key,
             from_block=run.nonce_from_block,
         )
     except Exception as exc:
         logger.exception("nonce key lookup failed for run %s", run.pk)
-        run.status = FeedItemRun.Status.FAILED
-        run.error = f"Couldn't check whether an earlier try was published: {exc}"[:2000]
-        run.save(update_fields=["status", "error"])
-        return True
-    return _apply_landed(run, landed)
+        _settle(
+            run,
+            claim,
+            FeedItemRun.Status.FAILED,
+            f"Couldn't check whether an earlier try was published: {exc}",
+        )
+        return None
+
+
+def _settle_nonce_key(run: FeedItemRun, claim: Claim) -> bool:
+    """
+    Before a run that has published under its key maps again, ask what landed under it.
+    True when the run is settled (or the chain couldn't be read) and must not publish.
+    """
+    if run.nonce_from_block is None:
+        return False
+    landed = _look_up(run, claim)
+    return landed is None or _apply_landed(run, landed, claim)
+
+
+# What a stranded publish says when it neither sealed nor needs support.
+STRANDED_PUBLISH = {
+    "none": MAY_HAVE_GONE,
+    "partial": (
+        "Only part of this post went out before PermaPress stopped. Try again sends "
+        "the rest."
+    ),
+    "reverted": (
+        "The chain refused this post, so nothing was published. Try again sends it "
+        "again."
+    ),
+}
+
+
+def settle_stranded_publish(run_id: int) -> None:
+    """
+    Settle a ``publishing`` run whose worker died by what the chain shows under its
+    nonce key. It never publishes: whatever hasn't sealed waits for Try again, which
+    asks the chain again and sends under the same key unless a revert landed.
+    """
+    claim = claim_settle(run_id, timezone.now())
+    if claim is None:
+        return
+    run = FeedItemRun.objects.filter(pk=run_id).first()
+    if run is None:
+        return
+    logger.warning("run %s was left publishing: settling it", run_id)
+    if run.nonce_from_block is None:
+        # The block is saved before anything is sent, so nothing was.
+        _settle(run, claim, FeedItemRun.Status.FAILED, NOTHING_SENT)
+        return
+    landed = _look_up(run, claim)
+    if landed is None or _apply_landed(run, landed, claim):
+        return
+    sentence = STRANDED_PUBLISH[landed["outcome"]]
+    _settle(run, claim, FeedItemRun.Status.FAILED, sentence)
+
+
+def sent_publication(run: FeedItemRun) -> str:
+    """The publication the run's post went out to under its nonce key, or "".
+
+    That send may have landed or still land, and feed-publish continues the post it
+    recorded under the key whatever a later bag says. So until a revert moves the run
+    to its next key, the post belongs to this publication, not to one the feed was
+    given since.
+    """
+    if run.nonce_from_block is None or not isinstance(run.property_bag, dict):
+        return ""
+    sent_to = run.property_bag.get("publication")
+    return sent_to if isinstance(sent_to, str) else ""
+
+
+NOT_RETRYABLE = "Only a held or failed item can be tried again."
+
+
+def _take_for_retry(run: FeedItemRun, **fields: Any) -> None:
+    """
+    Move the run on from Held or Failed, if it is still the run that was read.
+
+    The saved block is part of that: a run sent since keeps the bag that names the
+    publication it went to. Raises ``RunMovedError`` when it isn't.
+    """
+    rows = FeedItemRun.objects.filter(
+        pk=run.pk,
+        status__in=RETRYABLE_STATUSES,
+        needs_check=False,
+        nonce_from_block=run.nonce_from_block,
+    )
+    if not rows.update(**fields):
+        raise RunMovedError(NOT_RETRYABLE)
+    for name, value in fields.items():
+        setattr(run, name, value)
 
 
 def retry_run(run: FeedItemRun) -> FeedItemRun:
@@ -1307,9 +1446,8 @@ def retry_run(run: FeedItemRun) -> FeedItemRun:
     key, and nothing publishes again under the same key.
     """
     pipeline = run.pipeline
-    if run.status not in RETRYABLE_STATUSES and not _stalled_republish_run(run):
-        msg = "Only a held or failed item can be tried again."
-        raise RetryRefusedError(msg)
+    if run.status not in RETRYABLE_STATUSES:
+        raise RetryRefusedError(NOT_RETRYABLE)
     if run.needs_check:
         raise RetryRefusedError(NEEDS_CHECK_REFUSED)
     if run.migration_id:
@@ -1330,36 +1468,27 @@ def retry_run(run: FeedItemRun) -> FeedItemRun:
         pipeline.publish_when,
         run.raw_item,
     ):
-        run.status = FeedItemRun.Status.SKIPPED
-        run.error = "This item no longer passes When."
-        run.save(update_fields=["status", "error"])
+        _take_for_retry(
+            run,
+            status=FeedItemRun.Status.SKIPPED,
+            error=NO_LONGER_PASSES_WHEN,
+        )
         return run
 
-    run.status = FeedItemRun.Status.DETECTED
-    run.error = ""
-    run.held_author = ""
-    run.property_bag = None
-    fields = ["status", "error", "held_author", "property_bag"]
-    if run.migration_id:
-        # Moved now: the ticker fails a Re-publish run that hasn't moved in the
-        # window, and an old run's created_at is long past it. Mapping restamps it.
-        run.queued_at = timezone.now()
-        fields.append("queued_at")
-    run.save(update_fields=fields)
-    from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
-
-    map_feed_item.delay(run.id)
+    fields: dict[str, Any] = {
+        "status": FeedItemRun.Status.DETECTED,
+        "error": "",
+        "held_author": "",
+        # Moved now: an old run's created_at is long past the window a run no worker
+        # has started gets. Mapping restamps it.
+        "queued_at": timezone.now(),
+    }
+    if run.nonce_from_block is None:
+        fields["property_bag"] = None
+    # Else the bag stays: it names the publication the post went out to.
+    _take_for_retry(run, **fields)
+    queue_mapping(run)
     return run
-
-
-def _stalled_republish_run(run: FeedItemRun) -> bool:
-    """A Re-publish run a dead worker left before the publish: tried again as failed."""
-    if not run.migration_id or run.status not in (
-        FeedItemRun.Status.DETECTED,
-        FeedItemRun.Status.MAPPED,
-    ):
-        return False
-    return not moved_recently(FeedItemRun.objects.filter(pk=run.pk)).exists()
 
 
 QUEUE_CANCELLED = "Taken out of the queue."
@@ -1505,66 +1634,72 @@ def dry_run_pipeline_item(
 
 
 PREMIUM_LAPSED = "Premium lapsed"
+NO_LONGER_PASSES_WHEN = "This item no longer passes When."
 
 
-def _skip_if_other_chain(run: FeedItemRun) -> bool:
+def _skip_if_other_chain(run: FeedItemRun, claim: Claim) -> bool:
     """A run queued under another chain's config is never sealed here (0156)."""
     if run.pipeline.chain_id == current_chain_id():
         return False
-    run.status = FeedItemRun.Status.SKIPPED
-    run.error = (
+    _settle(
+        run,
+        claim,
+        FeedItemRun.Status.SKIPPED,
         f"This feed publishes on chain {run.pipeline.chain_id}; "
-        f"this server publishes on {current_chain_id()}."
+        f"this server publishes on {current_chain_id()}.",
     )
-    run.save(update_fields=["status", "error"])
     return True
 
 
-def _skip_premium_lapsed(run: FeedItemRun) -> bool:
+def _skip_premium_lapsed(run: FeedItemRun, claim: Claim) -> bool:
     """Lapsed Premium stops new seals; it unpublishes nothing (0085)."""
     if wallet_is_premium(run.pipeline.wallet_address):
         return False
     # A Re-publish post was signed for: it fails, so Try again can publish it once
     # Premium is back. A feed item that arrived while lapsed is skipped (0222).
-    run.status = (
-        FeedItemRun.Status.FAILED if run.migration_id else FeedItemRun.Status.SKIPPED
+    _settle(
+        run,
+        claim,
+        FeedItemRun.Status.FAILED if run.migration_id else FeedItemRun.Status.SKIPPED,
+        PREMIUM_LAPSED,
     )
-    run.error = PREMIUM_LAPSED
-    run.save(update_fields=["status", "error"])
     return True
 
 
-def map_run(run_id: int) -> None:
+def map_run(run_id: int) -> None:  # noqa: PLR0911
+    """Map a ``detected`` run and queue its publish. A late or repeated message for a
+    run that has moved on does nothing."""
+    claim = claim_mapping(run_id)
+    if claim is None:
+        return
     run = (
         FeedItemRun.objects.select_related("pipeline", "migration")
         .filter(pk=run_id)
         .first()
     )
     if run is None:
-        # Created in the moment before its pipeline was deleted (0158).
+        # Its pipeline was deleted in this moment (0158).
         return
-    if _skip_if_other_chain(run):
+    if _skip_if_other_chain(run, claim):
         return
     # Before premium or the map: a try that landed is sealed whatever they say now.
     key_was_used = run.nonce_from_block is not None
-    if _settle_nonce_key(run):
+    if _settle_nonce_key(run, claim):
         return
     pipeline = run.pipeline
-    if _skip_premium_lapsed(run):
+    if _skip_premium_lapsed(run, claim):
         return
     if run.migration_id:
-        _map_republish_run(run)
+        _map_republish_run(run, claim)
         return
     if key_was_used and not item_matches_when(pipeline.publish_when, run.raw_item):
         # retry_run left this check to us for a run that had published (see there).
-        run.status = FeedItemRun.Status.SKIPPED
-        run.error = "This item no longer passes When."
-        run.save(update_fields=["status", "error"])
+        _settle(run, claim, FeedItemRun.Status.SKIPPED, NO_LONGER_PASSES_WHEN)
         return
-    _map_and_queue(run)
+    _map_and_queue(run, claim)
 
 
-def _map_republish_run(run: FeedItemRun) -> None:
+def _map_republish_run(run: FeedItemRun, claim: Claim) -> None:
     """A Re-publish's post at its turn: read the page now, then map it as a feed item.
 
     No When check: Inspect applied it, and an edit after approval changes nothing
@@ -1578,30 +1713,39 @@ def _map_republish_run(run: FeedItemRun) -> None:
     migration = run.migration
     assert migration is not None
     if migration.status == Migration.Status.CANCELLED:
-        _settle(run, FeedItemRun.Status.SKIPPED, runs.CANCELLED)
+        _settle(run, claim, FeedItemRun.Status.SKIPPED, runs.CANCELLED)
         return
     candidate = runs.candidate_for(run)
     if candidate is None:
-        _settle(run, FeedItemRun.Status.FAILED, runs.NO_CANDIDATE)
+        _settle(run, claim, FeedItemRun.Status.FAILED, runs.NO_CANDIDATE)
         return
     try:
         raw, prefetched = runs.read_page(candidate)
     except ExtractFailedError as exc:
-        _settle(run, FeedItemRun.Status.FAILED, exc.sentence)
+        _settle(run, claim, FeedItemRun.Status.FAILED, exc.sentence)
         return
     except HostBusyError as exc:
-        if not runs.requeue_busy(run, exc):
+        if not runs.requeue_busy(run, exc, claim):
             site = site_label(migration.scope)
-            _settle(run, FeedItemRun.Status.FAILED, f"{site} kept asking us to wait.")
+            _settle(
+                run,
+                claim,
+                FeedItemRun.Status.FAILED,
+                f"{site} kept asking us to wait.",
+            )
         return
     except Exception:
         logger.exception("Re-publish run %s: reading the page failed", run.pk)
-        _settle(run, FeedItemRun.Status.FAILED, republish_error(migration, READ_FAILED))
+        _settle(
+            run,
+            claim,
+            FeedItemRun.Status.FAILED,
+            republish_error(migration, READ_FAILED),
+        )
         return
-    run.raw_item = raw
-    run.item_title = item_title_for(raw)
-    run.save(update_fields=["raw_item", "item_title"])
-    _map_and_queue(run, migration=migration, prefetched=prefetched)
+    if not claim.write(run, raw_item=raw, item_title=item_title_for(raw)):
+        return
+    _map_and_queue(run, claim, migration=migration, prefetched=prefetched)
 
 
 # A Re-publish run's author reads a sentence, never an exception's text; the log
@@ -1617,14 +1761,13 @@ def republish_error(migration: Migration, sentence: str) -> str:
     return sentence.format(site=site_label(migration.scope))
 
 
-def _settle(run: FeedItemRun, status: str, error: str) -> None:
-    run.status = status
-    run.error = error[:2000]
-    run.save(update_fields=["status", "error"])
+def _settle(run: FeedItemRun, claim: Claim, status: str, error: str) -> None:
+    claim.write(run, status=status, error=error[:2000])
 
 
 def _map_and_queue(
     run: FeedItemRun,
+    claim: Claim,
     *,
     migration: Migration | None = None,
     prefetched: dict[str, dict[str, Any]] | None = None,
@@ -1636,10 +1779,12 @@ def _map_and_queue(
         authors = item_author(pipeline, run.raw_item, mapping_document, migration)
         if authors.held:
             # Nothing is published under a name nobody chose; Assign releases it (0184).
-            run.status = FeedItemRun.Status.HELD
-            run.error = authors.held_sentence
-            run.held_author = authors.held_author
-            run.save(update_fields=["status", "error", "held_author"])
+            claim.write(
+                run,
+                status=FeedItemRun.Status.HELD,
+                error=authors.held_sentence,
+                held_author=authors.held_author,
+            )
             return
         bag = compose_property_bag(
             pipeline,
@@ -1647,62 +1792,78 @@ def _map_and_queue(
             migration=migration,
             prefetched=prefetched,
         )
-        run.property_bag = bag
+        sent_to = sent_publication(run)
+        if migration is None and sent_to:
+            bag["publication"] = sent_to
         missing = missing_required(bag, run.raw_item, mapping_document)
         if missing:
             # Never seal a half-filled post; Try again re-maps with the current map.
-            run.status = FeedItemRun.Status.HELD
-            run.error = held_sentence(missing, run.raw_item, mapping_document)
-            run.save(update_fields=["property_bag", "status", "error"])
+            claim.write(
+                run,
+                property_bag=bag,
+                status=FeedItemRun.Status.HELD,
+                error=held_sentence(missing, run.raw_item, mapping_document),
+            )
             return
-        run.status = FeedItemRun.Status.AWAITING_SIGNER
-        run.error = ""
-        run.queued_at = timezone.now()
-        run.save(update_fields=["property_bag", "status", "error", "queued_at"])
+        queued = claim.write(
+            run,
+            property_bag=bag,
+            status=FeedItemRun.Status.AWAITING_SIGNER,
+            error="",
+            queued_at=timezone.now(),
+        )
+        if not queued:
+            return
         from permapress_api.auto_publish.tasks import publish_feed_item  # noqa: PLC0415
 
         publish_feed_item.delay(run.id)
     except Exception as exc:
         logger.exception("map_run failed for run %s", run.pk)
-        run.status = FeedItemRun.Status.FAILED
-        run.error = (
+        _settle(
+            run,
+            claim,
+            FeedItemRun.Status.FAILED,
             republish_error(migration, MAP_FAILED)
             if migration is not None
-            else str(exc)[:2000]
+            else str(exc),
         )
-        run.save(update_fields=["status", "error"])
 
 
-def publish_run(run_id: int) -> None:
+def publish_run(run_id: int) -> bool:
     """Seal a mapped feed item with the wallet's automation session key.
 
     Runs on the one-at-a-time feed_publish queue (0248). Claims the run first, so a
-    run cancelled while queued is skipped.
+    run cancelled while queued is skipped: False, and the turn goes to the next.
     """
-    claimed = FeedItemRun.objects.filter(
-        pk=run_id,
-        status=FeedItemRun.Status.AWAITING_SIGNER,
-    ).update(status=FeedItemRun.Status.PUBLISHING, publishing_at=timezone.now())
-    if not claimed:
+    claim = claim_publish(run_id)
+    if claim is None:
+        return False
+    _publish_claimed(run_id, claim)
+    return True
+
+
+def _publish_claimed(run_id: int, claim: Claim) -> None:  # noqa: PLR0911
+    run = FeedItemRun.objects.select_related("pipeline").filter(pk=run_id).first()
+    if run is None:
         return
-    run = FeedItemRun.objects.select_related("pipeline").get(pk=run_id)
     if run.property_bag is None:
-        run.status = FeedItemRun.Status.FAILED
-        run.error = "Missing property bag"
-        run.save(update_fields=["status", "error"])
+        _settle(run, claim, FeedItemRun.Status.FAILED, "Missing property bag")
         return
 
-    if _skip_if_other_chain(run):
+    if _skip_if_other_chain(run, claim):
         return
     pipeline = run.pipeline
-    if _skip_premium_lapsed(run):
+    if _skip_premium_lapsed(run, claim):
         return
 
     grant = get_grant_for_wallet(pipeline.wallet_address)
     if not is_grant_active(grant):
-        run.status = FeedItemRun.Status.FAILED
-        run.error = "Publish automation grant missing or inactive"
-        run.save(update_fields=["status", "error"])
+        _settle(
+            run,
+            claim,
+            FeedItemRun.Status.FAILED,
+            "Publish automation grant missing or inactive",
+        )
         return
     assert grant is not None
 
@@ -1711,7 +1872,10 @@ def publish_run(run_id: int) -> None:
         # Twice at most: a key found spent by a landed revert moves to the next key,
         # which nothing has used.
         for _ in range(2):
-            from_block = _pin_nonce_key(run, grant.managed_address)
+            from_block = _pin_nonce_key(run, grant.managed_address, claim)
+            # Last thing before the send: a run settled meanwhile isn't sent.
+            if from_block is None or not claim.held():
+                return
             landed = publish_property_bag(
                 managed_address=grant.managed_address,
                 session_key=session_key,
@@ -1720,7 +1884,7 @@ def publish_run(run_id: int) -> None:
                 from_block=from_block,
                 executor_address=grant.executor_address,
             )
-            if _apply_landed(run, landed, from_publish=True):
+            if _apply_landed(run, landed, claim, from_publish=True):
                 return
         msg = "Two tries in a row reverted on chain."
         raise RuntimeError(msg)  # noqa: TRY301
@@ -1728,16 +1892,20 @@ def publish_run(run_id: int) -> None:
         # A timeout or an unknown outcome keeps the key and its block: the UserOp may
         # still land, and Try again asks the chain before it publishes.
         logger.exception("publish_run failed for run %s", run_id)
-        run.status = FeedItemRun.Status.FAILED
-        run.error = PUBLISH_FAILED if run.migration_id else str(exc)[:2000]
-        run.save(update_fields=["status", "error"])
+        _settle(
+            run,
+            claim,
+            FeedItemRun.Status.FAILED,
+            PUBLISH_FAILED if run.migration_id else str(exc),
+        )
 
 
-def _pin_nonce_key(run: FeedItemRun, sender: str) -> int:
+def _pin_nonce_key(run: FeedItemRun, sender: str, claim: Claim) -> int | None:
     """
     Save the block before the first publish under the run's key, and the sender it goes
     out from, before anything is sent: findPublishByNonceKey reads logs from that block,
-    and a timeout must not lose it. A Try again under the same key keeps both.
+    and a timeout must not lose it. A Try again under the same key keeps both. None
+    when the claim was lost while the block was read: nothing is saved or sent.
 
     A grant moved to another ManagedAccount starts the key over on the new sender; a
     UserOp still pending from the old one is not covered.
@@ -1745,10 +1913,8 @@ def _pin_nonce_key(run: FeedItemRun, sender: str) -> int:
     if run.nonce_from_block is not None and run.nonce_sender == sender:
         return run.nonce_from_block
     block = read_block()
-    run.nonce_from_block = block
-    run.nonce_sender = sender
-    run.save(update_fields=["nonce_from_block", "nonce_sender"])
-    return block
+    saved = claim.write(run, nonce_from_block=block, nonce_sender=sender)
+    return block if saved else None
 
 
 def publish_run_stub(run_id: int) -> None:

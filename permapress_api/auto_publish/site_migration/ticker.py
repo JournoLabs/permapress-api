@@ -25,15 +25,15 @@ from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.models import current_chain_id
 from permapress_api.auto_publish.notifications import schedule_republish_email
-from permapress_api.auto_publish.services import IN_FLIGHT_GRACE_SECONDS
+from permapress_api.auto_publish.run_claims import moved_recently
+from permapress_api.auto_publish.services import ITEM_KEY_MAX_LEN
 from permapress_api.auto_publish.services import item_key_for
 from permapress_api.auto_publish.services import item_title_for
-from permapress_api.auto_publish.services import moved_recently
 from permapress_api.auto_publish.services import turn_off_for_ended_subscription
 from permapress_api.auto_publish.site_migration.control import pause
 from permapress_api.auto_publish.site_migration.inspect import candidate_raw_item
 from permapress_api.auto_publish.site_migration.inspect import run_index
-from permapress_api.auto_publish.site_migration.runs import FEED_WAITING
+from permapress_api.auto_publish.site_migration.inspect import run_publication
 from permapress_api.auto_publish.site_migration.runs import feed_waiting
 from permapress_api.auto_publish.site_migration.urls import canonicalize
 from permapress_api.auto_publish.site_migration.urls import in_scope
@@ -44,8 +44,6 @@ if TYPE_CHECKING:
     from permapress_api.auto_publish.models import FeedPipeline
 
 logger = logging.getLogger(__name__)
-
-__all__ = ["IN_FLIGHT_GRACE_SECONDS", "tick"]
 
 MIGRATION_QUEUE_TASK_NAME = "feed-migration-queue"
 TICK_SECONDS = 30
@@ -62,31 +60,34 @@ REPUBLISH_ON_ITS_WAY = (
     Status.AWAITING_SIGNER,
     Status.PUBLISHING,
 )
-# Stages that attest nothing: a run a dead worker left here can fail and start clean.
-NOT_ATTESTING = (Status.DETECTED, Status.MAPPED)
-STALLED = (
-    "PermaPress stopped while publishing this post. Nothing was attested, so trying "
-    "again starts clean."
-)
 # A run in any other status holds its post: neither side starts a second run for it,
 # except a held or failed run of a cancelled Re-publish, which Try again refuses.
 NOT_HOLDING = (Status.SKIPPED, Status.TESTED)
-CANNOT_RETRY = Q(
-    migration__status=Migration.Status.CANCELLED,
-    status__in=(Status.HELD, Status.FAILED),
+# Unless what it sent may have landed or still land. That run keeps its post from every
+# other run, since theirs would go out under another nonce key; a landed revert clears
+# the block and frees it.
+NEVER_LANDED = Q(nonce_from_block=None, needs_check=False)
+GAVE_UP = NEVER_LANDED & (
+    Q(status__in=NOT_HOLDING)
+    | Q(
+        migration__status=Migration.Status.CANCELLED,
+        status__in=(Status.HELD, Status.FAILED),
+    )
 )
 
 
-def run_holds(run: FeedItemRun) -> bool:
-    """The run is sealed, on its way, or can still be tried again."""
-    if run.status in NOT_HOLDING:
-        return False
-    return not (
+def _wont_go_on(run: FeedItemRun) -> bool:
+    """Nothing publishes this run again: it was skipped, or its Re-publish cancelled."""
+    return run.status in NOT_HOLDING or (
         run.status in (Status.HELD, Status.FAILED)
-        and run.migration_id is not None
         and run.migration is not None
         and run.migration.status == Migration.Status.CANCELLED
     )
+
+
+def _can_take_over(run: FeedItemRun) -> bool:
+    """The post may go on as this run, under its key: map_run asks the chain first."""
+    return _wont_go_on(run) and not run.needs_check
 
 
 def queue_busy() -> bool:
@@ -102,13 +103,13 @@ def queue_busy() -> bool:
     return moved_recently(republishing).exists()
 
 
-def _holding_runs(migration: Migration) -> dict[str, FeedItemRun]:
+def _holding_runs(
+    migration: Migration,
+    besides: FeedItemRun | None = None,
+) -> dict[str, FeedItemRun]:
     """Canonical URL → a run that holds that post, on the wallet's pipelines."""
-    return run_index(
-        migration,
-        statuses=[s for s in Status.values if s not in NOT_HOLDING],
-        exclude=CANNOT_RETRY,
-    )
+    gave_up = GAVE_UP if besides is None else GAVE_UP | Q(pk=besides.pk)
+    return run_index(migration, statuses=Status.values, exclude=gave_up)
 
 
 def _mark_duplicate(candidate: MigrationCandidate, run: FeedItemRun) -> None:
@@ -116,6 +117,19 @@ def _mark_duplicate(candidate: MigrationCandidate, run: FeedItemRun) -> None:
     candidate.excluded_reason = Reason.DUPLICATE
     candidate.duplicate_of_run = run
     candidate.save(update_fields=["state", "excluded_reason", "duplicate_of_run"])
+
+
+def _run_key(migration: Migration, pipeline: FeedPipeline, key: str) -> str:
+    """The run's item_key: the post's own, unless the pipeline has a run under it for
+    another publication, from before the feed's changed. That run stays as it is."""
+    taken = (
+        FeedItemRun.objects.select_related("pipeline", "migration")
+        .filter(pipeline=pipeline, item_key=key)
+        .first()
+    )
+    if taken is None or run_publication(taken) == migration.publication_seed_uid:
+        return key
+    return f"{migration.publication_seed_uid}:{key}"[:ITEM_KEY_MAX_LEN]
 
 
 def start_candidate(
@@ -126,13 +140,21 @@ def start_candidate(
     pipeline = migration.pipeline
     if pipeline is None:
         return None
-    holder = _holding_runs(migration).get(candidate.canonical_url)
+    candidate.migration = migration
+    raw = candidate_raw_item(candidate)
+    key = _run_key(migration, pipeline, item_key_for(raw))
+    # The run this post would take over may hold it too, if its last try may have
+    # landed. Going on as that run is safe; any other holder still stops the post.
+    own = (
+        FeedItemRun.objects.select_related("migration")
+        .filter(pipeline=pipeline, item_key=key)
+        .first()
+    )
+    besides = own if own is not None and _can_take_over(own) else None
+    holder = _holding_runs(migration, besides).get(candidate.canonical_url)
     if holder is not None:
         _mark_duplicate(candidate, holder)
         return None
-    candidate.migration = migration
-    raw = candidate_raw_item(candidate)
-    key = item_key_for(raw)
     try:
         with transaction.atomic():
             run = FeedItemRun.objects.create(
@@ -152,7 +174,7 @@ def start_candidate(
         )
         if collided is None:
             return None
-        if run_holds(collided) or collided.needs_check:
+        if not _can_take_over(collided):
             _mark_duplicate(candidate, collided)
             return None
         # A run that will never seal (skipped, or its Re-publish cancelled) holds the
@@ -168,6 +190,8 @@ def start_candidate(
         run.error = ""
         run.held_author = ""
         run.property_bag = None
+        # Moved now: its last try may be long past.
+        run.queued_at = timezone.now()
         run.save(
             update_fields=[
                 "migration",
@@ -177,6 +201,7 @@ def start_candidate(
                 "error",
                 "held_author",
                 "property_bag",
+                "queued_at",
             ],
         )
     now = timezone.now()
@@ -207,13 +232,11 @@ def finish_if_done(migration: Migration) -> bool:
             return False
         if locked.candidates.filter(state=State.APPROVED).exists():
             return False
-        on_its_way = FeedItemRun.objects.filter(migration=locked)
-        # A run before the publish that a dead worker left stops holding it open; one
-        # that may have sealed holds it until 0263's check settles it.
-        if (
-            moved_recently(on_its_way.filter(status__in=NOT_ATTESTING)).exists()
-            or on_its_way.filter(status__in=FEED_WAITING).exists()
-        ):
+        # One a dead worker left counts too, until the sweep settles it (run_sweep).
+        if FeedItemRun.objects.filter(
+            migration=locked,
+            status__in=REPUBLISH_ON_ITS_WAY,
+        ).exists():
             return False
         locked.status = Migration.Status.DONE
         locked.finished_at = timezone.now()
@@ -222,18 +245,6 @@ def finish_if_done(migration: Migration) -> bool:
         migration.status = locked.status
         migration.finished_at = locked.finished_at
         return True
-
-
-def settle_stalled(migration: Migration) -> int:
-    """Fail the Re-publish's runs a dead worker left before the publish.
-
-    Only ``detected`` and ``mapped``: they attest nothing, so Try again starts clean.
-    A run past the window in ``awaiting_signer`` or ``publishing`` may have sealed and
-    is left to 0263's check. The count failed.
-    """
-    runs = FeedItemRun.objects.filter(migration=migration, status__in=NOT_ATTESTING)
-    fresh = moved_recently(runs).values("pk")
-    return runs.exclude(pk__in=fresh).update(status=Status.FAILED, error=STALLED)
 
 
 def _may_start(migration: Migration) -> bool:
@@ -321,25 +332,36 @@ def _tick() -> int | None:
         return None
     finally:
         for migration in running.all():
-            settle_stalled(migration)
             finish_if_done(migration)
 
 
-def migrated_urls(pipeline: FeedPipeline) -> list[tuple[str, set[str]]]:
-    """Each Re-publish's scope and the posts a run of it holds, for the feed's poll."""
+def migrated_urls(
+    pipeline: FeedPipeline,
+    *,
+    through_others: bool = False,
+) -> list[tuple[str, set[str]]]:
+    """Each Re-publish's scope and the posts a run of it holds, for the feed's poll.
+
+    Those for the feed's publication, and those through this pipeline whatever theirs:
+    changing the feed's publication doesn't publish its Re-publish's posts again.
+    ``through_others`` leaves the latter out: what remains is what the poll no longer
+    matches once the feed's publication changes.
+    """
     out = []
     migrations = Migration.objects.filter(
+        Q(pipeline=pipeline) | Q(publication_seed_uid=pipeline.publication_seed_uid),
         wallet_address=pipeline.wallet_address,
         chain_id=pipeline.chain_id,
-        publication_seed_uid=pipeline.publication_seed_uid,
     )
+    if through_others:
+        migrations = migrations.exclude(pipeline=pipeline)
     for migration in migrations:
-        holding = migration.candidates.filter(run__isnull=False).exclude(
-            run__status__in=NOT_HOLDING,
+        holding = FeedItemRun.objects.filter(
+            migration_candidate__migration=migration,
+        ).exclude(GAVE_UP)
+        urls = set(
+            holding.values_list("migration_candidate__canonical_url", flat=True),
         )
-        if migration.status == Migration.Status.CANCELLED:
-            holding = holding.exclude(run__status__in=(Status.HELD, Status.FAILED))
-        urls = set(holding.values_list("canonical_url", flat=True))
         if urls:
             out.append((migration.scope, urls))
     return out

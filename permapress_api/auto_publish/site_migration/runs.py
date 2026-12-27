@@ -4,6 +4,7 @@ again, and a busy site waited on."""
 from __future__ import annotations
 
 import math
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -13,11 +14,13 @@ from django.utils import timezone
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
-from permapress_api.auto_publish.services import moved_recently
+from permapress_api.auto_publish.run_claims import moved_recently
 from permapress_api.auto_publish.site_migration.extract import migration_raw_item
+from permapress_api.auto_publish.site_migration.fetching import RETRY_AFTER_CAP_S
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 if TYPE_CHECKING:
+    from permapress_api.auto_publish.run_claims import Claim
     from permapress_api.auto_publish.site_migration.fetching import HostBusyError
 
 BUSY_TRIES = 3
@@ -66,18 +69,29 @@ def read_page(
     return migration_raw_item(candidate, Fetcher())
 
 
-def requeue_busy(run: FeedItemRun, exc: HostBusyError) -> bool:
-    """Map the run again once the site's turn comes, at most three times a run."""
+def requeue_busy(run: FeedItemRun, exc: HostBusyError, claim: Claim) -> bool:
+    """Map the run again once the site's turn comes, at most three times a run.
+
+    False when it has waited three times. A run another process settled meanwhile
+    isn't queued, and needs nothing more from this worker.
+    """
     key = busy_key(run.pk)
     cache.add(key, 0, timeout=BUSY_CACHE_S)
     tries = cache.incr(key)
     if tries > BUSY_TRIES:
         return False
-    # Moved now: the ticker doesn't fail it as stalled while it waits for its turn.
-    type(run).objects.filter(pk=run.pk).update(queued_at=timezone.now())
+    wait = min(math.ceil(exc.retry_in), RETRY_AFTER_CAP_S)
+    # Dated when it is due, so it isn't taken for stranded while it waits.
+    waiting = claim.write(
+        run,
+        status=FeedItemRun.Status.DETECTED,
+        queued_at=timezone.now() + timedelta(seconds=wait),
+    )
+    if not waiting:
+        return True
     from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
 
-    map_feed_item.apply_async((run.pk,), countdown=math.ceil(exc.retry_in))
+    map_feed_item.apply_async((run.pk,), countdown=wait)
     return True
 
 

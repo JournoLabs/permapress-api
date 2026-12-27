@@ -199,7 +199,7 @@ Set billing env in `.envs/.local/.django` / `.envs/.production/.django`:
 `STRIPE_PRICE_ID`, `BILLING_CORS_ORIGINS`. Production also needs `STRIPE_WEBHOOK_SECRET`
 (Dashboard endpoint). Locally the `stripe-listen` sidecar (on in `just up`) beats pasting ephemeral `whsec_…` values.
 `STRIPE_HANDLE_PRICE_ID` is the one-time Price of a handle (permapress 0303), bought in Checkout's
-payment mode by any signed-in wallet. Unset, handles can't be bought and only Premium's included claim
+payment mode by any signed-in wallet. Unset or not a `price_` id, handles can't be bought and only Premium's included claim
 is offered. The webhook endpoint needs the two `charge.*` events above as well as the three
 subscription ones.
 

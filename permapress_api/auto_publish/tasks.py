@@ -22,6 +22,8 @@ from permapress_api.auto_publish.constants import PUBLISH_TASK_SOFT_LIMIT
 from permapress_api.auto_publish.key_removal import reopen_if_reinstalled
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import SessionKeyRemoval
+from permapress_api.auto_publish.run_sweep import next_queued
+from permapress_api.auto_publish.run_sweep import sweep
 from permapress_api.auto_publish.services import FEED_TOO_SLOW_ERROR
 from permapress_api.auto_publish.services import _note_poll
 from permapress_api.auto_publish.services import _skip_without_premium
@@ -32,6 +34,7 @@ from permapress_api.auto_publish.services import poll_pipeline
 from permapress_api.auto_publish.services import poll_spread_seconds
 from permapress_api.auto_publish.services import premium_ended_email_context
 from permapress_api.auto_publish.services import publish_run
+from permapress_api.auto_publish.services import settle_stranded_publish
 from permapress_api.billing.services import customer_email
 from permapress_api.chain_rpc import ChainUnavailableError
 from permapress_api.features import feature_on
@@ -105,8 +108,14 @@ def map_feed_item(run_id: int) -> None:
     time_limit=PUBLISH_TASK_HARD_LIMIT,
 )
 def publish_feed_item(run_id: int) -> None:
-    """Seal mapped feed item via Seed publish automation session key."""
-    publish_run(run_id)
+    """
+    One turn at publishing, for the post that has waited longest, whichever run the
+    message names. So a message a dead worker lost costs no post its place: the next one
+    publishes it. A run cancelled after the pick gives its turn to the next.
+    """
+    while (run := next_queued(timezone.now())) is not None:
+        if publish_run(run.pk):
+            return
 
 
 # On the feed_publish queue with publish_feed_item, so the sidecar never builds a bag
@@ -126,6 +135,21 @@ def feed_migration_queue() -> int | None:
     from permapress_api.auto_publish.site_migration import ticker  # noqa: PLC0415
 
     return ticker.tick()
+
+
+@shared_task(soft_time_limit=45, time_limit=60)
+def settle_publishing_run(run_id: int) -> None:
+    """Ask the chain what became of a publish whose worker died. Never publishes."""
+    settle_stranded_publish(run_id)
+
+
+@shared_task()
+def sweep_stalled_runs() -> dict[str, int]:
+    """
+    Periodic (django-celery-beat, every minute): settle the runs a dead worker left, or
+    queue them again. Returns how many of each.
+    """
+    return sweep(timezone.now())
 
 
 @shared_task()

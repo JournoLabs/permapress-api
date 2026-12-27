@@ -8,9 +8,7 @@ from pathlib import Path
 
 import pytest
 
-BASH = shutil.which("bash")
-pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
-
+BASH = shutil.which("bash") or "bash"
 MAIN_GUARD = Path(__file__).resolve().parent.parent / "scripts" / "main-guard"
 BEFORE = "a" * 40
 AFTER = "b" * 40

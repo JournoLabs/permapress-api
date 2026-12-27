@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from typing import TYPE_CHECKING
+from typing import cast
 from unittest import mock
 
 import pytest
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.models import SupportAccess
@@ -22,13 +27,19 @@ from permapress_api.auto_publish.services import release_held_author
 from permapress_api.auto_publish.services import retry_run
 from permapress_api.auto_publish.site_migration import runs
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
+from permapress_api.auto_publish.site_migration.trial import test_candidate as run_test
 from permapress_api.auto_publish.support import sign_support_token
+from permapress_api.auto_publish.tests.conftest import MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
+from permapress_api.auto_publish.tests.conftest import OTHER_MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.fake_site import FakeFetcher
 from permapress_api.auto_publish.tests.fake_site import Page
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
 from permapress_api.users.tests.factories import UserFactory
+
+if TYPE_CHECKING:
+    from permapress_api.auto_publish.site_migration.fetching import Fetcher
 
 pytestmark = pytest.mark.django_db
 
@@ -187,6 +198,40 @@ def test_a_busy_host_requeues_three_times_then_fails(m):
     run.refresh_from_db()
     assert run.status == Status.FAILED
     assert run.error == "ghost.test kept asking us to wait."
+
+
+def test_a_run_waiting_on_a_busy_host_is_dated_when_it_is_due(m):
+    run = run_for(m)
+    busy = FakeFetcher(fail_on={POST_1: HostBusyError("ghost.test", 200)})
+    before = timezone.now()
+    with (
+        mock.patch.object(runs, "Fetcher", return_value=busy),
+        mock.patch(f"{REMAP}.apply_async"),
+    ):
+        map_run(run.pk)
+    run.refresh_from_db()
+    assert run.status == Status.DETECTED
+    assert run.queued_at >= before + timedelta(seconds=200)
+    mapped(run, site())
+    assert run.status == Status.AWAITING_SIGNER
+
+
+def test_a_run_settled_while_its_host_was_busy_is_not_queued(m):
+    run = run_for(m)
+
+    def settled(*_a, **_k):
+        FeedItemRun.objects.filter(pk=run.pk).update(status=Status.FAILED, error="x")
+        host = "ghost.test"
+        raise HostBusyError(host, 5)
+
+    with (
+        mock.patch.object(runs, "read_page", side_effect=settled),
+        mock.patch(f"{REMAP}.apply_async") as again,
+    ):
+        map_run(run.pk)
+    again.assert_not_called()
+    run.refresh_from_db()
+    assert (run.status, run.error) == (Status.FAILED, "x")
 
 
 def test_a_cancelled_republishs_run_is_skipped(m):
@@ -407,3 +452,89 @@ def test_a_premium_lapse_at_mapping_fails_a_republish_run(m, premium):
     premium.save()
     mapped(run, site())
     assert run.status == Status.FAILED
+
+
+# --- a Re-publish's posts go to the publication it was signed for (0320) -------------
+
+
+def mapped_publication(run) -> str:
+    assert run.property_bag is not None
+    return run.property_bag["publication"]
+
+
+def end_and_change_publication(m, state=Migration.Status.DONE):
+    """The Re-publish ends, then the owner gives the feed another publication."""
+    Migration.objects.filter(pk=m.pk).update(status=state)
+    FeedPipeline.objects.filter(pk=m.pipeline_id).update(
+        publication_seed_uid=OTHER_MIGRATION_PUBLICATION,
+    )
+    m.refresh_from_db()
+
+
+@pytest.mark.parametrize("state", [Status.HELD, Status.FAILED])
+def test_try_again_after_the_feed_changed_keeps_the_signed_publication(m, state):
+    run = run_for(m, status=state)
+    end_and_change_publication(m)
+    run.refresh_from_db()
+    with mock.patch(f"{REMAP}.delay"):
+        retry_run(run)
+    mapped(run, site())
+    assert run.status == Status.AWAITING_SIGNER, run.error
+    assert mapped_publication(run) == MIGRATION_PUBLICATION
+
+
+def test_release_after_the_feed_changed_keeps_the_signed_publication(m):
+    run = run_for(m, status=Status.HELD, held_author="Grace Hopper")
+    end_and_change_publication(m)
+    with mock.patch(f"{REMAP}.delay"):
+        assert release_held_author(m.pipeline, "Grace Hopper") == [run]
+    mapped(run, site())
+    assert mapped_publication(run) == MIGRATION_PUBLICATION
+
+
+def test_a_detected_run_of_a_cancelled_republish_publishes_nowhere(m):
+    run = run_for(m)
+    end_and_change_publication(m, Migration.Status.CANCELLED)
+    queue = mapped(run, site())
+    assert run.status == Status.SKIPPED
+    assert run.property_bag is None
+    queue.assert_not_called()
+
+
+def test_a_cancel_and_change_while_the_page_is_read_keep_the_signed_publication(m):
+    run = run_for(m)
+    fetcher = site()
+    read = fetcher.extract
+
+    def cancelled_meanwhile(*args, **kwargs):
+        end_and_change_publication(m, Migration.Status.CANCELLED)
+        return read(*args, **kwargs)
+
+    with mock.patch.object(fetcher, "extract", side_effect=cancelled_meanwhile):
+        mapped(run, fetcher)
+    assert run.status == Status.AWAITING_SIGNER, run.error
+    assert mapped_publication(run) == MIGRATION_PUBLICATION
+
+
+def test_a_run_test_shows_the_signed_publication(m):
+    end_and_change_publication(m)
+    post = m.candidates.get(canonical_url="https://ghost.test/post-1")
+    _run, bag, _missing = run_test(m, post, cast("Fetcher", site()))
+    assert bag is not None
+    assert bag["publication"] == MIGRATION_PUBLICATION
+
+
+def test_a_feed_run_goes_to_the_feeds_current_publication(m):
+    end_and_change_publication(m)
+    run = FeedItemRun.objects.create(
+        pipeline=m.pipeline,
+        item_key="feed-1",
+        raw_item={
+            "title": "T",
+            "content:encoded": BODY,
+            "link": "https://ghost.test/t/",
+        },
+    )
+    mapped(run, site())
+    assert run.status == Status.AWAITING_SIGNER, run.error
+    assert mapped_publication(run) == OTHER_MIGRATION_PUBLICATION

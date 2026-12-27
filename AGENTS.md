@@ -84,7 +84,7 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `GET` | `/api/beta/status` | Bearer beta JWT (`typ: beta`) |
 | `GET` | `/api/auto-publish/pipelines` | Bearer JWT or support token (0219) — list pipelines for wallet |
 | `POST` | `/api/auto-publish/pipelines` | Bearer JWT or support token (0219) + premium — create (body includes `publicationSeedUid`, optional `publicationName` for email). With `createKey`, a repeat from the same wallet returns the pipeline that key made, 200 instead of 201, changing nothing and reading no baseline. The body is ignored, so the client `PUT`s it when it may have changed. Same feed and publication under another key is a new pipeline ([0128](../permapress/docs/imprint/decisions/0128-pipeline-id-is-django.md)). `feedUrl` may be `""` while the pipeline is off, for a site with no feed; a missing `feedUrl` is 400. `enabled` is `true` or `false`, off when absent, here and on `PUT`; anything else is 400 |
-| `GET`/`PUT` | `/api/auto-publish/pipelines/:id` | Bearer JWT or support token (0219), + premium on PUT — read / update by Django id |
+| `GET`/`PUT` | `/api/auto-publish/pipelines/:id` | Bearer JWT or support token (0219), + premium on PUT — read / update by Django id. PUT answers 409 `{ error }`, saving nothing, when `publicationSeedUid` names another publication while a Re-publish that isn't done, cancelled or failed uses the feed; the same uid, or none, saves. Support turning off a feed that is on never gets this 409, since the rest of its body is ignored |
 | `DELETE` | `/api/auto-publish/pipelines/:id` | Bearer JWT (owner only; a support token is refused), no premium — removes the pipeline and its runs; published posts stay ([0158](../permapress/docs/imprint/decisions/0158-delete-auto-publish-is-a-delayed-commit.md)). 204, or 409 `{ error }` while a run is in flight ([0263](../permapress/docs/imprint/decisions/0263-a-run-past-its-time-does-not-block-delete.md)) or a Re-publish that isn't done, cancelled or failed uses the feed |
 | `GET` | `/api/auto-publish/pipelines/:id/runs` | Bearer JWT or support token (0219) |
 | `POST` | `/api/auto-publish/pipelines/:id/runs/:runId/retry` | Bearer JWT or support token (0250) + premium — re-map a `held` / `failed` item with the current map and When; keeps `item_key`. 409 for a run that isn't `held` or `failed` (a stalled Re-publish run may go) or that has `needs_check`, and while off (`enabled` false). A Re-publish run answers to its Re-publish instead of `enabled` and When: 409 while that is paused or once cancelled, and 403 `support_republish` to support |
@@ -113,7 +113,7 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `GET` | `/api/migrations/:id/sample?index=` | Bearer JWT + premium — `{ rawItem, candidateId, index, count }`: the `index`-th (default 0, clamped to the last) inspected, approved or queued post, newest first with undated last, read as a feed item through the host's turn, for Setup when the pipeline has no feed. Cached per post for 10 minutes. A page that can't be read answers its Inspect fields without `content:encoded`. 409 before Inspect has finished, 404 with no such post, 503 while the host asks us to wait, can't be reached or takes more than 25 s to read, caching nothing |
 | `GET` | `/api/migrations/:id/tests` | Bearer JWT, no premium — `{ tests }`, newest first: each `run`, its `candidateId` and `sinceMapChange` |
 | `GET` | `/api/migrations/:id/approval` | Bearer JWT + premium — the batch the wallet would sign now: `count`, `listHash`, `candidateIds`, `canonicalUrls`, `heldNames` (`[{ name, count }]`), `standInNames` (always empty for now), `message` (the text to `personal_sign`), `issuedAt`, `testedSinceMapChange`, `limits` and `blockers` (`paused`, `nothing_selected`, `needs_test`, `over_limit`, `grant_inactive`) |
-| `POST` | `/api/migrations/:id/approve` | Bearer JWT + premium — `{ expectedCount, listHash, message, signature }`, the batch as `…/approval` gave it, signed by the wallet. 400 `bad_request` for a missing or mistyped field. Checks the signature first (400 `bad_message` without its `Issued:` time, 400 `bad_signature`, 403 `wrong_signer`, 409 `signature_expired` past 30 minutes), then the link-back again (409 `link_gone`, 503 `link_unchecked` when the site can't be read or its address is refused), then the batch (409 `paused` while paused, 409 `not_ready` before Inspect has finished or once cancelled or failed, 409 `list_changed` with `count`, `listHash`, `added` and `removed`, or a blocker's code). 201 `{ approval, migration }`; the same batch again is 200 |
+| `POST` | `/api/migrations/:id/approve` | Bearer JWT + premium — `{ expectedCount, listHash, message, signature }`, the batch as `…/approval` gave it, signed by the wallet. 400 `bad_request` for a missing or mistyped field. Checks the signature first (400 `bad_message` without its `Issued:` time, 400 `bad_signature`, 403 `wrong_signer`, 409 `signature_expired` past 30 minutes), then the link-back again (409 `link_gone`, 503 `link_unchecked` when the site can't be read or its address is refused), then the batch (409 `paused` while paused, 409 `not_ready` before Inspect has finished or once cancelled or failed, 409 `publication_changed` when the pipeline now has another publication, 409 `list_changed` with `count`, `listHash`, `added` and `removed`, or a blocker's code). 201 `{ approval, migration }`; the same batch again is 200 |
 | `POST` | `/api/migrations/:id/pause`, `…/resume` | Bearer JWT + premium — pause a running Re-publish (the post publishing finishes), else 409 `not_running`; resume a paused one, else 409 `not_paused`, 409 `needs_test` when the map changed since the pause and `grant_inactive` without an active key |
 | `POST` | `/api/migrations/:id/cancel` | Bearer JWT, no premium — stop it for good, so a lapsed owner can; 409 `ended` once done, cancelled or failed |
 | `GET`/`PUT` | `/api/auto-publish/support-access` | Bearer JWT (owner only; a support token is refused) — the owner's support access switches `{ enabled, canCreate, canTurnOn }`; 404 for a wallet that was never Premium ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md)) |
@@ -186,7 +186,10 @@ key, which the proxy adds to upload requests.
   ([0149](../permapress/docs/imprint/decisions/0149-off-means-missed.md)). Off → on (and a new
   feed URL while on) stores every current `item_key` in `baseline_item_keys`, regardless of
   When; poll skips them. Items that arrive while off are missed. If the feed can't be read,
-  Turn on is refused (502) and the pipeline stays off.
+  Turn on is refused (502) and the pipeline stays off. A new publication while on, same feed URL,
+  adds only the items a Re-publish of the old publication through another feed holds, so they
+  aren't published again; the feed is read only when there is such a Re-publish, and one that
+  can't be read refuses the save (502).
 - **Each feed is polled in its own task.** Every 10 minutes beat's `poll_all_feed_pipelines`
   queues a `poll_feed_pipeline` per enabled feed on this chain, least recently polled first,
   spread over 90% of the interval; a task still queued at the next cycle expires. Each task
@@ -218,13 +221,22 @@ key, which the proxy adds to upload requests.
   `unpaid`, `incomplete_expired`) the Stripe webhook turns every pipeline the wallet has on, on
   this chain, off (`off_reason = premium_ended`), and the poll does the same in case the webhook
   was missed. The owner gets one `premium-ended` email naming up to five feeds, at the Stripe
-  customer's address. Nothing turns back on by itself
+  customer's address. Deleting the wallet's Stripe customer ends Premium the same way,
+  unless another of its customers pays; the owner gets no email, since the address goes with the
+  customer. Nothing turns back on by itself
   ([0222](../permapress/docs/imprint/decisions/0222-premium-ending-turns-auto-publish-off.md)).
 - **One publish at a time** ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)).
   `publish_feed_item` is routed to the `feed_publish` queue (`CELERY_TASK_ROUTES`), which only
   `celerypublishworker` consumes, with `-c 1 --prefetch-multiplier=1`. `awaiting_signer` means
-  queued (`queued_at` is its place in line); `publish_run` claims the run as `publishing`, and
-  stamps `publishing_at`, with a conditional update, so a run cancelled while queued is skipped. The only other
+  queued (`queued_at` is its place in line). A `publish_feed_item` message is a turn, whichever run
+  it names: it publishes the oldest run queued in the last 24 hours (`run_sweep.next_queued`), so a
+  lost message costs no post its place. `publish_run` claims the run as `publishing`, and
+  stamps `publishing_at`, with a conditional update, so a run cancelled while queued is skipped.
+  `map_run` claims a `detected` run as `mapped`, which means a worker is mapping it, and stamps
+  `queued_at`. Every status a worker writes after that goes through its `Claim` (`run_claims.py`),
+  which writes nothing once the run has moved on; never save a run's status past it. A seal is
+  recorded whatever the claim says. A request sends `map_feed_item` through
+  `services.queue_mapping`, after its commit: a worker that gets it sooner claims nothing. The only other
   task on that queue is `anchor_feed_item` (below); never route another to it, and don't raise its concurrency:
   parallel publishes share one managed account.
 - **Try again lands once** (Seed 0.8.1 host nonce key). Every publish of a run, the first
@@ -234,8 +246,24 @@ key, which the proxy adds to upload requests.
   feed-publish `/lookup` what landed, in `map_run` before mapping: nothing → publish under the
   same key; a seal → `sealed` with its Seed uid; a landed revert → `publish_try + 1`, new key, new
   block. A timeout or an unknown outcome never raises the try. `/publish` answers a spent key the
-  same way. A landing Django can't match (several Posts, or none) sets `needs_check`, and Try again
-  is refused until a person edits the run in the admin.
+  same way. A feed item sent under its key stays with the publication it was sent to, Try again
+  included, when the feed's publication changes after; a landed revert frees it for the feed's
+  current one. A landing Django can't match (several Posts, or none) sets `needs_check`, and Try again
+  is refused until a person edits the run in the admin. A publish whose worker died is asked about
+  the same way without Try again (below).
+- **A run whose worker died is settled by the sweep** (`run_sweep.py`; beat runs
+  `sweep_stalled_runs` every minute, `setup_run_sweep_schedule`). A run is stranded once it hasn't
+  moved for the publish timeout plus 120 s (`run_claims.stranded`; Delete uses the same window).
+  The sweep never publishes. A `detected` run, which no worker started, is mapped again for up to
+  24 hours, while its feed is on or its Re-publish is running or done; otherwise it fails. A
+  `mapped` run fails, and only Try again starts it over. For a `publishing` run the sweep queues
+  `settle_publishing_run`, on the default queue, which takes the run's claim and asks feed-publish
+  `/lookup` what landed: a seal → `sealed`, whatever the feed or Premium say now; anything else →
+  `failed`, with `publish_try` raised only by a landed revert; no block saved → nothing was sent, and
+  the chain isn't asked. An `awaiting_signer` run gets another message once nothing on the chain is
+  publishing; past the window with its feed off, its Re-publish not running or done, or after 24
+  hours, it goes to `held`. The sweep never clears `property_bag`,
+  `nonce_from_block` or `nonce_sender`, which say where an earlier try went.
 - **Each seal gets a preserved copy** ([0264](../permapress/docs/imprint/decisions/0264-a-preserved-copy-sits-beside-the-record.md)),
   behind the `preserved-copy` flag; runs sealed before it shipped get none. Where `_apply_landed` sets
   `sealed`, `anchors.mark_pending` sets `anchor_status = pending` and queues one `anchor_feed_item`;
@@ -282,16 +310,19 @@ key, which the proxy adds to upload requests.
   feed-ingest `/extract` (`archive`) and then publishes like any feed item. When the map leaves
   `importUrl` empty, the run sets it to the post's address, so the post cites its original page and
   a title whose `canonicalHome` is `source` points search engines there. A run that fails on an
-  unexpected error says a sentence, never the exception's text. Each tick first settles the runs a
-  dead worker left: a Re-publish run in `detected` or `mapped` that hasn't moved within
-  `moved_recently`'s window fails with *PermaPress stopped while publishing this post. Nothing was
-  attested, so trying again starts clean.*, and `finish_if_done` uses the same window, so the
-  Re-publish can finish. A run in `awaiting_signer` or `publishing` is left to 0263's check, since
-  it may have sealed. A post that a run of
+  unexpected error says a sentence, never the exception's text. A Re-publish stays running while any
+  of its runs is on its way; the sweep settles one a dead worker left. A post that a run of
   Auto-publish or another Re-publish holds for the publication (sealed, on its way, or held or
   failed and still open to Try again) is skipped as a duplicate; a run that will never seal
-  (skipped, or held or failed in a cancelled Re-publish) gives the post up to the next one. The
-  poll skips a feed item whose link or guid a Re-publish of that publication holds. A
+  (skipped, or held or failed in a cancelled Re-publish) gives the post up to the next one, unless
+  it has a saved block or `needs_check`: what it sent may still land, so it keeps its post until a
+  landed revert clears the block. The same feed's next Re-publish may take such a run over, because
+  it goes on under the same nonce key and asks the chain first, but not one with `needs_check`. The
+  poll skips a feed item whose link or guid a Re-publish of that publication, or on that pipeline,
+  holds. Every post of a Re-publish publishes to the publication the Re-publish was signed for
+  (`Migration.publication_seed_uid`), Try again included, even once the feed has another. Duplicate
+  matching goes by the publication each run went to or would go to (`run_publication`), so a new
+  Re-publish to the feed's new publication may publish posts the old one has, each as its own run. A
   Re-publish post caught by Premium lapsing fails rather than being skipped, so Try again
   publishes it once Premium is back. A map change
   pauses running Re-publishes on the pipeline; Premium ending pauses them and names them in its

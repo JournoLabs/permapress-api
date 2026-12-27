@@ -6,16 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = ROOT / "scripts" / "version"
-
-pytestmark = pytest.mark.skipif(
-    shutil.which("git") is None or shutil.which("bash") is None,
-    reason="needs git and bash",
-)
-
 
 GIT = shutil.which("git") or "git"
 

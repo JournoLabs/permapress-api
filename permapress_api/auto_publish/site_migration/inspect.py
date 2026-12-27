@@ -32,6 +32,7 @@ from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.publish_when import item_matches_when
 from permapress_api.auto_publish.services import item_author
 from permapress_api.auto_publish.services import pipeline_mapping_document
+from permapress_api.auto_publish.services import sent_publication
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import HostBusyError
 from permapress_api.auto_publish.site_migration.fetching import unreadable_reason
@@ -153,22 +154,45 @@ def _run_link(run: FeedItemRun, scope: str) -> str | None:
     return canonicalize(link, scope)
 
 
+def run_publication(run: FeedItemRun) -> str:
+    """The publication the run's post is on, or would publish to.
+
+    A Re-publish's run: the one it was signed for. A feed run already mapped to
+    publish, or whose publish went out and may have landed: the one in its bag, since
+    the feed's may have changed after. Any other maps again before it publishes, to
+    the feed's current one.
+    """
+    if run.migration is not None:
+        return run.migration.publication_seed_uid
+    bag = run.property_bag
+    if run.status in DUPLICATE_RUN_STATUSES and isinstance(bag, dict):
+        mapped_to = bag.get("publication")
+        if isinstance(mapped_to, str) and mapped_to:
+            return mapped_to
+    return sent_publication(run) or run.pipeline.publication_seed_uid
+
+
 def run_index(
     migration: Migration,
     statuses: Iterable[str] = DUPLICATE_RUN_STATUSES,
     exclude: Q | None = None,
 ) -> dict[str, FeedItemRun]:
     """Canonical URL → a run on the wallet's pipelines for this publication, chain."""
-    runs = FeedItemRun.objects.filter(
-        pipeline__wallet_address=migration.wallet_address,
-        pipeline__chain_id=migration.chain_id,
-        pipeline__publication_seed_uid=migration.publication_seed_uid,
-        status__in=list(statuses),
-    ).order_by("pk")
+    runs = (
+        FeedItemRun.objects.filter(
+            pipeline__wallet_address=migration.wallet_address,
+            pipeline__chain_id=migration.chain_id,
+            status__in=list(statuses),
+        )
+        .select_related("pipeline", "migration")
+        .order_by("pk")
+    )
     if exclude is not None:
         runs = runs.exclude(exclude)
     index: dict[str, FeedItemRun] = {}
     for run in runs.iterator():
+        if run_publication(run) != migration.publication_seed_uid:
+            continue
         link = _run_link(run, migration.scope)
         if link:
             index.setdefault(link, run)
