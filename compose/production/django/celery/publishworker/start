@@ -5,5 +5,7 @@ set -o pipefail
 set -o nounset
 
 
-# Auto-publish publishes one item at a time (0248): one process, one reserved task.
-exec celery -A config.celery_app worker -l INFO -Q feed_publish -c 1 --prefetch-multiplier=1 -n feed_publish@%h
+# Auto-publish publishes for several accounts at once, never twice at once from one.
+# The turn table (auto_publish/turns.py) sets the rules, not the process count.
+# PUBLISH_TURNS=1 publishes one at a time.
+exec celery -A config.celery_app worker -l INFO -Q feed_publish -c "${PUBLISH_TURNS:-3}" --prefetch-multiplier=1 -n feed_publish@%h

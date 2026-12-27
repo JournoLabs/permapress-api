@@ -37,6 +37,8 @@ class ItemAssessment:
     reason: str = ""
     field: str = ""
     held_author: str = ""
+    # Names it would publish a stand-in for first (0251).
+    new_stand_ins: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
     unmet: tuple[int, ...] = ()
     bag: dict[str, Any] | None = None
@@ -104,7 +106,7 @@ def assess_item(  # noqa: PLR0913
             missing=tuple(missing),
             bag=bag,
         )
-    return ItemAssessment("publish", bag=bag)
+    return ItemAssessment("publish", new_stand_ins=tuple(authors.mint), bag=bag)
 
 
 def assess_feed_item(

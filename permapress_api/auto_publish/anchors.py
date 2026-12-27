@@ -24,10 +24,13 @@ from permapress_api.auto_publish.grants import session_key_for_publish
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import current_chain_id
 from permapress_api.auto_publish.publish_client import anchor_publish
+from permapress_api.auto_publish.turns import first_free
 from permapress_api.features import feature_on
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
+
+    from permapress_api.auto_publish.turns import Busy
 
 logger = logging.getLogger(__name__)
 
@@ -94,17 +97,22 @@ def claim(run_id: int, now: datetime) -> bool:
     )
 
 
-def due_run_ids(now: datetime, limit: int = ANCHOR_SWEEP_BATCH) -> list[int]:
+def _due(now: datetime) -> QuerySet[FeedItemRun]:
     """Pending runs on this chain that are due, longest overdue first."""
-    return list(
-        FeedItemRun.objects.filter(
-            anchor_status=Status.PENDING,
-            anchor_next_at__lte=now,
-            pipeline__chain_id=current_chain_id(),
-        )
-        .order_by("anchor_next_at", "pk")
-        .values_list("pk", flat=True)[:limit],
-    )
+    return FeedItemRun.objects.filter(
+        anchor_status=Status.PENDING,
+        anchor_next_at__lte=now,
+        pipeline__chain_id=current_chain_id(),
+    ).order_by("anchor_next_at", "pk")
+
+
+def due_run_ids(now: datetime, limit: int = ANCHOR_SWEEP_BATCH) -> list[int]:
+    return list(_due(now).values_list("pk", flat=True)[:limit])
+
+
+def next_due(now: datetime, busy: Busy) -> FeedItemRun | None:
+    """The run whose preserved copy goes next: the longest overdue that may start."""
+    return first_free(_due(now).select_related("pipeline"), busy)
 
 
 def requeue(runs: QuerySet[FeedItemRun]) -> int:
@@ -170,10 +178,14 @@ def _retry(
     run.save(update_fields=_FIELDS)
 
 
-def anchor_run(run_id: int) -> None:  # noqa: PLR0911
+def anchor_run(run_id: int) -> None:
     """One try at a run's anchor, if it is due and nobody else has claimed it."""
-    if not claim(run_id, timezone.now()):
-        return
+    if claim(run_id, timezone.now()):
+        anchor_claimed(run_id)
+
+
+def anchor_claimed(run_id: int) -> None:  # noqa: PLR0911
+    """One try at the anchor of a run this worker has claimed."""
     run = FeedItemRun.objects.select_related("pipeline").get(pk=run_id)
     if run.pipeline.chain_id != current_chain_id():
         # Queued under another chain's config: this server can't anchor it (0156).

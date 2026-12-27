@@ -16,26 +16,33 @@ from permapress_api.auto_publish.constants import POST_FEED_MAP_TARGETS
 SCHEMA_PATH = settings.BASE_DIR / "services" / "feed-publish" / "seedSchema.json"
 
 
-def _post_properties() -> dict[str, dict]:
+def _properties(model: str) -> dict[str, dict]:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     models = schema["models"]
-    post = (
-        next(m for m in models if m.get("name") == "Post")
+    found = (
+        next(m for m in models if m.get("name") == model)
         if isinstance(models, list)
-        else models["Post"]
+        else models[model]
     )
-    properties = post["properties"]
+    properties = found["properties"]
     if isinstance(properties, list):
         return {p["name"]: p for p in properties}
     return properties
 
 
 def test_every_map_target_is_a_post_property():
-    properties = _post_properties()
+    properties = _properties("Post")
     missing = [t["name"] for t in POST_FEED_MAP_TARGETS if t["name"] not in properties]
     assert missing == []
 
 
 def test_publication_is_a_post_property():
     # compose_property_bag sets it from the pipeline, not from the map.
-    assert "publication" in _post_properties()
+    assert "publication" in _properties("Post")
+
+
+def test_a_stand_ins_fields_are_identity_properties():
+    # stand_ins.py publishes these two (permapress 0246, 0251).
+    identity = _properties("Identity")
+    assert "displayName" in identity
+    assert identity["keptFor"]["ref"] == "Publication"

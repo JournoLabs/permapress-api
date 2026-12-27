@@ -19,11 +19,18 @@ import unicodedata
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
+from typing import TYPE_CHECKING
 from typing import Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 UNASSIGNED_HOLD = "hold"
 UNASSIGNED_AS_IDENTITY = "as_identity"
 UNASSIGNED_NAME_ONLY = "name_only"
+# Publish it under a new stand-in (0251). Not in UNASSIGNED_CHOICES, which a Re-publish
+# takes too: only a feed may choose it, where the stand-ins flag is on.
+UNASSIGNED_AS_STAND_IN = "as_stand_in"
 UNASSIGNED_CHOICES = (UNASSIGNED_HOLD, UNASSIGNED_AS_IDENTITY, UNASSIGNED_NAME_ONLY)
 
 # mapping's SEPARATOR_PATTERNS: ` and ` only with whitespace around it, so
@@ -47,6 +54,34 @@ def normalize_name(raw: str) -> str:
 def author_key(raw: str) -> str:
     """Two strings name the same person when this matches: NFC, spaces, any case."""
     return normalize_name(raw).casefold()
+
+
+def _fold(raw: str) -> str:
+    """mapping's `fold`, for resemblance only: `author_key` with the accents gone."""
+    decomposed = unicodedata.normalize("NFD", author_key(raw))
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _initial_of(short: list[str], full: list[str]) -> bool:
+    """`short` is an initial and the surname of `full`: J. Okafor, Jide Okafor."""
+    first = short[0].rstrip(".")
+    return (
+        len(short) >= 2  # noqa: PLR2004
+        and len(full) >= 2  # noqa: PLR2004
+        and len(first) == 1
+        and full[0].startswith(first)
+        and full[-1] == short[-1]
+    )
+
+
+def resembles(name: str, other: str) -> bool:
+    """0183's *Looks like*: the same name, or an initial and the same surname. Either
+    may be the short one, so neither mints a second stand-in for the other (0251)."""
+    a, b = _fold(name), _fold(other)
+    if a == b:
+        return True
+    parts, other_parts = a.split(" "), b.split(" ")
+    return _initial_of(parts, other_parts) or _initial_of(other_parts, parts)
 
 
 def authors_mapping(mapping_document: dict[str, Any]) -> dict[str, Any] | None:
@@ -140,7 +175,8 @@ class AuthorResolution:
     `refs` None leaves the bag's authors alone (no authors map, or no name on the
     item). An empty list means the post names no identity. `unmatched` lists the
     parts of a split name that have no entry, in the name's order (0245);
-    `held_author` is the one a held run waits on.
+    `held_author` is the one a held run waits on. `mint` lists the names that need a
+    stand-in before the post can go out (0251); `refs` leaves them out until then.
     """
 
     name: str = ""
@@ -150,6 +186,8 @@ class AuthorResolution:
     split: bool = False
     parts: list[str] = field(default_factory=list)
     unmatched: list[str] = field(default_factory=list)
+    mint: list[str] = field(default_factory=list)
+    looks_like: str = ""
 
     @property
     def held_author(self) -> str:
@@ -157,6 +195,8 @@ class AuthorResolution:
 
     @property
     def held_sentence(self) -> str:
+        if self.looks_like:
+            return f"{self.held_author} looks like {self.looks_like}. Say who wrote it."
         if self.split:
             return held_author_sentence(self.held_author, split_from=self.name)
         return held_author_sentence(self.name)
@@ -170,15 +210,30 @@ def _dedupe(refs: list[str]) -> list[str]:
     return out
 
 
-def resolve_item_author(  # noqa: PLR0911
+def _looks_like(
+    name: str,
+    entries: list[dict[str, Any]],
+    sent: Sequence[str],
+) -> str:
+    """The string `name` resembles on the authors list, or among the stand-ins already
+    `sent`, or "" (0251). A name sent before resembles no other: it has its own."""
+    listed = [e["value"] for e in entries]
+    if author_key(name) not in {author_key(other) for other in sent}:
+        listed += sent
+    return next((other for other in listed if resembles(name, other)), "")
+
+
+def resolve_item_author(  # noqa: PLR0911, PLR0913
     *,
     item_name: str,
     mapping_document: dict[str, Any],
     unassigned: str,
     unassigned_ref: str,
     unassigned_name: str,
+    sent: Sequence[str] = (),
 ) -> AuthorResolution:
     """`item_name` is the item's value for the authors source (services reads it).
+    `sent` names the pipeline's stand-ins that are published, or may be.
 
     The whole name's entry wins. Without one, an edge with `split` looks each part
     up on its own, and the pipeline's choice applies to the parts that miss (0245).
@@ -206,6 +261,17 @@ def resolve_item_author(  # noqa: PLR0911
             entries=entries,
             unassigned=unassigned,
             unassigned_ref=unassigned_ref,
+            sent=sent,
+        )
+    if unassigned == UNASSIGNED_AS_STAND_IN:
+        looks_like = _looks_like(name, entries, sent)
+        return AuthorResolution(
+            name=name,
+            refs=[],
+            byline=name,
+            held=bool(looks_like),
+            looks_like=looks_like,
+            mint=[] if looks_like else [name],
         )
     if unassigned == UNASSIGNED_AS_IDENTITY and unassigned_ref:
         return AuthorResolution(
@@ -220,13 +286,14 @@ def resolve_item_author(  # noqa: PLR0911
     return AuthorResolution(name=name, refs=[], byline=name, held=True)
 
 
-def _resolve_split(
+def _resolve_split(  # noqa: PLR0913
     *,
     name: str,
     parts: list[str],
     entries: list[dict[str, Any]],
     unassigned: str,
     unassigned_ref: str,
+    sent: Sequence[str],
 ) -> AuthorResolution:
     """A split name: each part's refs in the name's order; the byline is the name."""
     known: list[str] = []
@@ -245,6 +312,23 @@ def _resolve_split(
     base = AuthorResolution(name=name, byline=name, split=True, parts=parts)
     if not unmatched:
         return replace(base, refs=_dedupe(known))
+    if unassigned == UNASSIGNED_AS_STAND_IN:
+        for part in unmatched:
+            looks_like = _looks_like(part, entries, sent)
+            if looks_like:
+                return replace(
+                    base,
+                    refs=[],
+                    held=True,
+                    unmatched=[part],
+                    looks_like=looks_like,
+                )
+        return replace(
+            base,
+            refs=_dedupe(known),
+            unmatched=unmatched,
+            mint=_dedupe(unmatched),
+        )
     if unassigned == UNASSIGNED_AS_IDENTITY and unassigned_ref:
         return replace(base, refs=_dedupe(with_fallback), unmatched=unmatched)
     if unassigned == UNASSIGNED_NAME_ONLY:

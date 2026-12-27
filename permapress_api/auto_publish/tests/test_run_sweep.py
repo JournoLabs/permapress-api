@@ -17,6 +17,7 @@ from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
+from permapress_api.auto_publish.models import PublishTurn
 from permapress_api.auto_publish.run_claims import claim_settle
 from permapress_api.auto_publish.services import RetryRefusedError
 from permapress_api.auto_publish.services import cancel_run
@@ -623,7 +624,7 @@ def requeue():
 
 
 @pytest.fixture
-def published(m):
+def published(m, requeue):
     """The runs published, in order; feed-publish seals each one."""
     order: list[int] = []
 
@@ -660,6 +661,7 @@ def test_the_next_message_publishes_the_post_whose_message_was_lost(feed, publis
 def test_after_a_sweep_every_post_goes_out_once_in_order(feed, published, requeue):
     runs = three_waiting(feed)
     publish_feed_item(runs[2].pk)
+    requeue.reset_mock()
     assert sweep()["queued_again"] == 1
     requeue.assert_called_once_with(args=[runs[1].pk], expires=60)
     publish_feed_item(runs[1].pk)
@@ -719,9 +721,14 @@ def test_a_post_that_just_queued_goes_out_though_its_feed_went_off(feed, publish
     assert published == [run.pk]
 
 
-def test_while_something_publishes_the_sweep_queues_nothing(feed, requeue):
+def test_while_its_account_publishes_the_sweep_queues_nothing(feed, requeue):
     waits = waiting(feed, "a", timedelta(minutes=10))
-    stranded(feed, Status.PUBLISHING, timedelta(minutes=2), item_key="busy")
+    PublishTurn.objects.create(
+        account=feed.wallet_address.lower(),
+        payer=feed.wallet_address.lower(),
+        kind="post",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
     off = FeedPipeline.objects.create(
         wallet_address=MIGRATION_WALLET,
         publication_seed_uid="pub-off",
@@ -734,13 +741,6 @@ def test_while_something_publishes_the_sweep_queues_nothing(feed, requeue):
     waits.refresh_from_db()
     taken.refresh_from_db()
     assert (waits.status, taken.status) == (Status.AWAITING_SIGNER, Status.HELD)
-
-
-def test_another_chains_publish_does_not_stop_the_sweep(feed, requeue):
-    waiting(feed, "a", timedelta(minutes=10))
-    elsewhere = other_feed_on_chain(1)
-    stranded(elsewhere, Status.PUBLISHING, timedelta(minutes=2))
-    assert sweep()["queued_again"] == 1
 
 
 def other_feed_on_chain(chain_id) -> FeedPipeline:
@@ -764,13 +764,13 @@ def test_a_cancel_between_the_pick_and_the_claim_gives_the_turn_on(feed, publish
     second = waiting(feed, "b", timedelta(minutes=1))
     real = run_sweep.next_queued
 
-    def cancelled(now):
-        run = real(now)
+    def cancelled(now, busy):
+        run = real(now, busy)
         if run is not None and run.pk == first.pk:
             cancel_run(FeedItemRun.objects.get(pk=run.pk))
         return run
 
-    with mock.patch(f"{TASKS}.next_queued", side_effect=cancelled):
+    with mock.patch.object(run_sweep, "next_queued", side_effect=cancelled):
         publish_feed_item(first.pk)
     assert published == [second.pk]
     first.refresh_from_db()

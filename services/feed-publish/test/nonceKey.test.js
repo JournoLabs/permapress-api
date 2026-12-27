@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   landedOutcome,
   lookupNonceKey,
+  parseModelName,
   parseNonceKeyRequest,
   publishUnderKey,
 } from '../src/nonceKey.js'
@@ -209,6 +210,37 @@ test('the lookup asks for Post uids from the run’s sender and block', async ()
   const out = await lookupNonceKey({ find, sender: SENDER, nonceKey: 'run:7:2', fromBlock: 40n })
   assert.deepEqual(out, { outcome: 'none' })
   assert.deepEqual(calls, [{ sender: SENDER, nonceKey: 'run:7:2', fromBlock: 40n, modelName: 'Post' }])
+})
+
+test('a request may publish a Post or an Identity, and nothing else', () => {
+  assert.deepEqual(parseModelName({}), { modelName: 'Post' })
+  assert.deepEqual(parseModelName({ modelName: 'Identity' }), { modelName: 'Identity' })
+  for (const modelName of ['Publication', 'identity', '', 1, {}]) {
+    assert.equal(parseModelName({ modelName }).error, 'modelName must be Post or Identity')
+  }
+})
+
+test('a spent stand-in key is looked up by Identity, so its landed uid seals it', async () => {
+  const calls = []
+  const { status, body } = await publishUnderKey({
+    publish: async () => {
+      throw nonceKeyError('NONCE_KEY_SPENT')
+    },
+    find: async (params) => {
+      calls.push(params.modelName)
+      return {
+        sequence: 1n,
+        parts: [{ part: 1, sequence: 1n, userOp: { transactionHash: TX, success: true, seedUids: [UID] } }],
+      }
+    },
+    sender: SENDER,
+    nonceKey: 'stand-in:3:1',
+    fromBlock: 40n,
+    modelName: 'Identity',
+  })
+  assert.equal(status, 200)
+  assert.equal(body.seedUid, UID)
+  assert.deepEqual(calls, ['Identity'])
 })
 
 test('a fresh publish under the key is a 200 sealed', async () => {

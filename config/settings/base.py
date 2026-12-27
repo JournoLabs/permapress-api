@@ -333,12 +333,12 @@ CELERY_TASK_TIME_LIMIT = 5 * 60
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#task-soft-time-limit
 # TODO: set to whatever value is adequate in your circumstances
 CELERY_TASK_SOFT_TIME_LIMIT = 60
-# Auto-publish publishes one item at a time (0248): publish_feed_item has its own
-# queue, served only by celerypublishworker (-c 1). Everything else stays on "celery".
+# publish_feed_item has its own queue, served only by celerypublishworker, which takes a
+# turn for each send (auto_publish/turns.py). Everything else stays on "celery".
 CELERY_TASK_ROUTES = {
     "permapress_api.auto_publish.tasks.publish_feed_item": {"queue": "feed_publish"},
-    # Anchors share the one-at-a-time publish worker, so the sidecar never builds a bag
-    # while a publish runs (permapress 0264). sweep_anchors stays on the default queue.
+    # An anchor takes a turn as a publish does (permapress 0264), so it shares that
+    # worker. sweep_anchors stays on the default queue.
     "permapress_api.auto_publish.tasks.anchor_feed_item": {"queue": "feed_publish"},
 }
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#beat-scheduler
@@ -454,6 +454,8 @@ FEED_INGEST_URL = env("FEED_INGEST_URL", default="http://feed-ingest:1986")
 # ------------------------------------------------------------------------------
 FEED_PUBLISH_URL = env("FEED_PUBLISH_URL", default="http://feed-publish:1987")
 FEED_PUBLISH_TIMEOUT_SECONDS = env.float("FEED_PUBLISH_TIMEOUT_SECONDS", default=300.0)
+# How many accounts may publish at once (auto_publish/turns.py).
+PUBLISH_TURNS = env.int("PUBLISH_TURNS", default=3)
 # The chain this deployment seals on. Pipelines and automation grants are scoped
 # to it; feed-publish refuses a publish for another. Same env name as
 # feed-publish's chain profile (CHAIN_ID); unset is OP Sepolia.

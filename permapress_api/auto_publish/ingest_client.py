@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -150,16 +151,47 @@ def fetch_remote_file(
     return body
 
 
+@dataclass(frozen=True)
+class ParsedFeed:
+    items: list[dict[str, Any]]
+    # The address the feed gives as its site's, or "".
+    link: str
+    # Every name the items credit, each once.
+    authors: list[str]
+
+
 def parse_feed_xml(
     xml: str,
     *,
     timeout: float | None = None,
 ) -> list[dict[str, Any]]:
-    url = f"{_base_url()}/parse"
+    return _items(_parse({"xml": xml}, timeout))
+
+
+def parse_feed(xml: str, *, timeout: float | None = None) -> ParsedFeed:
+    """The feed's items, and the site and names it gives (permapress 0345)."""
+    body = _parse({"xml": xml, "site": True}, timeout)
+    site = body.get("site")
+    if not isinstance(site, dict):
+        # Never a feed that names nobody: that would let a link in any post count.
+        msg = "feed-ingest /parse returned no site"
+        raise TypeError(msg)
+    return ParsedFeed(
+        items=_items(body),
+        link=str(site.get("link") or ""),
+        authors=[str(name) for name in site.get("authors") or []],
+    )
+
+
+def _parse(payload: dict[str, Any], timeout: float | None) -> dict[str, Any]:
     with httpx.Client(timeout=_at_most(30.0, timeout)) as client:
-        res = client.post(url, json={"xml": xml})
+        res = client.post(f"{_base_url()}/parse", json=payload)
         res.raise_for_status()
         body = res.json()
+    return body if isinstance(body, dict) else {}
+
+
+def _items(body: dict[str, Any]) -> list[dict[str, Any]]:
     items = body.get("items")
     if not isinstance(items, list):
         msg = "feed-ingest /parse returned no items"
@@ -168,8 +200,27 @@ def parse_feed_xml(
 
 
 def fetch_feed_xml(feed_url: str, *, timeout: float | None = None) -> str:
+    """The feed's XML; ``fetch_feed`` says what it raises."""
+    return fetch_feed(feed_url, timeout=timeout)[0]
+
+
+def why_unreadable(exc: Exception) -> str:
+    """Why a feed couldn't be read, as the end of a sentence for its owner."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"it answered {exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "it didn't answer in time"
+    if isinstance(exc, httpx.HTTPError):
+        return "it couldn't be reached"
+    if isinstance(exc, FetchRefusedError):
+        return exc.reason
+    return "it isn't a feed we can read"
+
+
+def fetch_feed(feed_url: str, *, timeout: float | None = None) -> tuple[str, str]:
     """Fetch remote RSS/Atom XML via feed-ingest /fetch-feed (preview, poll, Turn on,
-    Run test), which connects only to public addresses.
+    Run test), which connects only to public addresses. The address after any redirects
+    comes with it.
 
     An address or a size feed-ingest refuses raises ``FetchRefusedError``. The feed's
     own failures raise what a direct GET would: ``httpx.HTTPStatusError`` with its
@@ -188,7 +239,7 @@ def fetch_feed_xml(feed_url: str, *, timeout: float | None = None) -> str:
         if not isinstance(xml, str):
             msg = "feed-ingest /fetch-feed returned no xml"
             raise TypeError(msg)
-        return xml
+        return xml, str(body.get("finalUrl") or feed_url)
 
     reason = str(body.get("error") or "")
     if res.status_code in (

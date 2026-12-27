@@ -19,6 +19,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
+from permapress_api.auto_publish import feed_links
 from permapress_api.auto_publish.assessment import assess_feed_item
 from permapress_api.auto_publish.assessment import failed
 from permapress_api.auto_publish.assessment import outcome_fields
@@ -46,6 +47,7 @@ from permapress_api.auto_publish.ingest_client import extract_article
 from permapress_api.auto_publish.ingest_client import fetch_feed_xml
 from permapress_api.auto_publish.ingest_client import fetch_remote_file
 from permapress_api.auto_publish.ingest_client import parse_feed_xml
+from permapress_api.auto_publish.ingest_client import why_unreadable
 from permapress_api.auto_publish.key_removal import check_removal
 from permapress_api.auto_publish.key_removal import refresh_open
 from permapress_api.auto_publish.key_removal import removal_to_dict
@@ -58,6 +60,7 @@ from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import OwnerManagedAccount
 from permapress_api.auto_publish.models import SessionKeyRemoval
 from permapress_api.auto_publish.models import SupportRequest
+from permapress_api.auto_publish.notifications import FEED_LINK
 from permapress_api.auto_publish.notifications import REPUBLISH
 from permapress_api.auto_publish.notifications import SUPPORT_CHANGES
 from permapress_api.auto_publish.notifications import SUPPORT_REQUESTS
@@ -115,6 +118,7 @@ from permapress_api.users.models import User
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
 
     from rest_framework.request import Request
     from rest_framework.views import APIView
@@ -126,6 +130,8 @@ logger = logging.getLogger(__name__)
 PORTFOLIO_URL_MAX = 2048
 PUBLICATION_NAME_MAX = 256
 PIPELINE_CREATE_KEY_MAX = 128
+# How long Turn on's link check waits for its turn at the site.
+LINK_WAIT_S = 10
 
 
 def _support_switch(actor: Actor, field: str) -> bool:
@@ -228,6 +234,7 @@ def _feed_url(data: dict[str, Any], *, enabled: bool) -> tuple[str, Response | N
 
 def _write_fields(  # noqa: PLR0911
     request: Request,
+    stored_unassigned: str = "",
 ) -> tuple[dict[str, Any] | None, Response | None]:
     data = request.data if isinstance(request.data, dict) else {}
     enabled = data.get("enabled", False)
@@ -263,7 +270,10 @@ def _write_fields(  # noqa: PLR0911
             status=status.HTTP_400_BAD_REQUEST,
         )
     # Like publishWhen, an absent unassignedAuthor leaves the stored choice alone.
-    unassigned, unassigned_err = parse_unassigned_author(data)
+    unassigned, unassigned_err = parse_unassigned_author(
+        data,
+        stored_unassigned,
+    )
     if unassigned_err:
         return None, Response(
             {"error": unassigned_err},
@@ -324,18 +334,8 @@ def _keys_or_refuse(
         return read(), None
     except Exception as exc:  # noqa: BLE001
         logger.info("Reading %s for a save failed: %s", feed_url, exc)
-        if isinstance(exc, httpx.HTTPStatusError):
-            reason = f"it answered {exc.response.status_code}"
-        elif isinstance(exc, httpx.TimeoutException):
-            reason = "it didn't answer in time"
-        elif isinstance(exc, httpx.HTTPError):
-            reason = "it couldn't be reached"
-        elif isinstance(exc, FetchRefusedError):
-            reason = exc.reason
-        else:
-            reason = "it isn't a feed we can read"
         return None, Response(
-            {"error": f"Couldn't read the feed: {reason}. {why}"},
+            {"error": f"Couldn't read the feed: {why_unreadable(exc)}. {why}"},
             status=status.HTTP_502_BAD_GATEWAY,
         )
 
@@ -380,20 +380,88 @@ MIGRATION_FINISHED = (
 )
 
 
+STAYED_OFF = "It stayed off."
+NOTHING_SAVED = "Nothing was saved."
+
+
+def _link_required_from(wallet: str, now: datetime) -> datetime | None:
+    """A feed just turned on needs the link from now. Where the flag is off nothing
+    checked it, so it stays undated and gets the 30 days once the flag is on."""
+    return now if feature_on(feed_links.FLAG, wallet) else None
+
+
+def _link_or_refuse(
+    wallet: str,
+    publication: str,
+    feed_url: str,
+    fallout: str,
+) -> Response | None:
+    """
+    A feed turns on, or changes while on, only while its site links back (permapress
+    0345). Checked now, whatever the last answer was, and before the feed is read for
+    its baseline. Support is checked like the owner.
+    """
+    if not feature_on(feed_links.FLAG, wallet):
+        return None
+    link = feed_links.link_for(wallet, publication, feed_url)
+    try:
+        result = feed_links.check(
+            link,
+            Fetcher(budget_s=REQUEST_BUDGET_S, wait_s=LINK_WAIT_S),
+        )
+    except ChainUnavailableError:
+        return Response(
+            {
+                "error": f"Couldn't read the chain to check the link. {fallout}",
+                "code": "link_unchecked",
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if result.passed:
+        return None
+    site = feed_links.label(link)
+    if result.failed:
+        return Response(
+            {
+                "error": f"Couldn't read {site} to check its link. {fallout}",
+                "code": "link_unchecked",
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    return Response(
+        {
+            "error": f"Link {site} to your PermaPress page first.",
+            "code": "link_missing",
+        },
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
 def _items_to_skip(
     pipeline: FeedPipeline,
     fields: dict[str, Any],
     requested: str,
 ) -> tuple[list[str] | None, Response | None]:
-    """The pipeline's ``baseline_item_keys`` after this save, or the refusal."""
+    """The pipeline's ``baseline_item_keys`` after this save, or the refusal. Turning
+    on, or moving to another feed or publication while on, needs the link back (0345).
+    """
     stored = pipeline.baseline_item_keys or []
     if not fields["enabled"]:
         return stored, None
-    # Off → on, or a new feed while on: what is in the feed now is not new.
-    if not pipeline.enabled or fields["feed_url"] != pipeline.feed_url:
-        return _baseline_or_refuse(fields["feed_url"])
-    if requested in ("", pipeline.publication_seed_uid):
+    new_feed = not pipeline.enabled or fields["feed_url"] != pipeline.feed_url
+    if not new_feed and requested in ("", pipeline.publication_seed_uid):
         return stored, None
+    refused = _link_or_refuse(
+        pipeline.wallet_address,
+        requested or pipeline.publication_seed_uid,
+        fields["feed_url"],
+        NOTHING_SAVED if pipeline.enabled else STAYED_OFF,
+    )
+    if refused:
+        return None, refused
+    # Off → on, or a new feed while on: what is in the feed now is not new.
+    if new_feed:
+        return _baseline_or_refuse(fields["feed_url"])
     keys, refused = _republished_or_refuse(pipeline)
     if keys is None:
         return None, refused
@@ -497,6 +565,14 @@ class FeedPipelineListView(OwnerOrSupportAPIView):
             fields["enabled"] = False
         baseline: list[str] = []
         if fields["enabled"]:
+            link_err = _link_or_refuse(
+                wallet,
+                publication_seed_uid,
+                fields["feed_url"],
+                STAYED_OFF,
+            )
+            if link_err:
+                return link_err
             keys, baseline_err = _baseline_or_refuse(fields["feed_url"])
             if baseline_err:
                 return baseline_err
@@ -516,6 +592,9 @@ class FeedPipelineListView(OwnerOrSupportAPIView):
             ),
             "enabled": fields["enabled"],
             "connected_at": now if fields["enabled"] else None,
+            "link_required_from": (
+                _link_required_from(wallet, now) if fields["enabled"] else None
+            ),
             "baseline_item_keys": baseline,
             **(fields["unassigned"] or {}),
         }
@@ -556,7 +635,7 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
         assert pipeline is not None
         return Response(pipeline_to_dict(pipeline))
 
-    def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911
+    def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911, PLR0912, PLR0915
         actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
@@ -567,7 +646,7 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
             return pipe_err
         assert pipeline is not None
 
-        fields, fields_err = _write_fields(request)
+        fields, fields_err = _write_fields(request, pipeline.unassigned_author)
         if fields_err:
             return fields_err
         assert fields is not None
@@ -623,6 +702,10 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
         # Turning on also clears why the server last turned it off (0222).
         if turning_on:
             pipeline.connected_at = now
+            pipeline.link_required_from = _link_required_from(
+                pipeline.wallet_address,
+                now,
+            )
             pipeline.off_reason = ""
             pipeline.turned_off_at = None
         pipeline.enabled = fields["enabled"]
@@ -633,6 +716,9 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
             if refused:
                 return refused
             pipeline.publication_seed_uid = publication
+            if not turning_on:
+                # The poll may have dated it since this request read the row (0345).
+                pipeline.refresh_from_db(fields=["link_required_from"])
             pipeline.save()
             if map_edit:
                 # Posts already started finish under the map they were mapped with;
@@ -837,6 +923,7 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
             {
                 **outcome_fields(assessment),
                 "heldAuthor": assessment.held_author or None,
+                "newStandIns": list(assessment.new_stand_ins),
                 "bag": bag,
                 "missing": list(assessment.missing),
             },
@@ -1549,8 +1636,8 @@ class SupportRequestReportView(WalletAPIView):
 class NotificationsView(WalletAPIView):
     """
     The owner's notification settings (0221): the address email goes to, and each
-    switchable email. Billing JWT only. *Premium ended* is always sent, so it isn't
-    a preference here.
+    switchable email. Billing JWT only. *Premium ended* and the notice to feeds that
+    need a link (0345) are always sent, so they aren't preferences here.
     """
 
     def get(self, request: Request) -> Response:
@@ -1569,6 +1656,7 @@ class NotificationsView(WalletAPIView):
             ("supportChanges", SUPPORT_CHANGES),
             ("supportRequests", SUPPORT_REQUESTS),
             ("republish", REPUBLISH),
+            ("feedLink", FEED_LINK),
         ):
             if name not in data:
                 continue

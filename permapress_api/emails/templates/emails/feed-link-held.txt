@@ -1,0 +1,12 @@
+{% autoescape off %}New items from {{ site }} are held
+
+{% for sentence in sentences %}{{ sentence }}
+{% endfor %}
+Open the feed: {{ pipeline_url }}
+
+Don't want these emails? Turn off Held for a link emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}

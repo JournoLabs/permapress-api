@@ -1,9 +1,10 @@
-"""scripts/update.sh brings Postgres up before it touches anything else.
+"""scripts/update.sh brings Postgres up, migrates, and only then replaces the app.
 
 One `compose up` for the whole stack removes the old Postgres first and starts the new
 one only after recreating every other container, while the old workers keep running with
-no database. The script runs here in a temp repo with a docker-compose that records its
-arguments."""
+no database. Migrating before that `up` means new code never serves on the old schema,
+and a failed migration leaves the old containers running (permapress 0171). The script
+runs here in a temp repo with a docker-compose that records its arguments."""
 
 import os
 import shutil
@@ -37,7 +38,9 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture
 def deploy(tmp_path):
-    """Run update.sh for the repo's one commit; returns the compose commands it ran."""
+    """Run update.sh for the repo's one commit; returns the compose commands it ran.
+
+    A command that contains FAIL_ON fails."""
     repo = tmp_path / "repo"
     _stub(repo / "scripts" / "version", "echo 0.0.0")
     _stub(repo / "scripts" / "check-required-env.sh")
@@ -54,13 +57,16 @@ def deploy(tmp_path):
     _git(repo, "commit", "-qm", "one")
     _git(repo, "remote", "add", "origin", str(repo))
     log = tmp_path / "compose.log"
-    _stub(tmp_path / "bin" / "docker-compose", f'echo "$*" >>"{log}"')
+    _stub(
+        tmp_path / "bin" / "docker-compose",
+        f'echo "$*" >>"{log}"\n[[ -z "${{FAIL_ON:-}}" || "$*" != *"$FAIL_ON"* ]]',
+    )
 
-    def run(**env: str) -> list[str]:
-        subprocess.run(  # noqa: S603 — the script under test
+    def run(*, succeeds: bool = True, **env: str) -> list[str]:
+        result = subprocess.run(  # noqa: S603 — the script under test
             [BASH, "scripts/update.sh"],
             cwd=repo,
-            check=True,
+            check=False,
             capture_output=True,
             text=True,
             env={
@@ -71,20 +77,33 @@ def deploy(tmp_path):
                 **env,
             },
         )
+        assert (result.returncode == 0) is succeeds, result.stdout + result.stderr
         return log.read_text().splitlines()
 
     return run
 
 
-UP = [
-    f"{COMPOSE} up -d --no-build postgres",
-    f"{COMPOSE} up -d --no-build --remove-orphans",
-]
+POSTGRES_UP = f"{COMPOSE} up -d --no-build postgres"
+# Without --no-deps, `run` recreates a Redis whose config changed under the old workers.
+MIGRATE = f"{COMPOSE} run --rm --no-deps django python manage.py migrate --noinput"
+APP_UP = f"{COMPOSE} up -d --no-build --remove-orphans"
+DEPLOY_SETUP = f"{COMPOSE} run --rm django python manage.py deploy_setup"
 
 
-def test_a_deploy_that_builds_starts_postgres_before_the_rest(deploy):
-    assert deploy()[:3] == [f"{COMPOSE} build", *UP]
+def test_a_deploy_that_builds_migrates_before_it_replaces_the_app(deploy):
+    assert deploy()[:5] == [
+        f"{COMPOSE} build",
+        POSTGRES_UP,
+        MIGRATE,
+        APP_UP,
+        DEPLOY_SETUP,
+    ]
 
 
-def test_a_prebuilt_deploy_starts_postgres_before_the_rest(deploy):
-    assert deploy(SKIP_BUILD="1")[:2] == UP
+def test_a_prebuilt_deploy_migrates_before_it_replaces_the_app(deploy):
+    assert deploy(SKIP_BUILD="1")[:4] == [POSTGRES_UP, MIGRATE, APP_UP, DEPLOY_SETUP]
+
+
+def test_a_failed_migration_leaves_the_old_app_running(deploy):
+    ran = deploy(succeeds=False, SKIP_BUILD="1", FAIL_ON="manage.py migrate")
+    assert ran == [POSTGRES_UP, MIGRATE]

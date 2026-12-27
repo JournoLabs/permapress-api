@@ -9,7 +9,7 @@
  * Every POST names `chainId`, which must be this server's (409 otherwise).
  *
  *   POST /block   → { blockNumber }. Django saves it before a run's first publish under a key.
- *   POST /lookup  { managedAddress, nonceKey, fromBlock } → what landed under the key:
+ *   POST /lookup  { managedAddress, nonceKey, fromBlock, modelName? } → what landed under the key:
  *                 { outcome: none | sealed | partial | reverted | needs_check, seedUid?,
  *                 seedUids?, transactionHash?, transactionHashes? } (src/nonceKey.js). Sends
  *                 nothing. After `partial`, a /publish under the same key sends the rest.
@@ -17,8 +17,10 @@
  *                 decimal string) or { outcome: 'retry' } when the lookup isn't sealed: the gas
  *                 what landed under the key used, for the Re-publish report (src/gas.js).
  *   POST /publish { managedAddress, sessionKeyPrivateKey | sessionKey, propertyBag, nonceKey,
- *                 fromBlock, executorAddress? } → 200 { outcome: 'sealed', seedUid }. A try under a key
- *                 something was sent under continues that Post from the parts recorded
+ *                 fromBlock, executorAddress?, modelName? } → 200 { outcome: 'sealed', seedUid }.
+ *                 `modelName` is Post (the default) or Identity, a stand-in published before the
+ *                 post that names it (permapress 0251); /lookup under its key names it too.
+ *                 A try under a key something was sent under continues that Post from the parts recorded
  *                 (src/resume.js). On a key spent with no record here, what landed under it,
  *                 with code NONCE_KEY_SPENT: 200 when it sealed, 409 when it reverted or needs
  *                 a person (parts without the Post included). 502 { outcome: 'unknown' } when
@@ -106,7 +108,7 @@ import {
 import { anchorRunRef, chainReads, runAnchor } from './anchor.js'
 import { publishErrorResponse } from './errors.js'
 import { seedGatewayConfig } from './gateway.js'
-import { lookupNonceKey, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
+import { lookupNonceKey, parseModelName, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
 import { gasUnderKey } from './gas.js'
 import { bootstrapOnce } from './bootstrap.js'
 import { readJsonBody, trimEnv } from './http-util.js'
@@ -312,6 +314,7 @@ async function buildAutomationWallet(managedAddress, sessionKey, runRef) {
 }
 
 async function publishPropertyBag({
+  modelName,
   managedAddress,
   sessionKey,
   propertyBag,
@@ -335,6 +338,7 @@ async function publishPropertyBag({
     findAttempts: findPublishAttemptsByNonceKey,
     partKey: publishNonceKey,
     managedAddress,
+    modelName,
     propertyBag: bag,
     nonceKey,
     wallet,
@@ -368,7 +372,7 @@ async function publishPropertyBag({
   let seedUid = item.seedUid
   if (!seedUid) {
     try {
-      const refreshed = await Item.create({ seedLocalId, modelName: 'Post' })
+      const refreshed = await Item.create({ seedLocalId, modelName })
       seedUid = refreshed?.seedUid
     } catch {
       // fall through
@@ -493,6 +497,11 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { error: key.error })
         return
       }
+      const model = parseModelName(body)
+      if (model.error) {
+        sendJson(res, 400, { error: model.error })
+        return
+      }
       // findPublishByNonceKey reads through initPublish's RPC and the Seed schema's uids.
       await ensureBootstrapped()
       const landed = await lookupNonceKey({
@@ -500,6 +509,7 @@ const server = createServer(async (req, res) => {
         readHead: () => blockProvider().getBlockNumber(),
         sender: managedAddress,
         ...key,
+        ...model,
       })
       sendJson(res, 200, landed)
       return
@@ -582,9 +592,15 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { error: key.error })
         return
       }
+      const model = parseModelName(body)
+      if (model.error) {
+        sendJson(res, 400, { error: model.error })
+        return
+      }
       const { status, body: answer } = await publishUnderKey({
         publish: () =>
           publishPropertyBag({
+            ...model,
             managedAddress,
             sessionKey,
             propertyBag,
@@ -594,6 +610,7 @@ const server = createServer(async (req, res) => {
         readHead: () => blockProvider().getBlockNumber(),
         sender: managedAddress,
         ...key,
+        ...model,
         bytesSent: Buffer.byteLength(JSON.stringify(propertyBag)),
       })
       sendJson(res, status, answer)

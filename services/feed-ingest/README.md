@@ -8,7 +8,7 @@ Docker network (`http://feed-ingest:1986`). **Not** exposed via Traefik.
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | `GET` | `/health` | — | `{ ok: true }` |
-| `POST` | `/parse` | `{ xml }` | `{ items: Record[] }` (enclosure / media:* flattened) |
+| `POST` | `/parse` | `{ xml, site? }` | `{ items: Record[] }` (enclosure / media:* flattened). With `site: true`, also `site: { link, authors }`: the site's address the feed gives (null when it gives none) and every name its items credit |
 | `POST` | `/sources` | `{ xml }` | flattened items → `rssItemToSources` |
 | `POST` | `/apply` | `{ rawItem, mappingDocument, targets }` | `{ propertyBag }` (skips `resolve:*` mappings) |
 | `POST` | `/archive` | `{ head, body }` | `{ html }`: the 0174 h-entry archive (see below) |

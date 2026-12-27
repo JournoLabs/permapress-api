@@ -1,0 +1,12 @@
+{% autoescape off %}Link your site to PermaPress by {{ date }}
+
+Auto-publish now needs each feed's site to link to your PermaPress page. After
+{{ date }}, new items in {{ these }} are held until it does:
+
+{% for feed in feeds %}- {{ feed }}
+{% endfor %}
+Open each feed in PermaPress to see which pages to link to:
+{{ auto_publish_url }}
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}

@@ -92,7 +92,10 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `PUT` | `/api/auto-publish/pipelines/:id/authors` | Bearer JWT or support token (0219) + premium — replace the authors lookup `entries` only; never pauses and releases nothing ([0185](../permapress/docs/imprint/decisions/0185-assigning-a-name-is-not-a-map-edit.md), [0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)); 409 without an authors lookup |
 | `POST` | `/api/auto-publish/pipelines/:id/release` | Bearer JWT or support token (0250) + premium — `{ heldAuthor }`: try again every run held for that name that the pipeline can now publish, oldest first; only when the author asks (0248); 409 while off (`enabled` false), unless a Re-publish run held for the name can go. Support never releases a Re-publish run: 403 `support_republish` when those are the only runs held for the name |
 | `POST` | `/api/auto-publish/pipelines/:id/check` | Bearer JWT (owner only) + premium — Check now: poll this feed immediately; 409 while off (`enabled` false), 429 + `nextCheckAt` inside `FEED_CHECK_NOW_COOLDOWN_SECONDS` (scheduled polls count) ([0152](../permapress/docs/imprint/decisions/0152-check-now.md)) |
-| `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT or support token + premium — dry-run map+resolve of the item at `itemIndex`, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)). The answer carries `outcome` (`publish`, `hold`, `skip`, `fail`), `reason` (the held or failure sentence), `field` (the property behind a hold: `authors`, `title`, `slug`, `html`) and `unmet` (for a skip, the indexes of the When conditions the item didn't meet), beside `run` (a `Tested` run), `bag`, `missing` and `skipped`; a skip has no run, bag or `missing`. With `testId` (a UUID) and `item: { guid?, id?, link? }`, requests that share the `testId` read one copy of the saved feed, kept 10 minutes; the item is found by its key, and `itemIndex` settles a shared key or stands in for a missing one; it writes no run and returns `{ outcome, reason, field, unmet, heldAuthor, bag, missing }`, with each mapped file's address in `bag` instead of its bytes. An item that has left the feed is a `fail`. The feed and every page and file the map reads share 25 s: past it the answer is 503 and no run is saved, except that with `testId` an item whose own pages and files run out of time is a `fail` with a sentence saying so (a `hold` when its author is held), so the other items still get theirs. With `testId`, also 400 for a `testId` that isn't a UUID, a pipeline with no feed or an address feed-ingest refuses, and 502 when the feed can't be read |
+| `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT or support token + premium — dry-run map+resolve of the item at `itemIndex`, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)). The answer carries `outcome` (`publish`, `hold`, `skip`, `fail`), `reason` (the held or failure sentence), `field` (the property behind a hold: `authors`, `title`, `slug`, `html`) and `unmet` (for a skip, the indexes of the When conditions the item didn't meet), beside `run` (a `Tested` run), `bag`, `missing` and `skipped`; a skip has no run, bag or `missing`. With `testId` (a UUID) and `item: { guid?, id?, link? }`, requests that share the `testId` read one copy of the saved feed, kept 10 minutes; the item is found by its key, and `itemIndex` settles a shared key or stands in for a missing one; it writes no run and returns `{ outcome, reason, field, unmet, heldAuthor, newStandIns, bag, missing }`, with each mapped file's address in `bag` instead of its bytes. An item that has left the feed is a `fail`. The feed and every page and file the map reads share 25 s: past it the answer is 503 and no run is saved, except that with `testId` an item whose own pages and files run out of time is a `fail` with a sentence saying so (a `hold` when its author is held), so the other items still get theirs. With `testId`, also 400 for a `testId` that isn't a UUID, a pipeline with no feed or an address feed-ingest refuses, and 502 when the feed can't be read |
+| `POST` | `/api/auto-publish/links` | Bearer JWT or support token (0219) + premium — `{ feedUrl, publicationSeedUid }` → the feed's link back ([0345](../permapress/docs/imprint/decisions/0345-a-feed-publishes-only-while-its-site-links-back.md)): `{ id, site, siteUrl, ownPage, namesMany, state, passed, checkedAt, pages, error, passedAt, foundOn, phrase, phraseExpiresAt, … }`. `state` is `not_checked`, `checking`, `passed`, `not_found` or `failed`; `passed` is the last answer about the site, whatever a check now running or a chain that can't be read says. The first call reads the feed (502 when it can't). A phrase that expired unfound is replaced here. Every links endpoint answers 404 where the `feed-link-back` flag is off for the wallet |
+| `GET` | `/api/auto-publish/links/:id` | as above — the same body, to poll while `state` is `checking` |
+| `POST` | `/api/auto-publish/links/:id/check` | as above — 202, queues a check of the site; 409 while one runs |
 | `POST` | `/api/auto-publish/preview` | Bearer JWT or support token (0219) + premium — `{ feedUrl }` → `{ xml, channelTitle }`. 400 for an address feed-ingest refuses (not http(s), or not public) or a feed past 20 MB, 502 when the feed can't be read |
 | `POST` | `/api/auto-publish/resolve` | Bearer JWT or support token + premium — probe `{ url }` for the feed map sample ([0113](../permapress/docs/imprint/decisions/0113-feed-map-resolve-is-a-source.md)): `{ class, contentType }`, `class` one of `html`, `image`, `audio`, `video`, `unknown`. A page adds `extractHtml`, a file adds `mediaProxyUrl` (a resolve-media path) unless resolve-media doesn't serve its type, and a probe that fails adds `error` and still answers 200. 400 without `url` |
 | `GET` | `/api/auto-publish/resolve-media/:token` | none — the opaque token is the auth, since `<img>` and `<audio>` can't send a Bearer header. The file's bytes, `Cache-Control: private, max-age=60`, `nosniff` and a sandboxing `Content-Security-Policy`. Serves only the raster image, audio, video, PDF and octet-stream types in `media_cache.SERVED_MEDIA_TYPES`, under the listed name and never the remote host's string; SVG isn't one. A token lasts 10 minutes, then 404 |
@@ -122,7 +125,7 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `GET` | `/api/support-requests/current` | Bearer JWT (owner only; a support token gets 401) — `{ request }`, the wallet's open support request ([0261](../permapress/docs/imprint/decisions/0261-a-support-request-is-one-press-by-the-owner.md)) or null: `{ id, createdAt, seenAt, actions }`, each action in the owner's words with its `done`. Reading re-runs each action's check, so a request the owner already settled closes and reads null |
 | `POST` | `/api/support-requests/:id/seen` | Bearer JWT (owner only) — the app opened the request, for the admin's status: `{ seenAt }`. 404 for an id that isn't this wallet's request on this chain (0261) |
 | `POST` | `/api/support-requests/:id/report` | Bearer JWT (owner only) — `{ action, ok, error? }`, what the owner's app did with one action: `{ done, requestDone }`. `done` is the server's own check, not the report. 400 for an action not in the request, a non-boolean `ok` or a non-string `error`, 404 as for `seen` (0261) |
-| `GET`/`PUT` | `/api/notifications` | Bearer JWT (owner only) — `{ address, preferences: { supportChanges, supportRequests, republish } }`; the address is the Stripe customer's, read live ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md)) |
+| `GET`/`PUT` | `/api/notifications` | Bearer JWT (owner only) — `{ address, preferences: { supportChanges, supportRequests, republish, feedLink } }`; the address is the Stripe customer's, read live ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md)) |
 | `GET`/`POST` | `/notifications/off/<token>`, `POST /notifications/on/<token>` | none — the unsubscribe link's page ([0223](../permapress/docs/imprint/decisions/0223-a-notification-is-turned-off-by-its-own-link.md)). `GET` never changes anything; `POST` (the button, or the mail client's `List-Unsubscribe-Post`) turns the email off |
 | `POST` | `/api/portfolio/resolve` | Bearer JWT, no premium — probe a link for a portfolio clip: `state` (`ok`, `unreadable`, `gone`), `kind`, title, outlet, date, image and file behind the resolve-media proxy, html for the saved copy (0197, 0199). A page to visit is `kind: site`: no html, no date, the host as outlet, its icon when it has no og:image (0210) |
 | `POST` | `/api/portfolio/images` | Bearer JWT, no premium — the images a clip's page offers, for *Change image* (0266): `candidates` (at most eight, each `imageUrl` behind the resolve-media proxy, `source`, `icon`, `width`, `height`) and `skipped`, the smaller images left out. Previews, then icons of 64px or more, then body images of 200px or more; the host's home page (`source: home-page`) only when the page offers nothing |
@@ -152,6 +155,23 @@ switches on for a first subscription; keep it false until the app's checkout say
 owner's switches on the `SupportAccess` admin page, with a required reason; each change is a
 `SupportAccessChange` naming them ([0241](../permapress/docs/imprint/decisions/0241-a-superuser-may-turn-on-support-access-with-the-owners-agreement.md)).
 Other staff see the switches read-only.
+
+**The link back** ([0345](../permapress/docs/imprint/decisions/0345-a-feed-publishes-only-while-its-site-links-back.md),
+`feed_links.py`, behind `feed-link-back`). A feed publishes only while its site links to the owner's
+PermaPress page. One `FeedLink` row per chain, wallet, publication and feed keeps the last answer.
+Turning on, or changing the feed or publication while on, checks inside the request, before the
+baseline is read: 409 `{ error, code: "link_missing" }`, or 503 `link_unchecked` when the site or
+the chain can't be read, and nothing is saved. Each new item checks when the last pass is over 24
+hours old: `map_run` puts it back to `detected` and queues `check_feed_link` on the default queue,
+which reads the site once for all that wait and sends them on. No link holds the item; a site that
+can't be read holds it once the last pass is 7 days old and an hour of retries has failed (0347:
+the run waits in `detected`, the sweep has the site read again about every 7 minutes, and
+`FeedLink.unread_since` dates the outage); a chain that can't be read holds nothing,
+and the task and then the sweep try again. The first hold sends one email (`feedLink`), and the
+next only after a pass. `link_required_from` on the pipeline is when its items start to need the
+link: Turn on sets it to now (null where the flag is off), and the first poll cycle after the flag is on gives feeds already on
+30 days and emails their owners once. Pipelines carry
+`link: { id, site, passed, requiredFrom }`, null where the flag is off.
 
 **Owner notifications** ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md),
 [0223](../permapress/docs/imprint/decisions/0223-a-notification-is-turned-off-by-its-own-link.md)). Each
@@ -197,8 +217,17 @@ key, which the proxy adds to upload requests.
   turned off or deleted is skipped. A feed that takes more than 90 s to read gets that as
   `last_error` and is tried again next cycle.
 - **A name nobody assigned** follows `unassignedAuthor` on the pipeline (`hold` default,
-  `as_identity` + `unassignedAuthorRef` / `unassignedAuthorName`, or `name_only`)
+  `as_identity` + `unassignedAuthorRef` / `unassignedAuthorName`, `name_only`, or `as_stand_in`
+  where the `stand-ins` flag is on)
   ([0184](../permapress/docs/imprint/decisions/0184-a-name-nobody-assigned-holds-its-item.md)).
+  `as_stand_in` (`stand_ins.py`,
+  [0251](../permapress/docs/imprint/decisions/0251-an-unknown-name-can-publish-under-a-new-stand-in.md))
+  publishes a stand-in for the name before the post. Each turn on the publish queue does one
+  publish, so the run mints, goes back in line at its place, and its post goes out on a later turn.
+  A `StandInMint` row is saved first and names the stand-in's own nonce key
+  (`stand-in:<id>:<try>`), so Try again never makes a second one. A name that looks like one on the
+  list is Held, as is the sixth new name in 24 hours. With the flag off, and in a Re-publish, a
+  stored `as_stand_in` holds.
   Hold writes a `held` run with `heldAuthor` before any mapping. Nothing releases a held run but
   the author: assigning a name or leaving Hold changes no run; `…/release` and Retry do
   ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)). Author matching lives in
@@ -225,23 +254,30 @@ key, which the proxy adds to upload requests.
   unless another of its customers pays; the owner gets no email, since the address goes with the
   customer. Nothing turns back on by itself
   ([0222](../permapress/docs/imprint/decisions/0222-premium-ending-turns-auto-publish-off.md)).
-- **One publish at a time** ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)).
-  `publish_feed_item` is routed to the `feed_publish` queue (`CELERY_TASK_ROUTES`), which only
-  `celerypublishworker` consumes, with `-c 1 --prefetch-multiplier=1`. `awaiting_signer` means
-  queued (`queued_at` is its place in line). A `publish_feed_item` message is a turn, whichever run
-  it names: it publishes the oldest run queued in the last 24 hours (`run_sweep.next_queued`), so a
-  lost message costs no post its place. `publish_run` claims the run as `publishing`, and
-  stamps `publishing_at`, with a conditional update, so a run cancelled while queued is skipped.
+- **One publish at a time per account** (`turns.py`). `publish_feed_item` and `anchor_feed_item`
+  are routed to the `feed_publish` queue (`CELERY_TASK_ROUTES`), which only `celerypublishworker`
+  consumes, with `-c "${PUBLISH_TURNS:-3}" --prefetch-multiplier=1`. A worker sends only while it
+  holds a turn, a `PublishTurn` row, and the table enforces the limits, not the worker count: at
+  most `PUBLISH_TURNS` (3) at once, one per account, `PAYER_TURNS` (2) per payer (for now the
+  account itself) and one for a large post (a property bag over `LARGE_BAG_BYTES`). Never send
+  from an account without a turn. `awaiting_signer` means queued (`queued_at` is its place in
+  line). A message of either task takes a turn, whichever run it names: `turns.take` picks the
+  oldest work that may start, a post queued in the last 24 hours (`run_sweep.next_queued`) or a
+  due preserved copy, so a lost message costs no post its place. With none, the message does
+  nothing; a turn that ends is released and then sends messages for what may start (`turns.wake`),
+  as the sweep does each minute. A turn whose worker died expires when its run counts as stranded
+  (`run_claims.run_window`), so a restart in the middle of three publishes stops new ones for
+  about seven minutes. Taking the turn claims the run as `publishing`, and stamps
+  `publishing_at`, with a conditional update, so a run cancelled while queued is skipped.
   `map_run` claims a `detected` run as `mapped`, which means a worker is mapping it, and stamps
   `queued_at`. Every status a worker writes after that goes through its `Claim` (`run_claims.py`),
   which writes nothing once the run has moved on; never save a run's status past it. A seal is
   recorded whatever the claim says. A request sends `map_feed_item` through
-  `services.queue_mapping`, after its commit: a worker that gets it sooner claims nothing. The only other
-  task on that queue is `anchor_feed_item` (below); never route another to it, and don't raise its concurrency:
-  parallel publishes share one managed account.
+  `services.queue_mapping`, after its commit: a worker that gets it sooner claims nothing. Route no
+  other task to that queue.
 - **Try again lands once** (Seed 0.8.1 host nonce key). Every publish of a run, the first
   included, goes out under `run:<id>:<publish_try>`, from a ManagedAccount wallet that pins its
-  nonce, so of all its tries one UserOp can land. `publish_run` saves `nonce_from_block` (from
+  nonce, so of all its tries one UserOp can land. `publish_claimed` saves `nonce_from_block` (from
   feed-publish `/block`) and `nonce_sender` before the first send under a key. Try again asks
   feed-publish `/lookup` what landed, in `map_run` before mapping: nothing → publish under the
   same key; a seal → `sealed` with its Seed uid; a landed revert → `publish_try + 1`, new key, new
@@ -260,15 +296,16 @@ key, which the proxy adds to upload requests.
   `settle_publishing_run`, on the default queue, which takes the run's claim and asks feed-publish
   `/lookup` what landed: a seal → `sealed`, whatever the feed or Premium say now; anything else →
   `failed`, with `publish_try` raised only by a landed revert; no block saved → nothing was sent, and
-  the chain isn't asked. An `awaiting_signer` run gets another message once nothing on the chain is
-  publishing; past the window with its feed off, its Re-publish not running or done, or after 24
-  hours, it goes to `held`. The sweep never clears `property_bag`,
+  the chain isn't asked. An `awaiting_signer` run past the window with its feed off, its Re-publish
+  not running or done, or after 24 hours, goes to `held`; then the sweep sends a message for each
+  piece of work that may start. The sweep never clears `property_bag`,
   `nonce_from_block` or `nonce_sender`, which say where an earlier try went.
 - **Each seal gets a preserved copy** ([0264](../permapress/docs/imprint/decisions/0264-a-preserved-copy-sits-beside-the-record.md)),
   behind the `preserved-copy` flag; runs sealed before it shipped get none. Where `_apply_landed` sets
   `sealed`, `anchors.mark_pending` sets `anchor_status = pending` and queues one `anchor_feed_item`;
-  beat's `sweep_anchors` (every 5 minutes, `setup_anchor_schedule`) queues each pending run that is due.
-  A try claims the run with a conditional update and calls feed-publish `/anchor`, which bags the
+  beat's `sweep_anchors` (every 5 minutes, `setup_anchor_schedule`) queues a message for each pending
+  run that is due. A try takes a turn, as a publish does, so a copy waits while its account
+  publishes. It claims the run with a conditional update and calls feed-publish `/anchor`, which bags the
   Publish found under the run's nonce key, with every attestation the ManagedAccount made in that
   transaction as `expectedAttestations` and `asOf` the latest of their indexer `timeCreated` (Seed's
   clock for "as of"; the block's time is seconds earlier and finds no Version), and calls Seed's
@@ -376,6 +413,14 @@ applies here as in `permapress`.
   default lets the service start but breaks a feature, such as a Stripe key; the list's header
   says which variables are left out and why. Changing an env value needs no restart step, because `compose up -d` recreates every
   container whose environment changed.
+- **Migrations only add; removals wait for a later release.** `scripts/update.sh` migrates before
+  it replaces the app containers
+  ([0171](../permapress/docs/imprint/decisions/0171-a-deploy-waits-for-what-it-needs.md)), so the
+  old code serves on the new schema until the swap, and for longer when a deploy stops in between.
+  A new column on an existing table needs `null=True` or a `db_default`: Django drops a plain
+  `default` from the column after adding it, and the old code's inserts then fail. Drop or rename
+  a column or table only once the code running in production no longer uses it. A failed
+  migration stops the deploy with the old containers still serving.
 - **`main` is always an ancestor of `staging`.** Don't merge `main` into `staging`, except the
   back-merge after a hotfix (`hotfix/*` from `main`, tested on staging, promoted).
 - **Rollback** is a revert on `staging` (or a hotfix), promoted like anything else. `main` never
@@ -450,6 +495,8 @@ and the reconcile script are in
   `just feeds-poll`); see its README.
 - Long work → **Celery** tasks (and beat for polling), not request-thread loops.
 - Python 3.14, **uv**, **Ruff**, **mypy**, **pytest** (`--ds=config.settings.test`).
+- Tests run on SQLite, which has no advisory locks. A test that needs one is skipped there; add it to
+  `LOCK_TESTS` in `scripts/test-postgres` (`just test-postgres`), which CI runs too.
 - Tests can't reach the network. The root `conftest.py` blocks any host that isn't loopback or in
   `tests/network_allowlist.json` (each entry needs a reason), and fails the test even if the code
   catches the error. Mock the client instead. Postgres connects through libpq and isn't affected.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import uuid
@@ -20,7 +21,10 @@ from django.db.models import Q
 from django.utils import dateformat
 from django.utils import timezone
 
+from permapress_api.auto_publish import constants
+from permapress_api.auto_publish import feed_links
 from permapress_api.auto_publish.anchors import mark_pending
+from permapress_api.auto_publish.authors import UNASSIGNED_AS_STAND_IN
 from permapress_api.auto_publish.authors import UNASSIGNED_CHOICES
 from permapress_api.auto_publish.authors import UNASSIGNED_HOLD
 from permapress_api.auto_publish.authors import AuthorResolution
@@ -67,6 +71,8 @@ from permapress_api.auto_publish.run_sweep import NOTHING_SENT
 from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.billing.entitlement import subscription_has_ended
 from permapress_api.billing.entitlement import wallet_is_premium
+from permapress_api.features import feature_on
+from permapress_api.features import feature_served
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,6 +87,7 @@ PREMIUM_ENDED_NAMED_MAX = 5
 PREMIUM_ENDED_NAMED_WHEN_MORE = 3
 LEGACY_RESOLVE_SOURCE_RE = re.compile(r"^resolve:(.+):(extract|file)$")
 ITEM_KEY_MAX_LEN = 512
+STAND_INS_FLAG = "stand-ins"
 
 
 def normalize_lookup_block(raw: Any) -> dict[str, Any]:
@@ -392,6 +399,7 @@ def pipeline_to_dict(pipeline: FeedPipeline) -> dict[str, Any]:
         )
         .exclude(held_author="")
         .count(),
+        "link": feed_links.pipeline_link(pipeline),
         "pollIntervalMinutes": poll_interval_minutes(),
         "checkCooldownSeconds": check_cooldown_seconds(),
         "republish": _republish_on(pipeline),
@@ -407,6 +415,7 @@ def run_to_dict(run: FeedItemRun) -> dict[str, Any]:
         "error": run.error or None,
         "seedUid": run.seed_uid or None,
         "heldAuthor": run.held_author or None,
+        "newStandIns": run.new_stand_ins,
         "createdAt": run.created_at.isoformat(),
         "queuedAt": run.queued_at.isoformat() if run.queued_at else None,
         "publishingAt": run.publishing_at.isoformat() if run.publishing_at else None,
@@ -969,12 +978,29 @@ def item_author(
     rule: Any = pipeline
     if migration is not None and migration.unassigned_author:
         rule = migration
+    unassigned = rule.unassigned_author or UNASSIGNED_HOLD
+    if unassigned == UNASSIGNED_AS_STAND_IN and (
+        # The text a Re-publish's owner signs says it publishes no stand-ins (0320).
+        migration is not None or not feature_on(STAND_INS_FLAG, pipeline.wallet_address)
+    ):
+        unassigned = UNASSIGNED_HOLD
     return resolve_item_author(
         item_name=source_value(raw_item, edge.get("sourceId")) if edge else "",
         mapping_document=mapping_document,
-        unassigned=rule.unassigned_author or UNASSIGNED_HOLD,
+        unassigned=unassigned,
         unassigned_ref=rule.unassigned_author_ref,
         unassigned_name=rule.unassigned_author_name,
+        # One sent whose entry isn't there: the send's outcome is unknown, or a page
+        # left open saved the list without it.
+        sent=(
+            list(
+                pipeline.stand_in_mints.filter(
+                    Q(nonce_from_block__isnull=False) | ~Q(seed_uid=""),
+                ).values_list("name", flat=True),
+            )
+            if unassigned == UNASSIGNED_AS_STAND_IN
+            else ()
+        ),
     )
 
 
@@ -1069,13 +1095,24 @@ def release_held_author(
 
 def parse_unassigned_author(
     data: dict[str, Any],
+    stored: str = "",
 ) -> tuple[dict[str, str] | None, str | None]:
-    """The 0184 choice from a pipeline write. None when the write leaves it alone."""
+    """The 0184 choice from a pipeline write. None when the write leaves it alone.
+    `stored` is the pipeline's own: a page sends it back with every save, so where
+    stand-ins aren't served it is still kept, and holds."""
     if "unassignedAuthor" not in data:
         return None, None
     mode = data.get("unassignedAuthor")
-    if mode not in UNASSIGNED_CHOICES:
-        return None, "unassignedAuthor must be hold, as_identity or name_only."
+    stand_ins = feature_served(STAND_INS_FLAG)
+    if mode not in UNASSIGNED_CHOICES and not (
+        mode == UNASSIGNED_AS_STAND_IN and (stand_ins or stored == mode)
+    ):
+        choices = (
+            "hold, as_identity, name_only or as_stand_in"
+            if stand_ins
+            else "hold, as_identity or name_only"
+        )
+        return None, f"unassignedAuthor must be {choices}."
     ref = data.get("unassignedAuthorRef")
     name = data.get("unassignedAuthorName")
     ref = ref.strip() if isinstance(ref, str) else ""
@@ -1382,6 +1419,8 @@ def settle_stranded_publish(run_id: int) -> None:
     nonce key. It never publishes: whatever hasn't sealed waits for Try again, which
     asks the chain again and sends under the same key unless a revert landed.
     """
+    from permapress_api.auto_publish import stand_ins  # noqa: PLC0415
+
     claim = claim_settle(run_id, timezone.now())
     if claim is None:
         return
@@ -1390,8 +1429,10 @@ def settle_stranded_publish(run_id: int) -> None:
         return
     logger.warning("run %s was left publishing: settling it", run_id)
     if run.nonce_from_block is None:
-        # The block is saved before anything is sent, so nothing was.
-        _settle(run, claim, FeedItemRun.Status.FAILED, NOTHING_SENT)
+        # The block is saved before anything is sent, so the post wasn't. A stand-in for
+        # its author may have been.
+        sentence = stand_ins.stranded_sentence(run) or NOTHING_SENT
+        _settle(run, claim, FeedItemRun.Status.FAILED, sentence)
         return
     landed = _look_up(run, claim)
     if landed is None or _apply_landed(run, landed, claim):
@@ -1497,7 +1538,7 @@ QUEUE_CANCELLED = "Taken out of the queue."
 def cancel_run(run: FeedItemRun) -> FeedItemRun:
     """Take a queued run out of the publish queue before it starts (0248).
 
-    It goes back to Held with Try again. The worker skips it: publish_run claims
+    It goes back to Held with Try again. The worker skips it: claim_publish takes
     only a run still awaiting_signer, so Cancel and the claim can't both win.
     """
     taken = FeedItemRun.objects.filter(
@@ -1535,6 +1576,7 @@ def _save_tested_run(
         status=FeedItemRun.Status.TESTED,
         error=assessment.reason,
         held_author=assessment.held_author,
+        new_stand_ins=list(assessment.new_stand_ins),
         seed_uid="",
         migration=migration,
     )
@@ -1666,9 +1708,10 @@ def _skip_premium_lapsed(run: FeedItemRun, claim: Claim) -> bool:
     return True
 
 
-def map_run(run_id: int) -> None:  # noqa: PLR0911
+def map_run(run_id: int, *, link_checked: bool = False) -> None:  # noqa: PLR0911
     """Map a ``detected`` run and queue its publish. A late or repeated message for a
-    run that has moved on does nothing."""
+    run that has moved on does nothing. ``link_checked``: its feed's site has been read
+    for the link back since the run began to wait (permapress 0345)."""
     claim = claim_mapping(run_id)
     if claim is None:
         return
@@ -1695,6 +1738,8 @@ def map_run(run_id: int) -> None:  # noqa: PLR0911
     if key_was_used and not item_matches_when(pipeline.publish_when, run.raw_item):
         # retry_run left this check to us for a run that had published (see there).
         _settle(run, claim, FeedItemRun.Status.SKIPPED, NO_LONGER_PASSES_WHEN)
+        return
+    if not feed_links.admit(run, claim, checked=link_checked):
         return
     _map_and_queue(run, claim)
 
@@ -1808,6 +1853,8 @@ def _map_and_queue(
         queued = claim.write(
             run,
             property_bag=bag,
+            large=len(json.dumps(bag)) > constants.LARGE_BAG_BYTES,
+            stand_ins_to_mint=authors.mint,
             status=FeedItemRun.Status.AWAITING_SIGNER,
             error="",
             queued_at=timezone.now(),
@@ -1830,19 +1877,21 @@ def _map_and_queue(
 
 
 def publish_run(run_id: int) -> bool:
-    """Seal a mapped feed item with the wallet's automation session key.
+    """Claim one run and publish it. False, and nothing sent, when it isn't queued.
 
-    Runs on the one-at-a-time feed_publish queue (0248). Claims the run first, so a
-    run cancelled while queued is skipped: False, and the turn goes to the next.
+    Workers don't call this: they publish under a turn (``turns.take``).
     """
     claim = claim_publish(run_id)
     if claim is None:
         return False
-    _publish_claimed(run_id, claim)
+    publish_claimed(run_id, claim)
     return True
 
 
-def _publish_claimed(run_id: int, claim: Claim) -> None:  # noqa: PLR0911
+def publish_claimed(run_id: int, claim: Claim) -> None:  # noqa: C901, PLR0911
+    """Seal a claimed run's mapped item with the wallet's automation session key."""
+    from permapress_api.auto_publish import stand_ins  # noqa: PLC0415
+
     run = FeedItemRun.objects.select_related("pipeline").filter(pk=run_id).first()
     if run is None:
         return
@@ -1869,6 +1918,8 @@ def _publish_claimed(run_id: int, claim: Claim) -> None:  # noqa: PLR0911
 
     try:
         session_key = session_key_for_publish(grant)
+        if not stand_ins.ready_to_publish(run, grant, session_key, claim):
+            return
         # Twice at most: a key found spent by a landed revert moves to the next key,
         # which nothing has used.
         for _ in range(2):

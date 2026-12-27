@@ -91,6 +91,10 @@ jobs:
       - name: Run Django Tests
         run: docker compose -f docker-compose.local.yml run django pytest
 
+      # pytest runs on SQLite, which has no advisory locks. The steps above started Postgres.
+      - name: Run Postgres lock tests
+        run: scripts/test-postgres
+
       - name: Tear down the Stack
         run: docker compose -f docker-compose.local.yml down
 
