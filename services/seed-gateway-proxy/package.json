@@ -9,9 +9,9 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@seedprotocol/gateway-hyper": "0.8.4"
+    "@seedprotocol/gateway-hyper": "0.8.5"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   }
 }

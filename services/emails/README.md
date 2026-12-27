@@ -5,7 +5,7 @@ Author transactional and marketing HTML emails with Tailwind via
 `permapress_api/emails/templates/emails/` for Django `send_mail` and the
 staff gallery.
 
-Requires **Node 20+**.
+Requires **Node 22.12+**.
 
 ## Commands
 

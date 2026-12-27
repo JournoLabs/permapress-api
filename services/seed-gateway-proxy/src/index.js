@@ -2,7 +2,7 @@
  * Path B — app-server Hyper gateway proxy for the browser SPA.
  *
  * Keep SEED_GATEWAY_HYPER_KEY on this process only (never VITE_*).
- * Prefer Node 20+ (not Bun) for Holepunch natives.
+ * Prefer Node 22.12+ (not Bun) for Holepunch natives.
  *
  *   SEED_GATEWAY_HYPER_KEY=<z32> node src/index.js
  *

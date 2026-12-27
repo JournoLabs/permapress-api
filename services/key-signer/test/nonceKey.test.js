@@ -13,9 +13,6 @@ test('the dev dependency is the @seedprotocol/publish feed-publish uses', () => 
 })
 
 test('publishNonceKey matches Seed’s for every part', async () => {
-  // Seed's EAS dependency needs this before it loads under Node (feed-publish's test script
-  // imports it the same way).
-  await import('@seedprotocol/sdk/node-eas-lodash')
   const seed = await import('@seedprotocol/publish')
   for (const key of ['run:46:1', 'run:51:3', 'anchor:12:1', 'é ünïcode']) {
     for (const part of [1, 2, 8, 100]) {

@@ -85,6 +85,9 @@ while the machine's `value` is still `'restoreFromDb'`. In Node, nothing waits f
 
 ## 5. eas-sdk's ESM build can't load in Node
 
+**Fixed in 0.8.5.** Seed encodes attestation data itself and no longer depends on eas-sdk, so Node
+needs no loader hook. The hook is gone from the image and the tests.
+
 **Symptom.** The process crashes on import. Node's ESM loader rejects a named import from
 CommonJS `lodash`.
 

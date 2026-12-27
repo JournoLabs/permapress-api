@@ -194,7 +194,7 @@ manage +args:
 pytest *args:
     @docker compose run --rm django pytest {{args}}
 
-# emails-install: Install Maizzle deps (host Node 20+).
+# emails-install: Install Maizzle deps (host Node 22.12+).
 emails-install:
     @cd services/emails && npm install
 

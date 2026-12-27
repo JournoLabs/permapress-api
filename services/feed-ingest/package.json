@@ -10,13 +10,13 @@
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
-    "@seedprotocol/mapping": "0.8.4",
+    "@seedprotocol/mapping": "0.8.5",
     "jsdom": "^26.1.0",
     "parse5": "8.0.1",
     "rss-parser": "^3.13.0",
     "undici": "^7.30.1"
   },
   "engines": {
-    "node": ">=20.18.1"
+    "node": ">=22.12.0"
   }
 }

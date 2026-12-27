@@ -38,8 +38,8 @@ test('anything else stays a 500 with its message', () => {
   assert.deepEqual(publishErrorResponse('boom'), { status: 500, body: { error: 'boom' } })
 })
 
-// Shaped as Seed 0.7.13's EasSchemasNotRegisteredError. The class itself can't be imported here:
-// @seedprotocol/publish's root pulls in eas-sdk's ESM build, which Node can't load (UPSTREAM #5).
+// Shaped as Seed 0.7.13's EasSchemasNotRegisteredError, so this file loads without
+// @seedprotocol/publish.
 function schemasNotRegistered(missing) {
   const err = new Error(`EAS schemas are not registered: ${missing.join(', ')}`)
   err.name = 'EasSchemasNotRegisteredError'
