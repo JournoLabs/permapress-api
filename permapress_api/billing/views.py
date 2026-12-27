@@ -23,6 +23,7 @@ from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.siwe import generate_login_payload
 from permapress_api.billing.siwe import normalize_wallet
 from permapress_api.billing.siwe import verify_login_payload
+from permapress_api.billing.stripe_objects import price_configured
 from permapress_api.features import environment
 from permapress_api.features import feature_served
 from permapress_api.features import tester_features
@@ -47,12 +48,12 @@ def capabilities() -> list[str]:
     0291): on for everyone here, or for testers only (0305).
     """
     names = ["auth", "beta", "auto-publish", "auto-publish.test-outcome"]
-    if settings.STRIPE_API_KEY and settings.STRIPE_PRICE_ID:
+    if price_configured(settings.STRIPE_PRICE_ID):
         names.append("billing")
     if feature_served("handles"):
         names.append("handles")
         # Buying a handle needs its one-time price (0303).
-        if settings.STRIPE_API_KEY and settings.STRIPE_HANDLE_PRICE_ID:
+        if purchase.purchase_available():
             names.append("handles.buy")
     if feature_served("owner-removes-key"):
         names.append("keys-to-remove")
@@ -221,11 +222,7 @@ def _session_response(
         logger.exception("checkout failed (%s)", price_setting)
         return Response(
             {
-                "error": services.friendly_checkout_error(
-                    exc,
-                    price_setting,
-                    getattr(settings, price_setting),
-                ),
+                "error": services.friendly_checkout_error(exc, price_setting),
             },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )

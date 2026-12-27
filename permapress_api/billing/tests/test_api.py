@@ -26,6 +26,7 @@ from permapress_api.billing.siwe import create_login_message
 from permapress_api.billing.siwe import generate_login_payload
 from permapress_api.billing.siwe import normalize_wallet
 from permapress_api.billing.siwe import verify_login_payload
+from permapress_api.billing.views import capabilities
 
 PERIOD_END = 1_700_000_000
 
@@ -81,6 +82,26 @@ def test_health_without_stripe_or_sha(api_client: APIClient, settings) -> None:
     assert body["sha"] is None
     assert "billing" not in body["capabilities"]
     assert "auto-publish.test-outcome" in body["capabilities"]
+
+
+@pytest.mark.parametrize(
+    ("key", "price", "listed"),
+    [
+        ("rk_test_x", "price_x", True),
+        ("rk_test_x", "prod_x", False),
+        ("rk_test_x", "", False),
+        ("", "price_x", False),
+    ],
+)
+def test_billing_is_listed_only_when_its_price_can_be_sold(
+    settings,
+    key: str,
+    price: str,
+    listed: bool,  # noqa: FBT001
+) -> None:
+    settings.STRIPE_API_KEY = key
+    settings.STRIPE_PRICE_ID = price
+    assert ("billing" in capabilities()) is listed
 
 
 @pytest.mark.django_db
@@ -455,12 +476,12 @@ def test_login_refuses_an_invalid_address(api_client: APIClient, payload: dict) 
     ],
 )
 def test_a_rejected_stripe_key_says_which_setting(message: str) -> None:
-    text = friendly_checkout_error(Exception(message), "STRIPE_PRICE_ID", "price_1")
+    text = friendly_checkout_error(Exception(message), "STRIPE_PRICE_ID")
     assert "STRIPE_API_KEY" in text
     assert "STRIPE_PRICE_ID" in text
 
 
 def test_any_other_checkout_failure_keeps_its_words() -> None:
     message = "Your card was declined."
-    text = friendly_checkout_error(Exception(message), "STRIPE_PRICE_ID", "price_1")
+    text = friendly_checkout_error(Exception(message), "STRIPE_PRICE_ID")
     assert text == message

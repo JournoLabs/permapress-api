@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from permapress_api.billing.siwe import normalize_wallet_safe
 from permapress_api.billing.stripe_objects import event_object_dict
 from permapress_api.billing.stripe_objects import object_id
+from permapress_api.billing.stripe_objects import price_configured
 from permapress_api.billing.stripe_objects import stripe_client
 from permapress_api.billing.stripe_objects import stripe_field
 from permapress_api.features import feature_on
@@ -47,7 +48,7 @@ def handles_off_for(wallet: str) -> Response | None:
 
 
 def purchase_available() -> bool:
-    return bool(settings.STRIPE_API_KEY and settings.STRIPE_HANDLE_PRICE_ID)
+    return price_configured(settings.STRIPE_HANDLE_PRICE_ID)
 
 
 def check_target(

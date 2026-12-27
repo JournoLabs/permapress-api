@@ -37,7 +37,8 @@ class FeedPipeline(models.Model):
     mapping_updated_at = models.DateTimeField(blank=True, null=True)
     publish_when = models.JSONField(default=dict, blank=True)
     # Every item_key in the feed at the last Turn on. Poll never runs these:
-    # an item that arrived while off is missed, not published late (0149).
+    # an item that arrived while off is missed, not published late (0149). A change of
+    # publication while on adds the items another feed's Re-publish holds.
     baseline_item_keys = models.JSONField(default=list, blank=True)
     enabled = models.BooleanField(default=False)
     # Why the server turned it off, when it did (0222): "premium_ended", or blank

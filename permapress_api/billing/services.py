@@ -263,6 +263,85 @@ def settle_customer(
     return customer_id, sub
 
 
+def _paid_customer(
+    wallet: str,
+    except_id: str,
+) -> tuple[str, stripe.Subscription] | None:
+    """
+    A customer besides ``except_id`` whose metadata names the wallet and who holds a
+    premium subscription, with that subscription. Stripe errors raise.
+    """
+    found = stripe_client().Customer.search(
+        query=f'metadata["wallet_address"]:"{wallet}"',
+        limit=100,
+    )
+    for customer in found.data:
+        if customer.id == except_id:
+            continue
+        try:
+            sub = current_subscription(customer.id)
+        except stripe.InvalidRequestError as exc:
+            # Search lags, so it can find a customer that is gone.
+            if not STALE_CUSTOMER_RE.search(str(exc)):
+                raise
+            continue
+        if sub and sub.status in PREMIUM_STATUSES:
+            return customer.id, sub
+    return None
+
+
+def end_deleted_customer(customer_id: str) -> None:
+    """
+    End the Premium a deleted Stripe customer paid for, and turn its Auto-publish off
+    (0222), unless another customer speaks for the wallet. Does nothing for a customer
+    that isn't deleted or that no wallet here follows. Stripe errors raise.
+
+    A deleted customer has no metadata, so our rows name the wallet: its mapping, or
+    its subscription when Checkout has already replaced the customer. Deleting cancels
+    the subscriptions, and Stripe doesn't document what listing them answers, so they
+    aren't listed.
+    """
+    mapping = Customer.objects.filter(stripe_customer_id=customer_id).first()
+    row = Subscription.objects.filter(stripe_customer_id=customer_id).first()
+    if mapping:
+        wallet = mapping.wallet_address
+    elif row:
+        wallet = row.wallet_address
+    else:
+        return
+    customer = stripe_client().Customer.retrieve(customer_id)
+    if not getattr(customer, "deleted", False):
+        return
+
+    followed_id, followed_sub = settle_customer(wallet, customer_id, None)
+    if followed_sub is None or followed_sub.status not in PREMIUM_STATUSES:
+        paid = _paid_customer(wallet, except_id=customer_id)
+        if paid:
+            followed_id, followed_sub = paid
+            set_customer_mapping(wallet, followed_id)
+    if followed_id == customer_id:
+        # The next Checkout makes a new customer, and the status read keeps our row.
+        clear_customer_mapping(wallet)
+    if followed_sub and followed_sub.status in PREMIUM_STATUSES | {"past_due"}:
+        apply_subscription_to_db(wallet, followed_id, followed_sub)
+        return
+
+    row = get_subscription(wallet)
+    if row is None or row.stripe_customer_id != customer_id:
+        return
+    row.status = "canceled"
+    row.cancel_at_period_end = False
+    row.save()
+    _turn_off_auto_publish(wallet)
+
+
+def _turn_off_auto_publish(wallet: str) -> None:
+    """Premium ended: turn its Auto-publish off and say which (0222)."""
+    from permapress_api.auto_publish.services import turn_off_for_ended_subscription  # noqa: PLC0415
+
+    turn_off_for_ended_subscription(wallet)
+
+
 def pull_subscription_from_stripe(wallet: str) -> Subscription | None:
     customer_id = get_customer_id(wallet)
     if not customer_id:
@@ -475,6 +554,7 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
             return
         wallet_raw = extract_wallet_from_customer(customer_id)
         if not wallet_raw:
+            end_deleted_customer(customer_id)
             return
         wallet = normalize_wallet_safe(wallet_raw)
         if not wallet:
@@ -491,28 +571,17 @@ def handle_stripe_event(event: stripe.Event) -> None:  # noqa: C901, PLR0911, PL
             return
         apply_subscription_to_db(wallet, followed_id, followed_sub)
         if followed_sub.status in ENDED_STATUSES:
-            # Premium ended: turn its Auto-publish off and say which (0222).
-            from permapress_api.auto_publish.services import (  # noqa: PLC0415
-                turn_off_for_ended_subscription,
-            )
-
-            turn_off_for_ended_subscription(wallet)
+            _turn_off_auto_publish(wallet)
 
 
-def friendly_checkout_error(exc: BaseException, setting: str, price_id: str) -> str:
+def friendly_checkout_error(exc: BaseException, setting: str) -> str:
     """
     A Checkout failure in words an operator can act on. ``setting`` names the price
-    setting the session used and ``price_id`` is its value, so a handle checkout
-    points at ``STRIPE_HANDLE_PRICE_ID`` and a subscription at ``STRIPE_PRICE_ID``.
+    setting the session used, so a handle checkout points at
+    ``STRIPE_HANDLE_PRICE_ID`` and a subscription at ``STRIPE_PRICE_ID``.
     """
     msg = str(exc)
-    if re.search(
-        r"No such price|Invalid.*price",
-        msg,
-        re.IGNORECASE,
-    ) or price_id.startswith(
-        "prod_",
-    ):
+    if re.search(r"No such price|Invalid.*price", msg, re.IGNORECASE):
         return (
             f"{setting} must be a Price id starting with price_ "
             "(not a Product id prod_…). Product → Pricing → copy Price id."

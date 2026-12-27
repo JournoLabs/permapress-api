@@ -31,6 +31,7 @@ from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
 from permapress_api.auto_publish.site_migration.linkback import LinkCheck
 from permapress_api.auto_publish.site_migration.linkback import seed_uid_from_page
 from permapress_api.auto_publish.tests.conftest import MIGRATION_PUBLICATION
+from permapress_api.auto_publish.tests.conftest import OTHER_MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import make_grant
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
@@ -548,6 +549,35 @@ def test_a_second_batch_adds_to_the_counts_and_reruns_a_done_republish(api, m, k
     assert m.status == Migration.Status.RUNNING
     assert m.finished_at is None
     assert MigrationApproval.objects.filter(migration=m).count() == 2  # noqa: PLR2004
+
+
+def test_a_republish_whose_feed_changed_publication_cant_be_approved(api, m, key):
+    """A done Re-publish doesn't block the change, and can be approved again."""
+    m.status = Migration.Status.DONE
+    pick(m, "post-1")
+    body = body_for(key, batch(api, m))
+    # The signed text names the publication by its name, which can stay the same.
+    FeedPipeline.objects.filter(pk=m.pipeline_id).update(
+        publication_seed_uid=OTHER_MIGRATION_PUBLICATION,
+    )
+    res = approve(api, m, body)
+    assert res.status_code == status.HTTP_409_CONFLICT, res.data
+    assert res.data["code"] == "publication_changed"
+    assert res.data["error"] == (
+        "This Auto-publish now publishes to another publication. "
+        "Start a new Re-publish for these posts."
+    )
+    assert not MigrationApproval.objects.exists()
+    assert cand(m, "post-1").state == State.INSPECTED
+
+
+def test_approve_locks_the_pipeline_before_the_republish(api, m, key, row_locks):
+    """The order a save takes them in, so the two can't deadlock."""
+    pick(m, "post-1")
+    body = body_for(key, batch(api, m))
+    row_locks.clear()
+    assert approve(api, m, body).status_code == status.HTTP_201_CREATED
+    assert row_locks == [("FeedPipeline", True), ("Migration", False)]
 
 
 def test_approve_needs_every_field(api, m, key):

@@ -12,11 +12,6 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("git") is None or shutil.which("bash") is None,
-    reason="needs git and bash",
-)
-
 GIT = shutil.which("git") or "git"
 BASH = shutil.which("bash") or "bash"
 UPDATE = Path(__file__).resolve().parent.parent / "scripts" / "update.sh"

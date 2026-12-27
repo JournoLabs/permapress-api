@@ -19,6 +19,8 @@ SETUP_COMMANDS = (
     "setup_anchor_schedule",
     # Beat starts each approved Re-publish post, one at a time, after live feeds.
     "setup_migration_queue_schedule",
+    # Beat settles the runs a dead worker left, or queues them again.
+    "setup_run_sweep_schedule",
     # Each signer-held session key names its managed account (permapress 0319).
     # Remove once both signer stacks refuse bare hashes.
     "tag_signer_keys",

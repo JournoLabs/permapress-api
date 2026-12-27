@@ -27,6 +27,7 @@ from django.utils import timezone
 from permapress_api.auto_publish.grants import get_grant_for_wallet
 from permapress_api.auto_publish.grants import is_grant_active
 from permapress_api.auto_publish.ingest_client import FetchRefusedError
+from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
@@ -154,9 +155,12 @@ def batch_cache_key(migration_id: int, hash_: str) -> str:
 
 
 def publication_label(migration: Migration) -> str:
+    """The publication's name, or its uid once the feed's name is another one's."""
     pipeline = migration.pipeline
-    name = pipeline.publication_name.strip() if pipeline else ""
-    return name or migration.publication_seed_uid
+    uid = migration.publication_seed_uid
+    if pipeline is None or pipeline.publication_seed_uid != uid:
+        return uid
+    return pipeline.publication_name.strip() or uid
 
 
 def _held_names(migration: Migration, cands: list[MigrationCandidate]) -> list[dict]:
@@ -394,6 +398,11 @@ def approve(
     migration = Migration.objects.on_this_chain().get(pk=migration_id)
     _check_link_now(migration)
     with transaction.atomic():
+        # The pipeline's row lock, then the Re-publish's: the order a feed save takes
+        # them in. A save changing the publication lands before this or waits for it.
+        FeedPipeline.objects.select_for_update(no_key=True).filter(
+            pk=migration.pipeline_id,
+        ).first()
         migration = (
             Migration.objects.on_this_chain()
             .select_for_update(of=("self",))
@@ -410,6 +419,19 @@ def approve(
                 409,
                 "not_ready",
                 "Posts can be approved once every page has been read.",
+            )
+        # An ended Re-publish doesn't hold the feed to its publication, but a done one
+        # can be approved again and a failed one restarted.
+        pipeline = migration.pipeline
+        if (
+            pipeline is not None
+            and pipeline.publication_seed_uid != migration.publication_seed_uid
+        ):
+            _refuse(
+                409,
+                "publication_changed",
+                "This Auto-publish now publishes to another publication. "
+                "Start a new Re-publish for these posts.",
             )
         refresh_when(migration)
         batch = build_batch(migration, issued)

@@ -80,6 +80,7 @@ from permapress_api.auto_publish.services import mapping_changed
 from permapress_api.auto_publish.services import parse_unassigned_author
 from permapress_api.auto_publish.services import pipeline_to_dict
 from permapress_api.auto_publish.services import release_held_author
+from permapress_api.auto_publish.services import republished_item_keys
 from permapress_api.auto_publish.services import retry_run
 from permapress_api.auto_publish.services import run_to_dict
 from permapress_api.auto_publish.services import set_author_entries
@@ -88,6 +89,7 @@ from permapress_api.auto_publish.site_migration.control import pause_on_pipeline
 from permapress_api.auto_publish.site_migration.fetching import REQUEST_BUDGET_S
 from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.site_migration.fetching import OverBudgetError
+from permapress_api.auto_publish.site_migration.ticker import migrated_urls
 from permapress_api.auto_publish.support import Actor
 from permapress_api.auto_publish.support import InvalidSupportAccessError
 from permapress_api.auto_publish.support import pipeline_snapshot
@@ -112,6 +114,8 @@ from permapress_api.features import feature_on
 from permapress_api.users.models import User
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from rest_framework.request import Request
     from rest_framework.views import APIView
 
@@ -310,16 +314,16 @@ def _or_stored(value: str | None, stored: str) -> str:
     return stored if value is None else value
 
 
-def _baseline_or_refuse(feed_url: str) -> tuple[list[str] | None, Response | None]:
-    """
-    Read the feed before turning on (0149). Without the list of items already
-    there, the first poll would seal all of them, so a feed that can't be read
-    is not turned on.
-    """
+def _keys_or_refuse(
+    feed_url: str,
+    read: Callable[[], list[str]],
+    why: str,
+) -> tuple[list[str] | None, Response | None]:
+    """The item keys `read` finds in the feed, or a 502 saying why it was needed."""
     try:
-        return feed_item_keys(feed_url), None
+        return read(), None
     except Exception as exc:  # noqa: BLE001
-        logger.info("Turn on baseline failed for %s: %s", feed_url, exc)
+        logger.info("Reading %s for a save failed: %s", feed_url, exc)
         if isinstance(exc, httpx.HTTPStatusError):
             reason = f"it answered {exc.response.status_code}"
         elif isinstance(exc, httpx.TimeoutException):
@@ -331,14 +335,41 @@ def _baseline_or_refuse(feed_url: str) -> tuple[list[str] | None, Response | Non
         else:
             reason = "it isn't a feed we can read"
         return None, Response(
-            {
-                "error": (
-                    f"Couldn't read the feed: {reason}. Turning on needs to see "
-                    "which items are already there, so it stayed off."
-                ),
-            },
+            {"error": f"Couldn't read the feed: {reason}. {why}"},
             status=status.HTTP_502_BAD_GATEWAY,
         )
+
+
+def _baseline_or_refuse(feed_url: str) -> tuple[list[str] | None, Response | None]:
+    """
+    Read the feed before turning on (0149). Without the list of items already
+    there, the first poll would seal all of them, so a feed that can't be read
+    is not turned on.
+    """
+    return _keys_or_refuse(
+        feed_url,
+        lambda: feed_item_keys(feed_url),
+        "Turning on needs to see which items are already there, so it stayed off.",
+    )
+
+
+def _republished_or_refuse(
+    pipeline: FeedPipeline,
+) -> tuple[list[str] | None, Response | None]:
+    """
+    Before a running feed leaves its publication: the items in it that a Re-publish
+    through another feed holds. The poll finds those Re-publishes by publication, so
+    after the change it would publish their posts again. Reads nothing without one.
+    """
+    migrated = migrated_urls(pipeline, through_others=True)
+    if not migrated:
+        return [], None
+    return _keys_or_refuse(
+        pipeline.feed_url,
+        lambda: republished_item_keys(pipeline.feed_url, migrated),
+        "Changing the publication needs to see which posts a Re-publish already has, "
+        "so nothing was saved.",
+    )
 
 
 # A Re-publish in these states no longer needs its pipeline.
@@ -347,6 +378,64 @@ MIGRATION_FINISHED = (
     Migration.Status.CANCELLED,
     Migration.Status.FAILED,
 )
+
+
+def _items_to_skip(
+    pipeline: FeedPipeline,
+    fields: dict[str, Any],
+    requested: str,
+) -> tuple[list[str] | None, Response | None]:
+    """The pipeline's ``baseline_item_keys`` after this save, or the refusal."""
+    stored = pipeline.baseline_item_keys or []
+    if not fields["enabled"]:
+        return stored, None
+    # Off → on, or a new feed while on: what is in the feed now is not new.
+    if not pipeline.enabled or fields["feed_url"] != pipeline.feed_url:
+        return _baseline_or_refuse(fields["feed_url"])
+    if requested in ("", pipeline.publication_seed_uid):
+        return stored, None
+    keys, refused = _republished_or_refuse(pipeline)
+    if keys is None:
+        return None, refused
+    return list(dict.fromkeys([*stored, *keys])), None
+
+
+def _lock_publication(
+    pipeline: FeedPipeline,
+    requested: str,
+) -> tuple[str, Response | None]:
+    """The publication a save writes, under the pipeline's row lock, or the refusal.
+
+    An unfinished Re-publish publishes to the pipeline's publication, and the owner's
+    approval names it, so it can't change. Starting and approving a Re-publish take the
+    same lock, so neither lands between this check and the save. ``no_key`` lets the
+    ticker insert a run, holding the Re-publish's lock, without waiting for this one.
+    A save that names no publication keeps the row's, which may be newer than
+    ``pipeline``'s.
+    """
+    locked = (
+        FeedPipeline.objects.select_for_update(no_key=True)
+        .filter(pk=pipeline.pk)
+        .first()
+    )
+    if locked is None:
+        return "", Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
+    if not requested or requested == locked.publication_seed_uid:
+        return locked.publication_seed_uid, None
+    unfinished = Migration.objects.filter(pipeline=locked).exclude(
+        status__in=MIGRATION_FINISHED,
+    )
+    if unfinished.exists():
+        return "", Response(
+            {
+                "error": (
+                    "A Re-publish is using this feed, so the feed's publication "
+                    "can't change. Cancel the Re-publish or let it finish first."
+                ),
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    return requested, None
 
 
 class FeedPipelineListView(OwnerOrSupportAPIView):
@@ -467,7 +556,7 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
         assert pipeline is not None
         return Response(pipeline_to_dict(pipeline))
 
-    def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911, PLR0912
+    def put(self, request: Request, pipeline_id: str) -> Response:  # noqa: C901, PLR0911
         actor = self.actor
         premium_err = _require_premium(actor.wallet)
         if premium_err:
@@ -501,23 +590,22 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
             if isinstance(request.data, dict)
             else None
         )
-        if isinstance(publication_seed_uid, str) and publication_seed_uid.strip():
-            pipeline.publication_seed_uid = publication_seed_uid.strip()
+        requested = (
+            publication_seed_uid.strip()
+            if isinstance(publication_seed_uid, str)
+            else ""
+        )
         pipeline.publication_name = _or_stored(
             fields["publication_name"],
             pipeline.publication_name,
         )
 
-        # Off → on, or a new feed while on: what is in the feed now is not new.
         turning_on = fields["enabled"] and not pipeline.enabled
-        if turning_on or (
-            fields["enabled"] and fields["feed_url"] != pipeline.feed_url
-        ):
-            keys, baseline_err = _baseline_or_refuse(fields["feed_url"])
-            if baseline_err:
-                return baseline_err
-            assert keys is not None
-            pipeline.baseline_item_keys = keys
+        skipped, skipped_err = _items_to_skip(pipeline, fields, requested)
+        if skipped_err:
+            return skipped_err
+        assert skipped is not None
+        pipeline.baseline_item_keys = skipped
 
         now = timezone.now()
         map_edit = mapping_changed(
@@ -540,6 +628,11 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
         pipeline.enabled = fields["enabled"]
         pipeline.last_error = ""
         with transaction.atomic():
+            # After the feed is read, so the lock isn't held through a slow site.
+            publication, refused = _lock_publication(pipeline, requested)
+            if refused:
+                return refused
+            pipeline.publication_seed_uid = publication
             pipeline.save()
             if map_edit:
                 # Posts already started finish under the map they were mapped with;

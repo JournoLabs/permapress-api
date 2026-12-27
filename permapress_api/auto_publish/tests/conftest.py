@@ -9,10 +9,12 @@ from unittest import mock
 
 import httpx
 import pytest
+from django.db.models import QuerySet
 from eth_abi import encode
 from eth_utils import keccak
 
 from permapress_api import chain_rpc
+from permapress_api.auto_publish import tasks
 
 CHAIN_BLOCK = 1_000
 
@@ -25,6 +27,22 @@ def chain_block():
         return_value=CHAIN_BLOCK,
     ) as read:
         yield read
+
+
+@pytest.fixture(autouse=True)
+def mapping_sent_at_once(request):
+    """Each test runs in a transaction that never commits, so queue_mapping would send
+    nothing, and a test that nothing was sent would always pass. A test that captures
+    commits gets the real one."""
+    if "django_capture_on_commit_callbacks" in request.fixturenames:
+        yield
+        return
+
+    def send(run) -> None:
+        tasks.map_feed_item.delay(run.pk)
+
+    with mock.patch("permapress_api.auto_publish.services.queue_mapping", send):
+        yield
 
 
 # --- a fake chain for keys the owner must remove (0301) ----------------------------
@@ -98,6 +116,23 @@ def migration(db):
         source_url="https://ghost.test/",
         scope="https://ghost.test/",
     )
+
+
+@pytest.fixture
+def row_locks():
+    """Each ``select_for_update`` as (model name, no_key), in order.
+
+    Tests run on SQLite, which drops FOR UPDATE from the SQL.
+    """
+    taken: list[tuple[str, bool]] = []
+    real = QuerySet.select_for_update
+
+    def record(self, *args, **kwargs):
+        taken.append((self.model.__name__, kwargs.get("no_key", False)))
+        return real(self, *args, **kwargs)
+
+    with mock.patch.object(QuerySet, "select_for_update", record):
+        yield taken
 
 
 OTHER_MIGRATION_WALLET = "0x00000000000000000000000000000000000000b3"

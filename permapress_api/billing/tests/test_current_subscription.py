@@ -10,9 +10,11 @@ import pytest
 import stripe
 from django.test import Client
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.billing import services
+from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Customer
 from permapress_api.billing.models import StripeEvent
 from permapress_api.billing.models import Subscription
@@ -477,3 +479,167 @@ def test_only_a_customer_stripe_does_not_know_is_replaced_on_an_error(
 
     assert res.status_code == answer
     assert Customer.objects.get(pk=WALLET).stripe_customer_id == mapped
+
+
+@pytest.fixture
+def customer_deleted(held_by):
+    """Staff deleted CUSTOMER_ID in Stripe; yields the customers a search finds.
+
+    Stripe doesn't say what listing a deleted customer's subscriptions answers, so the
+    list still shows what it held: nothing may depend on it.
+    """
+    deleted = stripe.Customer.construct_from(
+        {"id": CUSTOMER_ID, "object": "customer", "deleted": True},
+        "sk_test",
+    )
+    found: list[SimpleNamespace] = []
+    with (
+        mock.patch("stripe.Customer.retrieve", return_value=deleted),
+        mock.patch(
+            "stripe.Customer.search",
+            side_effect=lambda **_: SimpleNamespace(data=found),
+        ),
+    ):
+        yield found
+
+
+def _feed_state(feed: FeedPipeline) -> tuple[bool, str]:
+    feed.refresh_from_db()
+    return feed.enabled, feed.off_reason
+
+
+def test_deleting_the_customer_ends_premium(
+    paid_wallet,
+    customer_deleted,
+    feed,
+) -> None:
+    res = _deliver(NEW, "customer.subscription.deleted")
+
+    assert res.status_code == status.HTTP_200_OK
+    assert Subscription.objects.get(pk=WALLET).status == "canceled"
+    assert _feed_state(feed) == (False, "premium_ended")
+
+
+def test_after_its_customer_is_deleted_a_wallet_can_start_over(
+    paid_wallet,
+    customer_deleted,
+) -> None:
+    _deliver(NEW, "customer.subscription.deleted")
+
+    client = APIClient(HTTP_AUTHORIZATION=f"Bearer {sign_billing_jwt(WALLET)}")
+    billing = client.get("/api/billing/status")
+    portal = client.post(
+        "/api/billing/portal",
+        {"returnUrl": "https://app.test/settings"},
+        format="json",
+    )
+    with (
+        mock.patch(
+            "stripe.Customer.create",
+            return_value=SimpleNamespace(id="cus_new"),
+        ),
+        mock.patch(
+            "stripe.checkout.Session.create",
+            return_value=SimpleNamespace(url="https://checkout.test/s"),
+        ) as session,
+    ):
+        checkout = client.post(
+            "/api/billing/checkout",
+            {"successUrl": "https://app.test/ok", "cancelUrl": "https://app.test/no"},
+            format="json",
+        )
+
+    assert billing.json()["status"] == "canceled"
+    assert portal.status_code == status.HTTP_400_BAD_REQUEST
+    assert portal.json() == {"error": services.NO_BILLING_CUSTOMER}
+    assert checkout.status_code == status.HTTP_200_OK
+    assert session.call_args.kwargs["customer"] == "cus_new"
+
+
+def test_a_customer_replaced_before_its_deletion_lands_still_ends_premium(
+    held_by,
+    customer_deleted,
+    feed,
+) -> None:
+    """Checkout already gave the wallet a new customer, which has bought nothing."""
+    Customer.objects.create(wallet_address=WALLET, stripe_customer_id=OTHER_CUSTOMER)
+    _row(OLD, "active")
+
+    _deliver(OLD, "customer.subscription.deleted")
+
+    assert _follows() == (OTHER_CUSTOMER, OLD, "canceled")
+    assert _feed_state(feed) == (False, "premium_ended")
+
+
+@pytest.mark.parametrize("other_status", ["active", "past_due"])
+def test_deleting_a_customer_keeps_the_mapped_ones_subscription(
+    held_by,
+    customer_deleted,
+    feed,
+    other_status,
+) -> None:
+    Customer.objects.create(wallet_address=WALLET, stripe_customer_id=OTHER_CUSTOMER)
+    _row(OLD, "active")
+    held_by[OTHER_CUSTOMER] += [_stripe_sub(NEW, other_status)]
+
+    _deliver(OLD, "customer.subscription.deleted")
+
+    assert _follows() == (OTHER_CUSTOMER, NEW, other_status)
+    assert _feed_state(feed) == (True, "")
+
+
+def test_deleting_the_mapped_customer_moves_the_wallet_to_another_that_pays(
+    held_by,
+    paid_wallet,
+    customer_deleted,
+    feed,
+) -> None:
+    customer_deleted += [
+        # Search lags, so it can still find the deleted one.
+        SimpleNamespace(id=CUSTOMER_ID),
+        SimpleNamespace(id="cus_unpaid"),
+        SimpleNamespace(id=OTHER_CUSTOMER),
+    ]
+    held_by["cus_unpaid"] += [_stripe_sub("sub_unpaid", "canceled")]
+    held_by[OTHER_CUSTOMER] += [_stripe_sub(OLD, "active")]
+
+    _deliver(NEW, "customer.subscription.deleted")
+
+    assert _follows() == (OTHER_CUSTOMER, OLD, "active")
+    assert _feed_state(feed) == (True, "")
+
+
+@pytest.mark.parametrize("call", ["retrieve", "search"])
+def test_a_stripe_error_about_a_deleted_customer_answers_500_so_stripe_retries(
+    paid_wallet,
+    customer_deleted,
+    feed,
+    call,
+) -> None:
+    with mock.patch(
+        f"stripe.Customer.{call}",
+        side_effect=stripe.APIConnectionError("Stripe is down"),
+    ):
+        res = _deliver(NEW, "customer.subscription.deleted")
+
+    assert res.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert not StripeEvent.objects.filter(pk="evt_sub").exists()
+    assert _follows() == (CUSTOMER_ID, NEW, "active")
+    assert _feed_state(feed) == (True, "")
+
+    _deliver(NEW, "customer.subscription.deleted")
+
+    assert Subscription.objects.get(pk=WALLET).status == "canceled"
+
+
+def test_a_customer_that_only_lacks_a_wallet_ends_nothing(paid_wallet, feed) -> None:
+    nameless = stripe.Customer.construct_from(
+        {"id": CUSTOMER_ID, "metadata": {}},
+        "sk_test",
+    )
+    with mock.patch("stripe.Customer.retrieve", return_value=nameless):
+        res = _deliver(NEW, "customer.subscription.deleted")
+
+    assert res.status_code == status.HTTP_200_OK
+    assert _follows() == (CUSTOMER_ID, NEW, "active")
+    assert _feed_state(feed) == (True, "")

@@ -23,6 +23,8 @@ from permapress_api.auto_publish.publish_client import publish_property_bag
 from permapress_api.auto_publish.publish_client import read_block
 from permapress_api.auto_publish.services import map_run
 from permapress_api.auto_publish.services import publish_run
+from permapress_api.auto_publish.services import retry_run
+from permapress_api.auto_publish.site_migration.inspect import run_publication
 from permapress_api.auto_publish.tests.conftest import CHAIN_BLOCK
 from permapress_api.billing.models import Subscription
 
@@ -30,6 +32,7 @@ WALLET = "0x0000000000000000000000000000000000000003"
 MANAGED = "0x00000000000000000000000000000000000000bb"
 OTHER_MANAGED = "0x00000000000000000000000000000000000000cc"
 PUB_UID = "pub-seed-uid-nonce-001"
+NEW_PUB_UID = "pub-seed-uid-nonce-002"
 SEED_UID = "0x" + ("11" * 32)
 OTHER_UID = "0x" + ("22" * 32)
 TX = "0x" + ("aa" * 32)
@@ -441,6 +444,110 @@ def test_a_used_key_with_nothing_landed_still_honours_when(premium_wallet: str) 
     _look, queue = _map(run, {"outcome": "none"})
     queue.assert_not_called()
     assert run.status == FeedItemRun.Status.SKIPPED
+
+
+# —— The feed's publication changed after a try went out ——
+
+
+def _try_again_elsewhere(run: FeedItemRun, landed: dict | Exception):
+    """The feed changes publication, then the owner presses Try again on the run."""
+    FeedPipeline.objects.filter(pk=run.pipeline_id).update(
+        publication_seed_uid=NEW_PUB_UID,
+    )
+    run = FeedItemRun.objects.get(pk=run.pk)
+    with mock.patch("permapress_api.auto_publish.tasks.map_feed_item.delay"):
+        retry_run(run)
+    outcome = (
+        {"side_effect": landed}
+        if isinstance(landed, Exception)
+        else {"return_value": landed}
+    )
+    with (
+        mock.patch(LOOKUP, **outcome),
+        mock.patch(
+            "permapress_api.auto_publish.services.apply_mapping",
+            side_effect=lambda **_: dict(BAG),
+        ),
+        mock.patch(QUEUE),
+    ):
+        map_run(run.pk)
+    return FeedItemRun.objects.get(pk=run.pk)
+
+
+def _sent_to_the_old_publication(wallet: str) -> FeedItemRun:
+    return _used_key(wallet, property_bag={**BAG, "publication": PUB_UID})
+
+
+@pytest.mark.django_db
+def test_a_late_seal_counts_for_the_publication_it_was_sent_to(
+    premium_wallet: str,
+) -> None:
+    run = _try_again_elsewhere(
+        _sent_to_the_old_publication(premium_wallet),
+        _sealed(),
+    )
+    assert run.status == FeedItemRun.Status.SEALED
+    assert run_publication(run) == PUB_UID
+
+
+@pytest.mark.django_db
+def test_a_try_under_a_used_key_goes_where_the_first_one_did(
+    premium_wallet: str,
+) -> None:
+    # feed-publish continues the Post it sent under the key, whatever this bag says,
+    # and a send still pending may land before this one.
+    run = _try_again_elsewhere(
+        _sent_to_the_old_publication(premium_wallet),
+        {"outcome": "none"},
+    )
+    assert run.status == FeedItemRun.Status.AWAITING_SIGNER, run.error
+    with mock.patch(PUBLISH, return_value=_sealed()) as pub:
+        publish_run(run.pk)
+    assert pub.call_args.kwargs["property_bag"]["publication"] == PUB_UID
+    run = FeedItemRun.objects.get(pk=run.pk)
+    assert run.status == FeedItemRun.Status.SEALED
+    assert run_publication(run) == PUB_UID
+
+
+@pytest.mark.django_db
+def test_a_lookup_that_fails_keeps_the_publication_for_the_next_try(
+    premium_wallet: str,
+) -> None:
+    run = _try_again_elsewhere(
+        _sent_to_the_old_publication(premium_wallet),
+        RuntimeError("RPC down"),
+    )
+    assert run.status == FeedItemRun.Status.FAILED
+    assert run_publication(run) == PUB_UID
+    run = _try_again_elsewhere(run, _sealed())
+    assert run_publication(run) == PUB_UID
+
+
+@pytest.mark.django_db
+def test_a_reverted_try_leaves_the_item_to_the_new_publication(
+    premium_wallet: str,
+) -> None:
+    # It attested nothing and can't land any more; the next key has sent nothing.
+    run = _try_again_elsewhere(
+        _sent_to_the_old_publication(premium_wallet),
+        {"outcome": "reverted", "transactionHash": TX},
+    )
+    assert run.status == FeedItemRun.Status.AWAITING_SIGNER, run.error
+    assert run.property_bag is not None
+    assert run.property_bag["publication"] == NEW_PUB_UID
+
+
+@pytest.mark.django_db
+def test_an_item_never_sent_goes_to_the_new_publication(premium_wallet: str) -> None:
+    run = _run(
+        premium_wallet,
+        status=FeedItemRun.Status.FAILED,
+        property_bag={**BAG, "publication": PUB_UID},
+    )
+    assert run_publication(run) == PUB_UID  # the feed's own, until it changes
+    run = _try_again_elsewhere(run, AssertionError("nothing to look up"))
+    assert run.status == FeedItemRun.Status.AWAITING_SIGNER, run.error
+    assert run_publication(run) == NEW_PUB_UID
 
 
 # —— The feed-publish client ——
