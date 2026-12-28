@@ -14,4 +14,4 @@ echo 'Starting flower'
 
 exec watchfiles --filter python celery.__main__.main \
     --args \
-    "-A config.celery_app -b \"${REDIS_URL}\" flower"
+    "-A config.celery_app flower"

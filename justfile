@@ -1,6 +1,6 @@
 export COMPOSE_FILE := "docker-compose.local.yml"
 # Every recipe sees the opt-out profiles (down, logs, exec); `just up` narrows this to what it starts.
-export COMPOSE_PROFILES := "billing,fixtures"
+export COMPOSE_PROFILES := "billing,fixtures,gateway"
 
 ## Just does not yet manage signals for subprocesses reliably, which can lead to unexpected behavior.
 ## Exercise caution before expanding its usage in production environments.
@@ -28,7 +28,8 @@ ensure-local-ssl:
 # Path B (the Seed gateway the app and feed-publish upload through) reaches the remote
 # seed-protocol-server operator with SEED_GATEWAY_HYPER_KEY. On macOS `just up` starts a bridge in
 # the background that dials it from the Mac (Docker Desktop drops the HyperDHT holepunch from
-# containers) and points the container at it; elsewhere the container dials it itself.
+# containers) and points the container at it; elsewhere the container dials it itself. With no key,
+# seed-gateway-proxy isn't started.
 #   --hyper-key=Z32          use this operator key instead of .envs/.local/.django's (bridge only)
 #   --gateway-port=N         run the bridge on N instead of 1986
 #   --container-gateway      no bridge: the container dials HyperDHT itself
@@ -75,13 +76,19 @@ up *flags: ensure-local-ssl lock
       status=0
       upstream="$(scripts/gateway-bridge.sh start "$gateway_port" "$hyper_key")" || status=$?
       if (( status == 3 )); then
-        echo "just up: no operator key, so Path B is off: set SEED_GATEWAY_HYPER_KEY in .envs/.local/.django or pass --hyper-key=Z32" >&2
-        upstream=""
+        gateway=off upstream=""
       elif (( status != 0 )); then
         exit "$status"
       fi
     else
       scripts/gateway-bridge.sh stop
+      if [[ $gateway == container ]] && ! scripts/gateway-bridge.sh has-key; then gateway=off; fi
+    fi
+    if [[ $gateway == off ]]; then
+      echo "just up: no operator key, so Path B is off: set SEED_GATEWAY_HYPER_KEY in .envs/.local/.django or, on macOS, pass --hyper-key=Z32" >&2
+      off+=(seed-gateway-proxy)
+    else
+      profiles+=(gateway)
     fi
     # Empty means the container dials HyperDHT itself.
     export SEED_GATEWAY_LOCAL_UPSTREAM="$upstream"

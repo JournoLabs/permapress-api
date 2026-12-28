@@ -48,6 +48,9 @@ domain apps above the `users` starter are still greenfield.
 Requires Docker and [just](https://github.com/casey/just).
 
 ```bash
+mkdir -p .envs/.local
+cp compose/local/django.env.example .envs/.local/.django
+cp compose/local/postgres.env.example .envs/.local/.postgres
 sudo ./add_local_hosts.sh   # local.api / local.flower / local.traefik → 127.0.0.1
 # HTTPS: install mkcert once (brew install mkcert nss && mkcert -install)
 just build
@@ -56,14 +59,15 @@ just up                     # mkcert → .local-ssl/; Traefik :80/:443 → djang
 just up --no-billing --no-fixtures  # flags compose: also --local-gateway, --twin (see justfile)
 just logs django
 just logs stripe-listen
-just manage migrate
 just manage createsuperuser # staff user gates Flower + Traefik dashboard
 just pytest
 just down
 ```
 
-Env files (gitignored): `.envs/.local/.django`, `.envs/.local/.postgres`. Compose marks them
-optional so CI can synthesize dummies.
+Django runs the migrations when it starts, so `just manage migrate` is for a migration you add while
+it is up. Don't run it straight after `just up`: two migrations of an empty database at once fail.
+
+The files in `.envs/` are gitignored. The examples hold everything the stack needs to start.
 
 ### Local email (Mailgun)
 
@@ -143,7 +147,7 @@ Smoke-test the gateway proxy after `just up`:
 
 ```bash
 curl -sS https://api.local.permapress.xyz/api/seed-gateway/info
-docker compose exec seed-gateway-proxy node -e "fetch('http://127.0.0.1:1985/health').then(r=>r.text()).then(console.log)"
+docker compose --profile gateway exec seed-gateway-proxy node -e "fetch('http://127.0.0.1:1985/health').then(r=>r.text()).then(console.log)"
 ```
 
 Path B reaches the shared seed-protocol-server operator with `SEED_GATEWAY_HYPER_KEY` from
@@ -158,6 +162,9 @@ The operator serves an upload only until it settles, and the SPA asks Path B fir
 So when the operator answers `GET /raw/{id}` with 404, the proxy reads the same path from
 `SEED_GATEWAY_PUBLIC_RAW_BASE` (default `https://arweave.net`, `off` to stop) and answers with that,
 marked `X-Seed-Gateway-Fallback`. If that read fails too, the client gets the operator's 404.
+
+Without a key Path B is off: `just up` says so and starts neither the bridge nor
+`seed-gateway-proxy`.
 
 The bridge restarts on every `just up`, so a changed key takes effect, and stops with `just down`.
 It installs its own macOS `node_modules` on first run and keeps its pid and log in
@@ -239,7 +246,7 @@ just test-postgres                 # the tests that need Postgres's locks (stack
 just emails                        # Maizzle preview → http://localhost:3000 (host Node 22.12+)
 just emails-build                  # Compile Maizzle → Django templates (commit the output)
 
-uv run pytest                      # host
+uv run pytest                      # host, on SQLite; needs no settings or containers
 uv run coverage run -m pytest && uv run coverage html
 uv run mypy permapress_api
 ```

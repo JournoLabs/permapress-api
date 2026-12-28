@@ -10,6 +10,7 @@
 #   scripts/gateway-bridge.sh stop                        stop it, if this script started it
 #   scripts/gateway-bridge.sh status                      running? connected to the operator?
 #   scripts/gateway-bridge.sh logs                        follow its log
+#   scripts/gateway-bridge.sh has-key                     does .envs/.local/.django name an operator key?
 #   scripts/gateway-bridge.sh run [port] [hyper-key]      run in the foreground (debugging)
 #
 # The key and CORS allowlist come from .envs/.local/.django, like the container's. A key given as
@@ -43,6 +44,13 @@ file_key() {
   grep -E '^SEED_GATEWAY_HYPER_KEY=' "$envfile" | tail -1 | cut -d= -f2- | tr -d '"'"'"' \r'
 }
 
+# Before anything else `start` checks: with no key there is nothing to run, so node, its modules and
+# the port don't matter.
+require_key() {
+  [[ -f $envfile ]] || { say "$envfile is missing; copy compose/local/django.env.example to it"; exit 1; }
+  [[ -n "${key_arg:-$(file_key)}" ]] || { say "no SEED_GATEWAY_HYPER_KEY in $envfile and none given"; exit 3; }
+}
+
 prepare() {
   command -v node >/dev/null || { say "node is not installed; use \`just up --container-gateway\`"; exit 1; }
   local major minor
@@ -50,7 +58,6 @@ prepare() {
   if (( major < 20 || (major == 20 && minor < 6) )); then
     say "node $(node -v) is too old (needs 20.6+ for --env-file)"; exit 1
   fi
-  [[ -f $envfile ]] || { say "$envfile is missing"; exit 1; }
   # Native Holepunch addons for macOS: the container's node_modules are Linux builds.
   if [[ ! -d $proxy_dir/node_modules/@seedprotocol/gateway-hyper ]]; then
     say "installing the proxy's node_modules for macOS (first run)"
@@ -60,7 +67,6 @@ prepare() {
 
 launch_env() {
   local key="${key_arg:-$(file_key)}"
-  [[ -n $key ]] || { say "no SEED_GATEWAY_HYPER_KEY in $envfile and none given"; exit 3; }
   # This process makes the DHT connection itself, so it must not forward anywhere.
   export SEED_GATEWAY_HYPER_KEY="$key" SEED_GATEWAY_LOCAL_UPSTREAM= \
     SEED_GATEWAY_PROXY_HOST=127.0.0.1 SEED_GATEWAY_PROXY_PORT="$port"
@@ -80,8 +86,10 @@ stop() {
 
 case "$cmd" in
   start)
-    prepare
+    # First, so a bridge whose key was taken away doesn't keep running.
     stop
+    require_key
+    prepare
     if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
       say "port $port is taken by another process; pass --gateway-port=N to just up"; exit 1
     fi
@@ -120,13 +128,17 @@ case "$cmd" in
     [[ -f $logfile ]] || { say "no log yet"; exit 0; }
     tail -f "$logfile"
     ;;
+  has-key)
+    [[ -n "$(file_key)" ]]
+    ;;
   run)
+    require_key
     prepare
     stop
     launch_env
     exec node --env-file="$envfile" "$entry"
     ;;
   *)
-    say "unknown command $cmd (start, stop, status, logs, run)"; exit 2
+    say "unknown command $cmd (start, stop, status, logs, has-key, run)"; exit 2
     ;;
 esac
