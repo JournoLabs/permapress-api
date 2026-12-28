@@ -164,7 +164,7 @@ services:
     labels:
       - "traefik.enable=false"
 
-  # publish_feed_item only, one at a time (0248). The worker above never takes it.
+  # The feed_publish queue: publishes and preserved copies. The worker above never takes it.
   celerypublishworker:
     <<: *django
     image: permapress_api_production_celerypublishworker

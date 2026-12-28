@@ -81,6 +81,29 @@ _REPUBLISH_PAUSED_FIXTURES: dict[str, Any] = {
     "unsubscribe_url": "https://api.permapress.xyz/notifications/off/sample-token",
 }
 
+_FEED_LINK_HELD_FIXTURES: dict[str, Any] = {
+    "site": "saltline.press",
+    "sentences": [
+        (
+            "saltline.press no longer links to your PermaPress page. New items in "
+            "this feed wait until it does, and none is missed."
+        ),
+        "Put the link back, then try the held items again in PermaPress.",
+    ],
+    "pipeline_url": "https://app.permapress.xyz/auto-publish/12",
+    "unsubscribe_url": "https://api.permapress.xyz/notifications/off/sample-token",
+}
+
+_FEED_LINK_NEEDED_FIXTURES: dict[str, Any] = {
+    "date": "26 Jan 2027",
+    "these": "these feeds",
+    "feeds": [
+        "Saltline Press · saltline.press/rss",
+        "Harbour Notes · harbournotes.example/feed",
+    ],
+    "auto_publish_url": "https://app.permapress.xyz/auto-publish",
+}
+
 EMAIL_TEMPLATES: tuple[EmailTemplateSpec, ...] = (
     EmailTemplateSpec(
         slug="beta-invite",
@@ -150,6 +173,29 @@ EMAIL_TEMPLATES: tuple[EmailTemplateSpec, ...] = (
         html_template="emails/republish-paused.html",
         text_template="emails/republish-paused.txt",
         fixture_context=_REPUBLISH_PAUSED_FIXTURES,
+    ),
+    EmailTemplateSpec(
+        slug="feed-link-held",
+        title="New items held for a link",
+        description=(
+            "Sent when a feed's first item is held because its site doesn't link back "
+            "(0345), and not again until the feed has passed. Switchable; links to its "
+            "unsubscribe page (0223)."
+        ),
+        html_template="emails/feed-link-held.html",
+        text_template="emails/feed-link-held.txt",
+        fixture_context=_FEED_LINK_HELD_FIXTURES,
+    ),
+    EmailTemplateSpec(
+        slug="feed-link-needed",
+        title="Feeds need a link",
+        description=(
+            "Sent once to the owner of feeds that were already on when the link back "
+            "became required (0345). Names every such feed. Always sent."
+        ),
+        html_template="emails/feed-link-needed.html",
+        text_template="emails/feed-link-needed.txt",
+        fixture_context=_FEED_LINK_NEEDED_FIXTURES,
     ),
     EmailTemplateSpec(
         slug="component-kit",

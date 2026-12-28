@@ -7,6 +7,9 @@ the Re-publish's publication: a ``/@handle`` through the handles table, any othe
 through the ``permapress:seed-uid`` meta its head carries and the chain. The phrase
 issued at create counts on the same pages while unexpired. A check after a pass reads
 the page the link was found on before the others. A pass covers the scope only.
+
+``check_site`` is the check on plain values. An Auto-publish feed runs it too
+(permapress 0345, feed_links.py), with its own newest items as the recent posts.
 """
 
 from __future__ import annotations
@@ -75,11 +78,38 @@ class LinkCheck:
     reason: str = ""
     # The site couldn't be read, as opposed to read without a link.
     failed: bool = False
+    # What passed: the phrase and not a link, and whether it was in a post.
+    by_phrase: bool = False
+    in_post: bool = False
+    # A PermaPress page the site links to that couldn't be opened, so a miss may be
+    # ours. A Re-publish doesn't read this.
+    unread_link: str = ""
+
+
+@dataclass(frozen=True)
+class LinkSubject:
+    """Whose link the check looks for, and where."""
+
+    wallet: str
+    publication: str
+    scope: str
+    # Blank when there is none, or it no longer counts.
+    phrase: str = ""
+    # The page the link was last found on: read first.
+    found_on: str = ""
+    # An author's own page on a site with many writers.
+    own_page: str = ""
+    # The recent posts, as feed items. None: the site's own feed is found and read.
+    posts: list[dict[str, Any]] | None = None
+
+
+def new_phrase() -> str:
+    raw = base64.b32encode(secrets.token_bytes(8)).decode().lower()
+    return PHRASE_PREFIX + raw[:12]
 
 
 def issue_phrase(migration: Migration, now: datetime) -> str:
-    raw = base64.b32encode(secrets.token_bytes(8)).decode().lower()
-    phrase = PHRASE_PREFIX + raw[:12]
+    phrase = new_phrase()
     migration.linkback_phrase = phrase
     migration.linkback_phrase_expires_at = now + timedelta(days=PHRASE_DAYS)
     return phrase
@@ -102,11 +132,14 @@ def _host(url: str) -> str:
 
 
 class _Check:
-    def __init__(self, migration: Migration, fetcher: Fetcher) -> None:
-        self.m = migration
+    def __init__(self, subject: LinkSubject, fetcher: Fetcher) -> None:
+        self.s = subject
         self.fetcher = fetcher
-        self.wallet = migration.wallet_address.lower()
-        self.publication = migration.publication_seed_uid.lower()
+        self.wallet = subject.wallet.lower()
+        self.publication = subject.publication.lower()
+        self.phrase = subject.phrase.lower()
+        self.by_phrase = False
+        self.unread_link = ""
         self.pages: list[str] = []
         self.got: dict[str, Fetched] = {}
         self.followed: set[str] = set()
@@ -121,7 +154,7 @@ class _Check:
         return self.got[url]
 
     def readable(self, got: Fetched) -> bool:
-        return got.ok and in_scope(got.final_url, self.m.scope)
+        return got.ok and in_scope(got.final_url, self.s.scope)
 
     # --- links to PermaPress ------------------------------------------------------
 
@@ -140,6 +173,8 @@ class _Check:
 
     def page_counts(self, url: str) -> bool:
         got = self.fetcher.get(url)
+        if not got.ok and got.status not in NOT_RETRIED:
+            self.unread_link = self.unread_link or url
         if not got.ok or _host(got.final_url) not in self.hosts:
             return False
         uid = seed_uid_from_page(got.body)
@@ -171,23 +206,18 @@ class _Check:
 
     # --- the phrase ----------------------------------------------------------------
 
-    def phrase(self) -> str | None:
-        expires = self.m.linkback_phrase_expires_at
-        if not self.m.linkback_phrase or expires is None or expires <= timezone.now():
-            return None
-        return self.m.linkback_phrase.lower()
-
     def has_phrase(self, html: str) -> bool:
-        phrase = self.phrase()
-        return phrase is not None and phrase in author_text(html).lower()
+        found = bool(self.phrase) and self.phrase in author_text(html).lower()
+        self.by_phrase = self.by_phrase or found
+        return found
 
     # --- recent posts --------------------------------------------------------------
 
     def posts_feed(self, root_html: str) -> str | None:
         """The site's first feed in scope that isn't its comments feed."""
-        scope_path = urlsplit(self.m.scope).path
-        for url in feed_links(root_html, self.m.scope):
-            if not in_scope(url, self.m.scope):
+        scope_path = urlsplit(self.s.scope).path
+        for url in feed_links(root_html, self.s.scope):
+            if not in_scope(url, self.s.scope):
                 continue
             parts = urlsplit(url)
             own = f"{parts.path.removeprefix(scope_path)}?{parts.query}"
@@ -197,6 +227,13 @@ class _Check:
 
     def recent_posts(self, root_html: str) -> list[tuple[str, dict[str, Any]]]:
         """The feed's newest items whose post is in scope, as (its address, item)."""
+        items = self.s.posts
+        if items is None:
+            items = self.site_feed_items(root_html)
+        posts = [(str(item.get("link") or ""), item) for item in items[:FEED_ITEMS]]
+        return [(url, item) for url, item in posts if in_scope(url, self.s.scope)]
+
+    def site_feed_items(self, root_html: str) -> list[dict[str, Any]]:
         feed = self.posts_feed(root_html)
         if feed is None:
             return []
@@ -204,11 +241,9 @@ class _Check:
         if not got.ok:
             return []
         try:
-            items = ingest_client.parse_feed_xml(got.body)
+            return ingest_client.parse_feed_xml(got.body)
         except Exception:  # noqa: BLE001 -- a feed we can't parse has no posts
             return []
-        posts = [(str(item.get("link") or ""), item) for item in items[:FEED_ITEMS]]
-        return [(url, item) for url, item in posts if in_scope(url, self.m.scope)]
 
     def item_counts(self, url: str, item: dict[str, Any]) -> bool:
         if any(self.links_back(str(item.get(k) or ""), url) for k in _ITEM_HTML):
@@ -229,7 +264,7 @@ class _Check:
 
     def pages_to_read(self, root: Fetched) -> list[tuple[str, str]]:
         """The root, the first About spelling that answers, nav links named About."""
-        scope = self.m.scope
+        scope = self.s.scope
         read: list[tuple[str, str]] = []
         if self.readable(root):
             read.append((scope, root.body))
@@ -249,13 +284,30 @@ class _Check:
             got = self.read(href)
             if self.readable(got):
                 read.append((href, got.body))
+        own = self.s.own_page
+        if own and own not in {u for u, _ in read} and in_scope(own, scope):
+            got = self.read(own)
+            if self.readable(got):
+                read.append((own, got.body))
         return read
 
-    def passed(self, url: str) -> LinkCheck:
-        return LinkCheck(passed=True, page_url=url, pages=self.pages)
+    def passed(self, url: str, *, in_post: bool = False) -> LinkCheck:
+        return LinkCheck(
+            passed=True,
+            page_url=url,
+            pages=self.pages,
+            by_phrase=self.by_phrase,
+            in_post=in_post,
+        )
 
     def missed(self, reason: str, *, failed: bool = False) -> LinkCheck:
-        return LinkCheck(passed=False, pages=self.pages, reason=reason, failed=failed)
+        return LinkCheck(
+            passed=False,
+            pages=self.pages,
+            reason=reason,
+            failed=failed,
+            unread_link=self.unread_link,
+        )
 
     def run(self) -> LinkCheck:
         """The page the link was last found on, then the rest of the site.
@@ -263,9 +315,9 @@ class _Check:
         Reading that page first keeps a post counting after it leaves the feed's newest
         items, and makes the usual check at approval two reads.
         """
-        site = site_label(self.m.scope)
-        before = self.m.verified_by_url
-        if not before or not in_scope(before, self.m.scope):
+        site = site_label(self.s.scope)
+        before = self.s.found_on
+        if not before or not in_scope(before, self.s.scope):
             return self.search(site)
         got = self.read(before)
         if self.readable(got) and self.counts(got.body, before):
@@ -283,10 +335,10 @@ class _Check:
 
     def search(self, site: str, *, link_gone: bool = False) -> LinkCheck:
         """``link_gone``: the page the link was on was read, and it isn't there now."""
-        root = self.read(self.m.scope)
+        root = self.read(self.s.scope)
         if not root.ok:
             return self.missed(
-                robots_reason(site, self.m.scope)
+                robots_reason(site, self.s.scope)
                 if root.refused_by_robots
                 else f"Couldn't read {site} ({root.status}).",
                 failed=True,
@@ -298,7 +350,7 @@ class _Check:
         posts = self.recent_posts(root.body) if self.readable(root) else []
         for url, item in posts:
             if self.item_counts(url, item):
-                return self.passed(url)
+                return self.passed(url, in_post=True)
         try:
             found = self.post_page_that_counts([url for url, _item in posts])
         except OverBudgetError:
@@ -308,13 +360,48 @@ class _Check:
                 raise
             found = None
         if found:
-            return self.passed(found)
+            return self.passed(found, in_post=True)
         return self.missed(f"No link to your PermaPress page was found on {site}.")
 
 
-def check_link(migration: Migration, fetcher: Fetcher) -> LinkCheck:
+def check_site(subject: LinkSubject, fetcher: Fetcher) -> LinkCheck:
     """Raises ``ChainUnavailableError`` when the chain can't be read: never a pass."""
-    return _Check(migration, fetcher).run()
+    return _Check(subject, fetcher).run()
+
+
+def _live_phrase(migration: Migration) -> str:
+    expires = migration.linkback_phrase_expires_at
+    if expires is None or expires <= timezone.now():
+        return ""
+    return migration.linkback_phrase
+
+
+def check_link(migration: Migration, fetcher: Fetcher) -> LinkCheck:
+    """A Re-publish's check. Raises ``ChainUnavailableError`` as ``check_site`` does."""
+    subject = LinkSubject(
+        wallet=migration.wallet_address,
+        publication=migration.publication_seed_uid,
+        scope=migration.scope,
+        phrase=_live_phrase(migration),
+        found_on=migration.verified_by_url,
+    )
+    return check_site(subject, fetcher)
+
+
+UNFINISHED = "The check couldn't finish. Try again."
+
+
+def why_unfinished(exc: Exception, site: str) -> str | None:
+    """What stopped a check, for the author. None: nothing we expect, so log it."""
+    if isinstance(exc, ChainUnavailableError):
+        return "Couldn't read the chain to check the link. Try again."
+    if isinstance(exc, HostBusyError):
+        return f"{site} asked us to wait. Try again in a few minutes."
+    if isinstance(exc, ingest_client.FetchRefusedError):
+        return f"Couldn't read {site}: {exc.reason}"
+    if isinstance(exc, SoftTimeLimitExceeded):
+        return f"{site} took too long to answer. Try again."
+    return None
 
 
 def run_check(migration_id: int) -> None:
@@ -326,37 +413,12 @@ def run_check(migration_id: int) -> None:
     now = timezone.now()
     try:
         result = check_link(migration, Fetcher())
-    except ChainUnavailableError:
-        result = LinkCheck(
-            passed=False,
-            reason="Couldn't read the chain to check the link. Try again.",
-            failed=True,
-        )
-    except HostBusyError:
-        result = LinkCheck(
-            passed=False,
-            reason=f"{site} asked us to wait. Try again in a few minutes.",
-            failed=True,
-        )
-    except ingest_client.FetchRefusedError as exc:
-        result = LinkCheck(
-            passed=False,
-            reason=f"Couldn't read {site}: {exc.reason}",
-            failed=True,
-        )
-    except SoftTimeLimitExceeded:
-        result = LinkCheck(
-            passed=False,
-            reason=f"{site} took too long to answer. Try again.",
-            failed=True,
-        )
-    except Exception:
-        logger.exception("Re-publish %s: link-back check stopped", migration.pk)
-        result = LinkCheck(
-            passed=False,
-            reason="The check couldn't finish. Try again.",
-            failed=True,
-        )
+    except Exception as exc:
+        reason = why_unfinished(exc, site)
+        if reason is None:
+            logger.exception("Re-publish %s: link-back check stopped", migration.pk)
+            reason = UNFINISHED
+        result = LinkCheck(passed=False, reason=reason, failed=True)
 
     migration.linkback_checked_at = now
     migration.linkback_pages = result.pages

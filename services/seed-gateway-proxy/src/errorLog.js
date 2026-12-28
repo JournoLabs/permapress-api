@@ -5,8 +5,8 @@ const BODY_LOG_CHARS = 200
  * the tunnel's or the operator's reason. A 404 is left out: the operator answers one for every item
  * it no longer holds.
  *
- * Install after the timeout's `res.end` wrapper. The timeout logs its own line and ends the
- * response underneath this, so an answer that comes later finds it ended and isn't logged.
+ * `res` is the request's `UpstreamAnswer`. The timeout logs its own line and destroys that, so an
+ * answer that comes later isn't logged.
  */
 export function logErrorAnswers(req, res) {
   const started = Date.now()
@@ -25,7 +25,7 @@ export function logErrorAnswers(req, res) {
     return write(chunk, ...rest)
   }
   res.end = (...args) => {
-    if (!res.writableEnded && res.statusCode >= 400 && res.statusCode !== 404) {
+    if (!res.destroyed && !res.writableEnded && res.statusCode >= 400 && res.statusCode !== 404) {
       keep(args[0])
       const reason = body.slice(0, BODY_LOG_CHARS).replace(/\s+/g, ' ').trim()
       console.warn(

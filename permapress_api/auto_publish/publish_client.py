@@ -89,23 +89,24 @@ def lookup_nonce_key(
     managed_address: str,
     nonce_key: str,
     from_block: int,
+    model_name: str = "",
 ) -> dict[str, Any]:
     """
-    What landed under a run's nonce key, read from EntryPoint by feed-publish.
+    What landed under a run's nonce key, read from EntryPoint by feed-publish. A
+    stand-in's key is looked up with its `model_name`, Identity (permapress 0251).
 
     Returns { outcome: none | sealed | partial | reverted | needs_check, seedUid?,
     seedUids?, transactionHash?, transactionHashes?, error? }. Raises when the chain
     can't be read.
     """
-    res, body = _post(
-        "/lookup",
-        {
-            "managedAddress": managed_address,
-            "nonceKey": nonce_key,
-            "fromBlock": from_block,
-        },
-        CHAIN_READ_TIMEOUT_SECONDS,
-    )
+    payload: dict[str, Any] = {
+        "managedAddress": managed_address,
+        "nonceKey": nonce_key,
+        "fromBlock": from_block,
+    }
+    if model_name:
+        payload["modelName"] = model_name
+    res, body = _post("/lookup", payload, CHAIN_READ_TIMEOUT_SECONDS)
     if res.status_code >= HTTP_ERROR_STATUS:
         raise RuntimeError(_error_message(res, body))
     if not isinstance(body, dict) or body.get("outcome") not in LANDED_OUTCOMES:
@@ -193,10 +194,12 @@ def publish_property_bag(  # noqa: PLR0913
     nonce_key: str,
     from_block: int,
     executor_address: str = "",
+    model_name: str = "",
 ) -> dict[str, Any]:
     """
     Seal a Post from a mapped property bag via the feed-publish sidecar, under the
-    run's nonce key. `session_key` is grants.session_key_for_publish's dict.
+    run's nonce key, or with `model_name` Identity a stand-in under its own (0251).
+    `session_key` is grants.session_key_for_publish's dict.
 
     Returns { outcome: "sealed", seedUid }. When the key is already spent, feed-publish
     sends nothing and reports what landed under it instead: `sealed` with that seedUid,
@@ -216,6 +219,8 @@ def publish_property_bag(  # noqa: PLR0913
         # another (409), so a stale grant fails with a renew message instead of
         # an on-chain revert.
         payload["executorAddress"] = executor_address
+    if model_name:
+        payload["modelName"] = model_name
     timeout = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS)
     res, body = _post("/publish", payload, timeout)
     if isinstance(body, dict) and body.get("outcome") in LANDED_OUTCOMES - {"none"}:

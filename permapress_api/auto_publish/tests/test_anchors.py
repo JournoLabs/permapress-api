@@ -28,8 +28,10 @@ from permapress_api.auto_publish.grants import prepare_grant
 from permapress_api.auto_publish.grants import revoke_grant_local
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
+from permapress_api.auto_publish.models import PublishTurn
 from permapress_api.auto_publish.publish_client import anchor_publish
 from permapress_api.auto_publish.services import publish_run
+from permapress_api.auto_publish.tasks import anchor_feed_item
 from permapress_api.auto_publish.tasks import sweep_anchors
 from permapress_api.billing.models import Subscription
 
@@ -43,6 +45,7 @@ RESUME = {"tagmanifestSha256": "ab" * 32, "transactions": {"bagit.txt": "tx-1"}}
 
 ANCHOR = "permapress_api.auto_publish.anchors.anchor_publish"
 PUBLISH = "permapress_api.auto_publish.services.publish_property_bag"
+QUEUE_POST = "permapress_api.auto_publish.tasks.publish_feed_item.apply_async"
 QUEUE_ANCHOR = "permapress_api.auto_publish.tasks.anchor_feed_item.delay"
 QUEUE_ANCHOR_ASYNC = "permapress_api.auto_publish.tasks.anchor_feed_item.apply_async"
 
@@ -185,6 +188,30 @@ def test_only_one_claim_sends(wallet: str) -> None:
     with mock.patch(ANCHOR) as send:
         anchor_run(run.id)
     send.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_an_anchor_message_from_the_old_code_still_works(wallet: str, staging) -> None:
+    """``anchor_feed_item(run_id)`` takes a turn, and a repeat sends nothing."""
+    run = _sealed_run(wallet)
+    open_turns: list[tuple[str, int]] = []
+
+    def anchor(**_kwargs):
+        open_turns.extend(PublishTurn.objects.values_list("kind", "run_id"))
+        return _anchored()
+
+    with (
+        mock.patch(ANCHOR, side_effect=anchor) as send,
+        mock.patch(QUEUE_POST),
+    ):
+        anchor_feed_item(run.id)
+        anchor_feed_item(run.id)
+
+    send.assert_called_once()
+    assert open_turns == [("anchor", run.id)]
+    assert not PublishTurn.objects.exists()
+    run.refresh_from_db()
+    assert run.anchor_status == Status.ANCHORED
 
 
 @pytest.mark.django_db

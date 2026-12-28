@@ -258,6 +258,7 @@ def test_owner_reads_and_changes_notifications() -> None:
                 "supportChanges": True,
                 "supportRequests": True,
                 "republish": True,
+                "feedLink": True,
             },
         }
         res = client.put(
@@ -270,6 +271,7 @@ def test_owner_reads_and_changes_notifications() -> None:
         "supportChanges": False,
         "supportRequests": True,
         "republish": True,
+        "feedLink": True,
     }
     assert is_enabled(WALLET, SUPPORT_CHANGES) is False
 

@@ -78,6 +78,49 @@ async function parseXmlToItems(xml) {
   return (feed.items ?? []).map(toPlainItem)
 }
 
+// Apart from `parser`, so no field is added to an item a saved map reads.
+const siteParser = new Parser({
+  customFields: {
+    feed: [['link', 'links', { keepArray: true }]],
+    item: [
+      ['dc:creator', 'creators', { keepArray: true }],
+      ['author', 'authors', { keepArray: true }],
+    ],
+  },
+})
+
+/** An element's text, whether xml2js gave it as a string or, with attributes, as an object. */
+function textOf(value) {
+  const text = typeof value === 'string' ? value : value?._
+  return typeof text === 'string' ? text.trim() : ''
+}
+
+/** Everyone an item credits: each dc:creator, else each author (Atom's by its name). */
+function creditedOn(item) {
+  const creators = (item.creators ?? []).map(textOf).filter(Boolean)
+  if (creators.length > 0) return creators
+  return (item.authors ?? [])
+    .flatMap((author) => (Array.isArray(author?.name) ? author.name : [author]))
+    .map(textOf)
+    .filter(Boolean)
+}
+
+/**
+ * The site a feed says it belongs to, and every name its items credit, each once.
+ * An Atom `self` link is the feed's own address, so it is never the site.
+ */
+export async function siteOfFeed(xml) {
+  const feed = await siteParser.parseString(xml)
+  let link = ''
+  for (const candidate of feed.links ?? []) {
+    const rel = candidate?.$?.rel
+    if (rel && rel !== 'alternate') continue
+    link = textOf(candidate) || String(candidate?.$?.href ?? '').trim()
+    if (link) break
+  }
+  return { link: link || null, authors: [...new Set((feed.items ?? []).flatMap(creditedOn))] }
+}
+
 /** The mappings applyMapping runs. Django applies the extract and file edges itself. */
 export function sidecarMappings(mappings) {
   return mappings.filter((m) => {
@@ -159,7 +202,7 @@ export async function handle(req, res) {
         return
       }
       const items = await parseXmlToItems(xml)
-      sendJson(res, 200, { items })
+      sendJson(res, 200, body.site === true ? { items, site: await siteOfFeed(xml) } : { items })
       return
     }
 

@@ -50,6 +50,8 @@ const DJANGO_PLACEHOLDERS = {
   __DJANGO_site__: "{{ site }}",
   __DJANGO_for_sentence__: "{% for sentence in sentences %}",
   __DJANGO_sentence__: "{{ sentence }}",
+  __DJANGO_date__: "{{ date }}",
+  __DJANGO_these__: "{{ these }}",
 };
 
 /**
@@ -131,6 +133,32 @@ Open the Re-publish: {{ pipeline_url }}
 Don't want these emails? Turn off Re-publish emails:
 {{ unsubscribe_url }}
 or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}`,
+  // Autoescape off for the same reason as premium-ended.
+  "feed-link-held": `{% autoescape off %}New items from {{ site }} are held
+
+{% for sentence in sentences %}{{ sentence }}
+{% endfor %}
+Open the feed: {{ pipeline_url }}
+
+Don't want these emails? Turn off Held for a link emails:
+{{ unsubscribe_url }}
+or change it in Settings › Notifications.
+
+PermaPress — https://permapress.xyz
+{% endautoescape %}`,
+  // Autoescape off for the same reason as premium-ended.
+  "feed-link-needed": `{% autoescape off %}Link your site to PermaPress by {{ date }}
+
+Auto-publish now needs each feed's site to link to your PermaPress page. After
+{{ date }}, new items in {{ these }} are held until it does:
+
+{% for feed in feeds %}- {{ feed }}
+{% endfor %}
+Open each feed in PermaPress to see which pages to link to:
+{{ auto_publish_url }}
 
 PermaPress — https://permapress.xyz
 {% endautoescape %}`,

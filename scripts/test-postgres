@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Runs the tests that need Postgres's locks. The rest of the suite runs on SQLite, which has none,
+# and skips them. CI runs this after pytest. It fails unless every test in LOCK_TESTS passed: one
+# that was skipped, renamed or not collected proves nothing about its lock.
+#
+# It uses the local stack's Postgres, which must be up (`just up`), and starts or recreates no
+# service. Each run makes a database of its own and drops it at the end, so runs can overlap.
+#
+#   scripts/test-postgres
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# The whole file of each one runs.
+LOCK_TESTS=(
+  permapress_api/auto_publish/tests/test_turns.py::test_ten_workers_at_once_take_three
+)
+
+files="$(printf '%s\n' "${LOCK_TESTS[@]%%::*}" | sort -u)"
+out="$(mktemp)"
+trap 'rm -f "${out}"' EXIT
+
+# pytest creates and drops test_<POSTGRES_DB>; no database has the bare name. The addopts replace
+# pyproject.toml's, whose --reuse-db would leave the database behind. -rA prints a line for each
+# test's outcome, read below.
+# shellcheck disable=SC2086 # one path per word
+docker compose -f docker-compose.local.yml run --rm --no-deps -T \
+  -e POSTGRES_DB="locks_$(date +%s)_$$_${RANDOM}" \
+  django pytest --ds=config.settings.postgres_test -o addopts=--import-mode=importlib \
+  -p no:sugar --color=no -rA ${files} | tee "${out}"
+
+for test in "${LOCK_TESTS[@]}"; do
+  if ! grep -qxF "PASSED ${test}" "${out}"; then
+    echo "test-postgres: ${test} didn't run and pass on Postgres" >&2
+    exit 1
+  fi
+done
+echo "test-postgres: all passed on Postgres (${LOCK_TESTS[*]##*::})"

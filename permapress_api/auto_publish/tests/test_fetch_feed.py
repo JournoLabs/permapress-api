@@ -159,3 +159,23 @@ def test_a_callers_limit_only_shortens_the_reads_own(read, answer, given, used):
         client.return_value.__enter__.return_value.post.return_value = response
         read("x", timeout=given)
     client.assert_called_once_with(timeout=used)
+
+
+def test_parse_feed_answers_the_items_the_site_and_the_names(sidecar):
+    sidecar.answer = httpx.Response(
+        200,
+        json={
+            "items": [{"title": "A"}],
+            "site": {"link": None, "authors": ["Ana", "Bob"]},
+        },
+    )
+    feed = ingest_client.parse_feed("<rss/>")
+    assert feed.items == [{"title": "A"}]
+    assert feed.link == ""
+    assert feed.authors == ["Ana", "Bob"]
+
+
+def test_a_sidecar_that_names_no_site_is_an_error_not_a_feed_with_no_authors(sidecar):
+    sidecar.answer = httpx.Response(200, json={"items": []})
+    with pytest.raises(TypeError):
+        ingest_client.parse_feed("<rss/>")

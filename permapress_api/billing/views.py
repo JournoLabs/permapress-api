@@ -50,6 +50,8 @@ def capabilities() -> list[str]:
     names = ["auth", "beta", "auto-publish", "auto-publish.test-outcome"]
     if price_configured(settings.STRIPE_PRICE_ID):
         names.append("billing")
+    if feature_served("feed-link-back"):
+        names.append("feed-link-back")
     if feature_served("handles"):
         names.append("handles")
         # Buying a handle needs its one-time price (0303).
@@ -59,6 +61,8 @@ def capabilities() -> list[str]:
         names.append("keys-to-remove")
     if feature_served("archive-migration"):
         names.append("archive-migration")
+    if feature_served("stand-ins"):
+        names.append("stand-ins")
     return sorted(names)
 
 

@@ -59,6 +59,22 @@
 #
 # Tests: `npm test` (node --test).
 #
+# Several accounts at once: `node scripts/overlap.mjs` publishes for three accounts through one
+# container on seed-protocol's twin and checks every Post landed once, from its own account, with
+# its own content. Uploads go to a stand-in, so nothing reaches Arweave; its header has the setup.
+# `--memory` measures the peak at 1 CPU and 2 GB (2026-12-27, MB):
+#   bag (MiB)       0    1    4    5    6    8    25
+#   one at a time   276  306  460  473  554  561  1291
+#   three at once   275  322  675  749  863  861  1677
+# Django's LARGE_BAG_BYTES (4 MiB) is the largest that stays under 700 MB with three at once; it
+# sends larger bags one at a time. Two things it depends on:
+#   - viem 2.58.0 or later. A bundler can put several accounts' UserOps in one transaction, and
+#     older ones never answer the third wait for the same receipt (test/sharedReceipt.test.js).
+#   - seed-gateway-proxy keeps idle connections open for 300 s. Signing a large file holds this
+#     process for longer than Node's default 5 s, and the upload then goes out on a closed
+#     connection that an earlier publish left behind.
+# It doesn't cover /anchor, which has not been measured beside publishes.
+#
 # Local Seed SDK: `just seed-sdk-link` builds ../seed-protocol-sdk, packs every
 # @seedprotocol package this service reaches into vendor/ (git-ignored) and rebuilds
 # the image. `just seed-sdk-unlink` puts the npm versions back; `just seed-sdk-check`

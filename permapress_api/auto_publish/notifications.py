@@ -11,12 +11,15 @@ from typing import Any
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
+from django.core.mail import send_mail
 from django.db import IntegrityError
 from django.db import transaction
 from django.template.loader import render_to_string
 from django.utils import dateformat
 from django.utils import timezone
 
+from permapress_api.auto_publish import feed_links
+from permapress_api.auto_publish.models import FeedLink
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
 from permapress_api.auto_publish.models import Migration
@@ -28,6 +31,7 @@ logger = logging.getLogger(__name__)
 SUPPORT_CHANGES = NotificationPreference.Kind.SUPPORT_CHANGES
 SUPPORT_REQUESTS = NotificationPreference.Kind.SUPPORT_REQUESTS
 REPUBLISH = NotificationPreference.Kind.REPUBLISH
+FEED_LINK = NotificationPreference.Kind.FEED_LINK
 
 # What each field is called in the email, once per batch, in the order a support
 # write records them (support.TRACKED_FIELDS). `enabled` is the state sentence.
@@ -87,6 +91,7 @@ def preferences_to_dict(wallet: str) -> dict[str, bool]:
         "supportChanges": is_enabled(wallet, SUPPORT_CHANGES),
         "supportRequests": is_enabled(wallet, SUPPORT_REQUESTS),
         "republish": is_enabled(wallet, REPUBLISH),
+        "feedLink": is_enabled(wallet, FEED_LINK),
     }
 
 
@@ -237,6 +242,26 @@ def send_support_changes(pipeline_id: int, change_id: int) -> bool:
     return True
 
 
+def _send_switchable(to: str, template: str, context: dict[str, Any]) -> None:
+    """Send ``context["subject"]`` from emails/<template>, with the mail client's own
+    Unsubscribe (RFC 8058, 0223)."""
+    message = EmailMultiAlternatives(
+        subject=context["subject"],
+        body=render_to_string(f"emails/{template}.txt", context),
+        from_email=settings.DEFAULT_FROM_EMAIL or "webmaster@localhost",
+        to=[to],
+        headers={
+            "List-Unsubscribe": f"<{context['unsubscribe_url']}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        },
+    )
+    message.attach_alternative(
+        render_to_string(f"emails/{template}.html", context),
+        "text/html",
+    )
+    message.send(fail_silently=False)
+
+
 # ---- the Re-publish emails ---------------------------------------------------------
 
 
@@ -326,21 +351,7 @@ def send_republish(migration_id: int, kind: str) -> bool:
         return False
     preference = preference_for(wallet, REPUBLISH)
     context = republish_email_context(migration, kind, preference)
-    message = EmailMultiAlternatives(
-        subject=context["subject"],
-        body=render_to_string(f"emails/republish-{kind}.txt", context),
-        from_email=settings.DEFAULT_FROM_EMAIL or "webmaster@localhost",
-        to=[to],
-        headers={
-            "List-Unsubscribe": f"<{context['unsubscribe_url']}>",
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        },
-    )
-    message.attach_alternative(
-        render_to_string(f"emails/republish-{kind}.html", context),
-        "text/html",
-    )
-    message.send(fail_silently=False)
+    _send_switchable(to, f"republish-{kind}", context)
     return True
 
 
@@ -350,3 +361,117 @@ def schedule_republish_email(migration_id: int, kind: str) -> None:
     transaction.on_commit(
         lambda: send_republish_email.delay(migration_id=migration_id, kind=kind),
     )
+
+
+# ---- the link-back emails (0345) -----------------------------------------------------
+
+
+def feed_link_held_context(
+    link: FeedLink,
+    pipeline: FeedPipeline,
+    preference: NotificationPreference,
+) -> dict[str, Any] | None:
+    """What the held email says, or None when the link has passed since."""
+    held = feed_links.hold_sentence(link, timezone.now())
+    if not held:
+        return None
+    if link.state == FeedLink.State.NOT_FOUND:
+        verb = "Put the link back" if link.passed_at else "Add the link"
+        sentences = [
+            f"{held} New items in this feed wait until it does, and none is missed.",
+            f"{verb}, then try the held items again in PermaPress.",
+        ]
+    else:
+        sentences = [
+            f"{held} New items in this feed wait, and none is missed.",
+            "Once PermaPress can read the site, try the held items again.",
+        ]
+    site = feed_links.label(link)
+    app = settings.AUTH_DOMAIN.rstrip("/")
+    return {
+        "subject": f"New items from {site} are held",
+        "site": site,
+        "sentences": sentences,
+        "pipeline_url": f"{app}/auto-publish/{pipeline.pk}",
+        "unsubscribe_url": unsubscribe_url(preference),
+    }
+
+
+def send_feed_link_held(link_id: int, pipeline_id: int) -> bool:
+    """Tell the owner new items are held for the link. Whether an email went out: never
+    with the preference off or no customer address."""
+    link = FeedLink.objects.filter(pk=link_id).first()
+    pipeline = FeedPipeline.objects.filter(pk=pipeline_id).first()
+    if link is None or pipeline is None:
+        return False
+    wallet = link.wallet_address
+    if not is_enabled(wallet, FEED_LINK):
+        return False
+    from permapress_api.billing.services import customer_email  # noqa: PLC0415
+
+    to = customer_email(wallet)
+    if not to:
+        logger.warning("Feed link %s held: no customer email, not sent", link_id)
+        return False
+    context = feed_link_held_context(link, pipeline, preference_for(wallet, FEED_LINK))
+    if context is None:
+        return False
+    _send_switchable(to, "feed-link-held", context)
+    return True
+
+
+def feed_link_needed_context(pipelines: list[FeedPipeline]) -> dict[str, Any]:
+    by = min(p.link_required_from for p in pipelines if p.link_required_from)
+    date = dateformat.format(by, "j M Y")
+    these = _plural(len(pipelines), "this feed", "these feeds")
+    return {
+        "subject": f"Link your site to PermaPress by {date}",
+        "date": date,
+        "these": these,
+        "feeds": [feed_label(p) for p in pipelines],
+        "auto_publish_url": f"{settings.AUTH_DOMAIN.rstrip('/')}/auto-publish",
+    }
+
+
+def send_feed_link_needed(wallet: str, pipeline_ids: list[int]) -> bool:
+    """Tell the owner of feeds that were already on that they need the link, and by
+    when. Sent once for a feed, whatever the preferences say. One that couldn't be sent
+    is owed again, and the next poll cycle queues it."""
+    untold = FeedPipeline.objects.filter(
+        link_required_from__isnull=False,
+        link_notice_sent_at__isnull=True,
+    )
+    now = timezone.now()
+    # Claimed one at a time, so two messages for the same feeds send one email.
+    mine = [
+        pk
+        for pk in pipeline_ids
+        if untold.filter(pk=pk).update(link_notice_sent_at=now)
+    ]
+    if not mine:
+        return False
+    try:
+        return _send_needed(wallet, mine)
+    except Exception:
+        FeedPipeline.objects.filter(pk__in=mine).update(link_notice_sent_at=None)
+        raise
+
+
+def _send_needed(wallet: str, pipeline_ids: list[int]) -> bool:
+    pipelines = list(FeedPipeline.objects.filter(pk__in=pipeline_ids).order_by("pk"))
+    from permapress_api.billing.services import customer_email  # noqa: PLC0415
+
+    to = customer_email(wallet, strict=True)
+    if not to:
+        logger.warning("Feeds of %s need a link: no customer email, not sent", wallet)
+        return False
+    context = feed_link_needed_context(pipelines)
+    send_mail(
+        subject=context["subject"],
+        message=render_to_string("emails/feed-link-needed.txt", context),
+        from_email=settings.DEFAULT_FROM_EMAIL or "webmaster@localhost",
+        recipient_list=[to],
+        html_message=render_to_string("emails/feed-link-needed.html", context),
+        fail_silently=False,
+    )
+    return True

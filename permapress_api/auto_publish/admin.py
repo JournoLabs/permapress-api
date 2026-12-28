@@ -11,13 +11,16 @@ from django.utils.html import format_html_join
 from permapress_api.auto_publish.anchors import requeue
 from permapress_api.auto_publish.grants import revoke_for_exposure
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedLink
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationApproval
 from permapress_api.auto_publish.models import MigrationCandidate
 from permapress_api.auto_publish.models import PublishAutomationGrant
+from permapress_api.auto_publish.models import PublishTurn
 from permapress_api.auto_publish.models import SessionKeyRemoval
+from permapress_api.auto_publish.models import StandInMint
 from permapress_api.auto_publish.models import SupportAccess
 from permapress_api.auto_publish.models import SupportAccessChange
 from permapress_api.auto_publish.models import SupportRequest
@@ -168,6 +171,72 @@ class FeedItemRunAdmin(admin.ModelAdmin):
         "seed_uid",
         "pipeline__publication_seed_uid",
     )
+
+
+@admin.register(FeedLink)
+class FeedLinkAdmin(admin.ModelAdmin):
+    list_display = (
+        "feed_url",
+        "site",
+        "wallet_address",
+        "state",
+        "passed_at",
+        "missing_since",
+        "unread_since",
+        "checked_at",
+    )
+    list_filter = ("state",)
+    search_fields = ("feed_url", "site", "wallet_address", "publication_seed_uid")
+
+    # Read-only: a pass typed in here would publish someone else's site.
+    def has_add_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_change_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(StandInMint)
+class StandInMintAdmin(admin.ModelAdmin):
+    list_display = (
+        "name",
+        "pipeline",
+        "seed_uid",
+        "publish_try",
+        "needs_check",
+        "created_at",
+    )
+    # One that needs a person: check the chain, then set seed_uid and clear needs_check
+    # (or clear it alone when nothing landed) so the owner can Try again.
+    list_filter = ("needs_check",)
+    readonly_fields = ("pipeline", "run", "kept_for", "name", "name_key")
+    search_fields = ("name", "seed_uid", "kept_for")
+
+    def has_add_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(PublishTurn)
+class PublishTurnAdmin(ReadOnlyAdmin):
+    """A superuser may delete a turn to free its account before it expires."""
+
+    list_display = (
+        "account",
+        "payer",
+        "kind",
+        "large",
+        "exclusive",
+        "run",
+        "taken_at",
+        "expires_at",
+    )
+    search_fields = ("account", "payer")
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return bool(request.user.is_superuser)
 
 
 @admin.register(PublishAutomationGrant)

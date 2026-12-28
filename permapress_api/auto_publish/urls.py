@@ -1,5 +1,8 @@
 from django.urls import path
 
+from permapress_api.auto_publish.feed_link_views import FeedLinkCheckView
+from permapress_api.auto_publish.feed_link_views import FeedLinksView
+from permapress_api.auto_publish.feed_link_views import FeedLinkView
 from permapress_api.auto_publish.views import FeedAutomationConfirmView
 from permapress_api.auto_publish.views import FeedAutomationPrepareView
 from permapress_api.auto_publish.views import FeedAutomationRevokeView
@@ -74,6 +77,17 @@ urlpatterns = [
         "api/auto-publish/pipelines/<str:pipeline_id>",
         FeedPipelineDetailView.as_view(),
         name="feed-pipeline-detail",
+    ),
+    path("api/auto-publish/links", FeedLinksView.as_view(), name="feed-links"),
+    path(
+        "api/auto-publish/links/<int:link_id>",
+        FeedLinkView.as_view(),
+        name="feed-link",
+    ),
+    path(
+        "api/auto-publish/links/<int:link_id>/check",
+        FeedLinkCheckView.as_view(),
+        name="feed-link-check",
     ),
     path("api/auto-publish/preview", FeedPreviewView.as_view(), name="feed-preview"),
     path("api/auto-publish/resolve", FeedResolveView.as_view(), name="feed-resolve"),

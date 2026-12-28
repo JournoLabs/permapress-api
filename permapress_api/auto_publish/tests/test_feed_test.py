@@ -189,6 +189,7 @@ def test_writes_no_run_and_publishes_nothing(ask, pipeline, feed):
         "field",
         "unmet",
         "heldAuthor",
+        "newStandIns",
         "bag",
         "missing",
     }
@@ -260,6 +261,7 @@ def test_item_gone_fails(ask, pipeline, feed, body):
         "field": None,
         "unmet": None,
         "heldAuthor": None,
+        "newStandIns": [],
         "bag": None,
         "missing": [],
     }
@@ -280,6 +282,7 @@ def without_body(raw: dict[str, Any]) -> dict[str, Any]:
                 "reason": "Sam Okafor isn't on the authors list.",
                 "field": "authors",
                 "heldAuthor": "Sam Okafor",
+                "newStandIns": [],
             },
         ),
         (
@@ -289,6 +292,7 @@ def without_body(raw: dict[str, Any]) -> dict[str, Any]:
                 "reason": "Missing html: this item has no content:encoded.",
                 "field": "html",
                 "heldAuthor": None,
+                "newStandIns": [],
                 "missing": ["html"],
             },
         ),

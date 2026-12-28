@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -41,6 +43,12 @@ class FeedPipeline(models.Model):
     # publication while on adds the items another feed's Re-publish holds.
     baseline_item_keys = models.JSONField(default=list, blank=True)
     enabled = models.BooleanField(default=False)
+    # From when each new item needs the site's link back (permapress 0345): the last
+    # Turn on, or 30 days after the rule reached a feed that was already on. Null: the
+    # rule hasn't reached it.
+    link_required_from = models.DateTimeField(blank=True, null=True)
+    # When its owner was emailed that date, for a feed that was already on.
+    link_notice_sent_at = models.DateTimeField(blank=True, null=True)
     # Why the server turned it off, when it did (0222): "premium_ended", or blank
     # when the author did. Cleared by the next Turn on.
     off_reason = models.CharField(max_length=32, blank=True, default="")
@@ -49,7 +57,8 @@ class FeedPipeline(models.Model):
     last_polled_at = models.DateTimeField(blank=True, null=True)
     last_error = models.TextField(blank=True, default="")
     # What a name with no authors lookup entry does (0184): hold the item, publish
-    # it as one identity, or publish it with the name only. Lives beside When.
+    # it as one identity, with the name only, or under a new stand-in (0251). Lives
+    # beside When.
     unassigned_author = models.CharField(max_length=16, default="hold")
     unassigned_author_ref = models.CharField(max_length=128, blank=True, default="")
     unassigned_author_name = models.CharField(max_length=256, blank=True, default="")
@@ -73,11 +82,84 @@ class FeedPipeline(models.Model):
         )
 
 
+class FeedLink(models.Model):
+    """
+    Whether a feed's site links back to the wallet's PermaPress page (permapress 0345),
+    for one feed and one publication. feed_links.py checks it.
+    """
+
+    class State(models.TextChoices):
+        NOT_CHECKED = "not_checked", "Not checked"
+        PASSED = "passed", "Passed"
+        NOT_FOUND = "not_found", "Not found"
+        FAILED = "failed", "Couldn't check"
+
+    chain_id = models.PositiveBigIntegerField(default=current_chain_id, db_index=True)
+    wallet_address = models.CharField(max_length=42)
+    publication_seed_uid = models.CharField(max_length=128)
+    feed_url = models.URLField(max_length=2048)
+    # SHA-256 of feed_url, which is too long for a unique index.
+    feed_key = models.CharField(max_length=64)
+    # The site the feed says it belongs to, as a Re-publish scope. Blank until the feed
+    # is read. When it changes, nothing found on the old one counts.
+    site = models.URLField(max_length=2048, blank=True, default="")
+    # The author's own page on that site, when the feed's address sits under one.
+    own_page = models.URLField(max_length=2048, blank=True, default="")
+    # The feed's items name two authors or more, so a link in a post doesn't count.
+    names_many = models.BooleanField(default=False)
+    # What the last check that reached an answer found.
+    state = models.CharField(
+        max_length=16,
+        choices=State.choices,
+        default=State.NOT_CHECKED,
+    )
+    # When the owner last pressed Check. In progress until checked_at passes it.
+    check_started_at = models.DateTimeField(blank=True, null=True)
+    checked_at = models.DateTimeField(blank=True, null=True)
+    pages = models.JSONField(default=list, blank=True)
+    error = models.TextField(blank=True, default="")
+    # The last pass on this site, and the page it was found on.
+    passed_at = models.DateTimeField(blank=True, null=True)
+    found_on = models.URLField(max_length=2048, blank=True, default="")
+    found_in_post = models.BooleanField(default=False)
+    # When a check first read the site and found no link, since the last pass.
+    missing_since = models.DateTimeField(blank=True, null=True)
+    # When the site stopped being readable, while the last check couldn't read it.
+    unread_since = models.DateTimeField(blank=True, null=True)
+    # Must be found by the expiry; once found it counts for as long as it stays.
+    phrase = models.CharField(max_length=64, blank=True, default="")
+    phrase_expires_at = models.DateTimeField(blank=True, null=True)
+    phrase_found_at = models.DateTimeField(blank=True, null=True)
+    # When the owner was emailed that items are held. Cleared by a pass.
+    hold_emailed_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    objects = ChainScopedQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = "feed link"
+        verbose_name_plural = "feed links"
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "chain_id",
+                    "wallet_address",
+                    "publication_seed_uid",
+                    "feed_key",
+                ],
+                name="auto_publish_feed_link_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.feed_url} ({self.state})"
+
+
 class FeedItemRun(models.Model):
     class Status(models.TextChoices):
         DETECTED = "detected", "Detected"
         MAPPED = "mapped", "Mapped"
-        # Queued for the one-at-a-time publish worker; PUBLISHING once it starts (0248).
+        # Queued for a publish turn; PUBLISHING once it starts.
         AWAITING_SIGNER = "awaiting_signer", "Queued"
         PUBLISHING = "publishing", "Publishing"
         FAILED = "failed", "Failed"
@@ -102,6 +184,9 @@ class FeedItemRun(models.Model):
     item_title = models.CharField(max_length=512, blank=True, default="")
     raw_item = models.JSONField(default=dict)
     property_bag = models.JSONField(blank=True, null=True)
+    # The bag was over constants.LARGE_BAG_BYTES as JSON when it was queued.
+    # db_default: code from before this column still inserts runs after a rollback.
+    large = models.BooleanField(default=False, db_default=False)
     status = models.CharField(
         max_length=32,
         choices=Status.choices,
@@ -111,6 +196,11 @@ class FeedItemRun(models.Model):
     seed_uid = models.CharField(max_length=128, blank=True, default="")
     # The name this run waits on, when it is held for an author nobody assigned (0184).
     held_author = models.CharField(max_length=256, blank=True, default="")
+    # Names mapped with no authors entry, which get a stand-in at the run's turn on the
+    # publish queue (0251). Emptied once the bag names them all, before the post goes.
+    stand_ins_to_mint = models.JSONField(default=list, db_default=[], blank=True)
+    # Names this run published a stand-in for, or on a test would (0251).
+    new_stand_ins = models.JSONField(default=list, db_default=[], blank=True)
     # When the run last joined the publish queue: its place in line (0248).
     queued_at = models.DateTimeField(blank=True, null=True)
     # When the publish worker claimed the run. A queue can hold a run far longer than
@@ -179,6 +269,97 @@ class FeedItemRun(models.Model):
     def nonce_key(self) -> str:
         """The host nonce key every publish of this try is sent under."""
         return f"run:{self.pk}:{self.publish_try}"
+
+
+class PublishTurn(models.Model):
+    """
+    A turn to send from one account. `account` is unique, so two workers never send from
+    one account at once. A turn past `expires_at` belongs to a worker that died.
+    """
+
+    account = models.CharField(max_length=42, unique=True)
+    payer = models.CharField(max_length=64)
+    kind = models.CharField(max_length=16)
+    large = models.BooleanField(default=False)
+    exclusive = models.BooleanField(default=False)
+    run = models.ForeignKey(
+        FeedItemRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="turns",
+    )
+    token = models.UUIDField(default=uuid.uuid4)
+    taken_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = "publish turn"
+        verbose_name_plural = "publish turns"
+
+    def __str__(self) -> str:
+        return f"{self.account} ({self.kind})"
+
+    def save(self, *args, **kwargs) -> None:
+        self.account = self.account.lower()
+        self.payer = self.payer.lower()
+        super().save(*args, **kwargs)
+
+
+class StandInMint(models.Model):
+    """
+    A stand-in Auto-publish publishes for a name (permapress 0251), one per name. The
+    row is saved before anything is sent, so every try goes out under its one nonce key
+    and a stand-in lands at most once. The daily limit counts these rows.
+    """
+
+    pipeline = models.ForeignKey(
+        FeedPipeline,
+        on_delete=models.CASCADE,
+        related_name="stand_in_mints",
+    )
+    # The run that last sent it.
+    run = models.ForeignKey(
+        FeedItemRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stand_in_mints",
+    )
+    # The publication that keeps it: `keptFor` on the record (0246).
+    kept_for = models.CharField(max_length=128)
+    name = models.TextField()
+    # authors.author_key of the name.
+    name_key = models.TextField()
+    # Blank until it has landed.
+    seed_uid = models.CharField(max_length=128, blank=True, default="")
+    # As on FeedItemRun: only a landed revert raises the try, and the block and sender
+    # are saved before the key's first send.
+    publish_try = models.PositiveIntegerField(default=1)
+    nonce_from_block = models.PositiveBigIntegerField(blank=True, null=True)
+    nonce_sender = models.CharField(max_length=42, blank=True, default="")
+    # Something landed under the key that Django can't settle alone. A person checks the
+    # chain, then sets seed_uid or clears this.
+    needs_check = models.BooleanField(default=False)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        verbose_name = "stand-in mint"
+        verbose_name_plural = "stand-in mints"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["pipeline", "kept_for", "name_key"],
+                name="auto_publish_stand_in_mint_one_per_name",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.seed_uid or 'not published'})"
+
+    @property
+    def nonce_key(self) -> str:
+        """The host nonce key every publish of this try is sent under."""
+        return f"stand-in:{self.pk}:{self.publish_try}"
 
 
 class PublishAutomationGrant(models.Model):
@@ -416,6 +597,7 @@ class NotificationPreference(models.Model):
         SUPPORT_CHANGES = "support_changes", "Support changes"
         SUPPORT_REQUESTS = "support_requests", "Support requests"
         REPUBLISH = "republish", "Re-publish"
+        FEED_LINK = "feed_link", "Held for a link"
 
     wallet_address = models.CharField(max_length=42, db_index=True)
     kind = models.CharField(max_length=32, choices=Kind.choices)

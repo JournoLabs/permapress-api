@@ -6,8 +6,22 @@
  */
 import { isNonceKeySpent } from './errors.js'
 
-/** feed-publish creates one Post per publish; findPublishByNonceKey reads its uid on this model. */
-export const NONCE_KEY_MODEL = 'Post'
+/**
+ * What feed-publish publishes: a run's Post, or the Identity of a stand-in it mints first
+ * (permapress 0251). One per publish; findPublishByNonceKey reads its uid on this model, so a
+ * lookup must name the model the publish under that key had.
+ */
+export const PUBLISH_MODELS = ['Post', 'Identity']
+export const DEFAULT_PUBLISH_MODEL = 'Post'
+
+/** `modelName` from a request body (Post when absent), or `{ error }` for a 400. */
+export function parseModelName(body) {
+  const modelName = body?.modelName ?? DEFAULT_PUBLISH_MODEL
+  if (!PUBLISH_MODELS.includes(modelName)) {
+    return { error: `modelName must be ${PUBLISH_MODELS.join(' or ')}` }
+  }
+  return { modelName }
+}
 
 const NONCE_KEY_MAX_LEN = 256
 
@@ -45,8 +59,10 @@ export function parseNonceKeyRequest(body) {
  *   in a part before the last, a later part that reverted after earlier ones attested, or a spent
  *   key whose UserOp isn't in the logs from fromBlock on. A person decides; feed-publish never
  *   picks a uid.
+ *
+ * "The Post" above is the seed of `modelName`: a stand-in's Identity goes by the same rules.
  */
-export function landedOutcome(found) {
+export function landedOutcome(found, modelName = DEFAULT_PUBLISH_MODEL) {
   let parts = Array.isArray(found?.parts) ? found.parts : []
   if (parts.length === 0) {
     if (BigInt(found?.sequence ?? 0) === 0n) return { outcome: 'none' }
@@ -80,7 +96,7 @@ export function landedOutcome(found) {
       seedUids: [...earlier, ...seedUids],
       transactionHash,
       transactionHashes,
-      error: 'A Post under this run’s nonce key landed in a part before the last.',
+      error: `The ${modelName} under this run’s nonce key landed in a part before the last.`,
     }
   }
   if (seedUids.length === 1) {
@@ -94,8 +110,8 @@ export function landedOutcome(found) {
       transactionHashes,
       error:
         parts.length === 1
-          ? 'Part 1 of the publish under this run’s nonce key landed, but not the part with the Post.'
-          : `Parts 1 to ${parts.length} of the publish under this run’s nonce key landed, but not the part with the Post.`,
+          ? `Part 1 of the publish under this run’s nonce key landed, but not the part with the ${modelName}.`
+          : `Parts 1 to ${parts.length} of the publish under this run’s nonce key landed, but not the part with the ${modelName}.`,
     }
   }
   return {
@@ -103,7 +119,7 @@ export function landedOutcome(found) {
     seedUids,
     transactionHash,
     transactionHashes,
-    error: `The UserOp under this run’s nonce key attested ${seedUids.length} new Posts.`,
+    error: `The UserOp under this run’s nonce key attested ${seedUids.length} new ${modelName === 'Identity' ? 'Identities' : 'Posts'}.`,
   }
 }
 
@@ -129,8 +145,15 @@ export async function landedReceipts(landed, readReceipt) {
  * (`readHead`): each part's sequence is still read, but no logs, so nothing landed is still `none`
  * and anything that landed is `needs_check`.
  */
-export async function lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock }) {
-  const params = { sender, nonceKey, fromBlock: BigInt(fromBlock), modelName: NONCE_KEY_MODEL }
+export async function lookupNonceKey({
+  find,
+  readHead,
+  sender,
+  nonceKey,
+  fromBlock,
+  modelName = DEFAULT_PUBLISH_MODEL,
+}) {
+  const params = { sender, nonceKey, fromBlock: BigInt(fromBlock), modelName }
   let found
   try {
     found = await find(params)
@@ -138,7 +161,7 @@ export async function lookupNonceKey({ find, readHead, sender, nonceKey, fromBlo
     if (!(err instanceof RangeError) || !readHead) throw err
     found = await find({ ...params, fromBlock: BigInt(await readHead()) })
   }
-  return landedOutcome(found)
+  return landedOutcome(found, modelName)
 }
 
 /**
@@ -152,7 +175,16 @@ export async function lookupNonceKey({ find, readHead, sender, nonceKey, fromBlo
  * with them it goes on from the next part. Parts that landed without the Post are then `needs_check`:
  * only the database that recorded them could send the rest, and a new Post would be a second Seed.
  */
-export async function publishUnderKey({ publish, find, readHead, sender, nonceKey, fromBlock, bytesSent }) {
+export async function publishUnderKey({
+  publish,
+  find,
+  readHead,
+  sender,
+  nonceKey,
+  fromBlock,
+  bytesSent,
+  modelName,
+}) {
   try {
     const { seedUid } = await publish()
     // What this publish uploaded; a spent key's answer sent nothing new, so it has none.
@@ -160,7 +192,7 @@ export async function publishUnderKey({ publish, find, readHead, sender, nonceKe
     return { status: 200, body: { outcome: 'sealed', seedUid, ...sent } }
   } catch (err) {
     if (!isNonceKeySpent(err)) throw err
-    let landed = await lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock })
+    let landed = await lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock, modelName })
     if (landed.outcome === 'partial') {
       const { partsLanded: _parts, ...rest } = landed
       landed = {

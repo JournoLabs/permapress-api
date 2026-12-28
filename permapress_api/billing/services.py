@@ -86,10 +86,11 @@ def clear_customer_mapping(wallet: str) -> None:
     Customer.objects.filter(wallet_address=wallet).delete()
 
 
-def customer_email(wallet: str) -> str | None:
+def customer_email(wallet: str, *, strict: bool = False) -> str | None:
     """
     The address Checkout collected onto the wallet's Stripe customer. PermaPress
-    keeps no other address, so this is where owner email goes (0221, 0222).
+    keeps no other address, so this is where owner email goes (0221, 0222). None when
+    there is none, or when Stripe can't be read, which ``strict`` raises instead.
     """
     customer_id = get_customer_id(wallet.lower())
     if not customer_id:
@@ -97,6 +98,8 @@ def customer_email(wallet: str) -> str | None:
     try:
         customer = stripe_client().Customer.retrieve(customer_id)
     except stripe.StripeError:
+        if strict:
+            raise
         logger.exception("Could not read the Stripe customer for %s", wallet)
         return None
     email = stripe_field(customer, "email")

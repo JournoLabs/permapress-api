@@ -29,6 +29,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedLink
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import SupportAccess
@@ -118,8 +119,15 @@ def ids() -> dict[str, Any]:
         source_url="https://saltline.example/",
         scope="saltline.example/",
     )
+    link = FeedLink.objects.create(
+        wallet_address=WALLET,
+        publication_seed_uid="pub-uid",
+        feed_url="https://saltline.example/rss",
+        site="https://saltline.example/",
+    )
     return {
         "pipeline_id": pipeline.pk,
+        "link_id": link.pk,
         "run_id": run.pk,
         "migration_id": migration.pk,
         "removal_id": 1,

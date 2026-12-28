@@ -74,19 +74,27 @@ else
   docker-compose -f "${COMPOSE_FILE}" build
 fi
 
-echo "=== compose: up ==="
+echo "=== compose: postgres ==="
 # Postgres first, on its own. When its image changed, one `up` for everything removes the old
 # Postgres, then recreates every other container before it starts the new one. The old workers
 # keep running meanwhile, and a task that starts then waits 10 s for a connection and fails.
 docker-compose -f "${COMPOSE_FILE}" up -d --no-build postgres
-docker-compose -f "${COMPOSE_FILE}" up -d --no-build --remove-orphans
 
 echo "=== migrate ==="
-docker-compose -f "${COMPOSE_FILE}" run --rm django \
+# Before the app containers are replaced (permapress 0171), in a one-off container of the new
+# image: a failed migration stops the deploy here with the old containers still serving. The old
+# code runs on the new schema until the swap, so migrations only add (AGENTS.md). The image's
+# entrypoint waits for Postgres. --no-deps, because `run` would otherwise recreate a Redis whose
+# config changed, under the old workers.
+docker-compose -f "${COMPOSE_FILE}" run --rm --no-deps django \
   python manage.py migrate --noinput
 
+echo "=== compose: up ==="
+docker-compose -f "${COMPOSE_FILE}" up -d --no-build --remove-orphans
+
 echo "=== deploy_setup ==="
-# Idempotent setup a feature needs (beat schedules and the like); see the command.
+# Idempotent setup a feature needs (beat schedules and the like); see the command. After the
+# swap, so beat never sends the old workers a task they don't have.
 docker-compose -f "${COMPOSE_FILE}" run --rm django \
   python manage.py deploy_setup
 

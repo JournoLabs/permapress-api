@@ -18,10 +18,13 @@ from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import current_chain_id
 from permapress_api.auto_publish.run_claims import as_read
-from permapress_api.auto_publish.run_claims import moved_recently
 from permapress_api.auto_publish.run_claims import stranded
 from permapress_api.auto_publish.run_claims import window_start
 from permapress_api.auto_publish.run_claims import with_moved_at
+from permapress_api.auto_publish.turns import NOTHING_BUSY
+from permapress_api.auto_publish.turns import Busy
+from permapress_api.auto_publish.turns import first_free
+from permapress_api.auto_publish.turns import wake
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
@@ -119,11 +122,12 @@ def _take_out(run: FeedItemRun, reason: str) -> bool:
     return bool(taken)
 
 
-def next_queued(now: datetime) -> FeedItemRun | None:
+def next_queued(now: datetime, busy: Busy = NOTHING_BUSY) -> FeedItemRun | None:
     """
-    The run whose turn it is to publish: the oldest queued in the last 24 hours. One
-    that has waited past the window and may not go on is held and passed over, so no
-    message publishes a post whose feed was turned off while it was stranded.
+    The run whose turn it is to publish: the oldest queued in the last 24 hours that
+    ``busy`` lets start. One that has waited past the window and may not go on is held
+    and passed over, so no message publishes a post whose feed was turned off while it
+    was stranded.
     """
     line = (
         with_moved_at(FeedItemRun.objects.filter(status=Status.AWAITING_SIGNER))
@@ -131,7 +135,7 @@ def next_queued(now: datetime) -> FeedItemRun | None:
         .order_by("moved_at", "pk")
     )
     while True:
-        run = line.filter(moved_at__gte=now - GOES_ON_FOR).first()
+        run = first_free(line.filter(moved_at__gte=now - GOES_ON_FOR), busy)
         if run is None or run.moved_at >= window_start(now):
             return run
         reason = why_not(run, now)
@@ -140,33 +144,15 @@ def next_queued(now: datetime) -> FeedItemRun | None:
         _take_out(run, reason)
 
 
-def _publishing_now() -> bool:
-    return moved_recently(
-        FeedItemRun.objects.filter(
-            pipeline__chain_id=current_chain_id(),
-            status=Status.PUBLISHING,
-        ),
-    ).exists()
-
-
 def _sweep_queued(now: datetime) -> tuple[int, int]:
-    """Hold the stranded queued runs that may not go on, and send a message for each
-    of the rest unless one is publishing: then they are only waiting their turn."""
-    from permapress_api.auto_publish.tasks import publish_feed_item  # noqa: PLC0415
-
+    """Hold the stranded queued runs that may not go on, then send a message for each
+    piece of work that may start now: the rest are waiting for a turn."""
     held = 0
-    waiting = []
     for run in _left_behind(Status.AWAITING_SIGNER, now, SWEEP_BATCH):
         reason = why_not(run, now)
-        if reason is None:
-            waiting.append(run.pk)
-        else:
+        if reason is not None:
             held += _take_out(run, reason)
-    if not waiting or _publishing_now():
-        return held, 0
-    for run_id in waiting:
-        publish_feed_item.apply_async(args=[run_id], expires=REQUEUE_EXPIRES_S)
-    return held, len(waiting)
+    return held, wake()
 
 
 def _ask_the_chain(run: FeedItemRun) -> None:

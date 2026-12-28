@@ -1089,7 +1089,7 @@ def _queued_run(wallet: str, key: str = "k-queued") -> FeedItemRun:
 
 
 def test_publish_feed_item_has_its_own_queue() -> None:
-    # Only celerypublishworker (-c 1) consumes it: one publish at a time (0248).
+    # Only celerypublishworker consumes it, so other tasks never wait behind a send.
     from django.conf import settings  # noqa: PLC0415
 
     route = settings.CELERY_TASK_ROUTES[

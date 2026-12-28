@@ -154,3 +154,31 @@ test('restored runs are stopped once restore ends', () => {
   assert.deepEqual(stopRestoredRuns(m), ['a', 'b'])
   assert.deepEqual(stopped, ['a', 'b'])
 })
+
+test('a stand-in is made as an Identity, whatever the bag says', async () => {
+  const out = await start(manager(), [], {
+    modelName: 'Identity',
+    propertyBag: { displayName: 'Jane Doe', keptFor: '0xpub', modelName: 'Post' },
+    nonceKey: 'stand-in:3:1',
+    options: { nonceKey: 'stand-in:3:1' },
+  })
+  assert.deepEqual(out.item.bag, {
+    displayName: 'Jane Doe',
+    keptFor: '0xpub',
+    modelName: 'Identity',
+  })
+})
+
+test('a second try of a stand-in continues the Identity the first one sent', async () => {
+  const sent = new FakeItem('identity1', {})
+  FakeItem.found.set('identity1', sent)
+  const m = manager()
+  const out = await start(m, [{ sender: SENDER, seedLocalId: 'identity1' }], {
+    modelName: 'Identity',
+    nonceKey: 'stand-in:3:1',
+    options: { nonceKey: 'stand-in:3:1' },
+  })
+  assert.equal(out.item, sent)
+  assert.equal(FakeItem.created.length, 0)
+  assert.deepEqual(m.calls, [['create', 'identity1', SENDER, 'stand-in:3:1']])
+})

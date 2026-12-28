@@ -231,6 +231,7 @@ The Bun prototype in `../permapress/apps/billing-api` remains as temporary refer
 ```bash
 just manage <args>                 # manage.py in the django container
 just pytest [args]
+just test-postgres                 # the tests that need Postgres's locks (stack must be up)
 just emails                        # Maizzle preview → http://localhost:3000 (host Node 22.12+)
 just emails-build                  # Compile Maizzle → Django templates (commit the output)
 

@@ -11,6 +11,7 @@ import pytest
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from permapress_api.auto_publish import feed_links
 from permapress_api.auto_publish.models import FeedItemRun
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
@@ -20,6 +21,7 @@ from permapress_api.auto_publish.services import poll_pipeline
 from permapress_api.auto_publish.services import run_to_dict
 from permapress_api.auto_publish.site_migration import views as migration_views
 from permapress_api.auto_publish.site_migration.discovery import finish
+from permapress_api.auto_publish.site_migration.linkback import LinkCheck
 from permapress_api.auto_publish.tests.conftest import MIGRATION_PUBLICATION
 from permapress_api.auto_publish.tests.conftest import MIGRATION_WALLET
 from permapress_api.auto_publish.tests.conftest import OTHER_MIGRATION_PUBLICATION
@@ -42,6 +44,14 @@ def client_for(wallet: str) -> APIClient:
 @pytest.fixture(autouse=True)
 def flag_on(settings):
     settings.PERMAPRESS_ENV = "staging"
+
+
+@pytest.fixture(autouse=True)
+def _the_site_links_back():
+    """feed-link-back is on in staging too, so moving a feed that is on checks its link
+    (0345). test_feed_link_turn_on.py covers what a miss does."""
+    with mock.patch.object(feed_links, "check", return_value=LinkCheck(passed=True)):
+        yield
 
 
 @pytest.fixture

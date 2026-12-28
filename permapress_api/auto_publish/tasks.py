@@ -13,16 +13,15 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from permapress_api.auto_publish import key_signer
+from permapress_api.auto_publish import turns
 from permapress_api.auto_publish.anchors import ANCHOR_SWEEP_MINUTES
 from permapress_api.auto_publish.anchors import FLAG as ANCHOR_FLAG
-from permapress_api.auto_publish.anchors import anchor_run
 from permapress_api.auto_publish.anchors import due_run_ids
 from permapress_api.auto_publish.constants import PUBLISH_TASK_HARD_LIMIT
 from permapress_api.auto_publish.constants import PUBLISH_TASK_SOFT_LIMIT
 from permapress_api.auto_publish.key_removal import reopen_if_reinstalled
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import SessionKeyRemoval
-from permapress_api.auto_publish.run_sweep import next_queued
 from permapress_api.auto_publish.run_sweep import sweep
 from permapress_api.auto_publish.services import FEED_TOO_SLOW_ERROR
 from permapress_api.auto_publish.services import _note_poll
@@ -33,7 +32,6 @@ from permapress_api.auto_publish.services import poll_interval_minutes
 from permapress_api.auto_publish.services import poll_pipeline
 from permapress_api.auto_publish.services import poll_spread_seconds
 from permapress_api.auto_publish.services import premium_ended_email_context
-from permapress_api.auto_publish.services import publish_run
 from permapress_api.auto_publish.services import settle_stranded_publish
 from permapress_api.billing.services import customer_email
 from permapress_api.chain_rpc import ChainUnavailableError
@@ -50,7 +48,17 @@ def poll_all_feed_pipelines() -> int:
     Periodic (django-celery-beat, every 10 min): queue a poll_feed_pipeline per
     enabled feed, least recently polled first, spread over the interval so one
     slow feed delays only itself. Returns the number queued.
+
+    The first cycle after the feed-link-back flag is on also dates the feeds that were
+    already on (permapress 0345).
     """
+    from permapress_api.auto_publish.feed_links import start_notice  # noqa: PLC0415
+
+    try:
+        start_notice(timezone.now())
+    except Exception:
+        # The next cycle takes up whatever this one left. Polling goes on.
+        logger.exception("poll_all_feed_pipelines: link notices failed")
     pipeline_ids = list(
         FeedPipeline.objects.on_this_chain()
         .filter(enabled=True)
@@ -99,34 +107,77 @@ def poll_feed_pipeline(pipeline_id: int) -> int:
 
 
 @shared_task()
-def map_feed_item(run_id: int) -> None:
-    map_run(run_id)
+def map_feed_item(run_id: int, link_checked: bool = False) -> None:  # noqa: FBT001, FBT002
+    map_run(run_id, link_checked=link_checked)
 
 
+# On the default queue, not feed_publish: a slow site holds up only its own feed.
+@shared_task(
+    soft_time_limit=90,
+    time_limit=120,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    autoretry_for=(ChainUnavailableError,),
+    retry_backoff=30,
+    max_retries=3,
+    bind=True,
+)
+def check_feed_link(self, link_id: int, asked: bool = False) -> None:  # noqa: FBT001, FBT002
+    """Whether a feed's site links back (permapress 0345), then the items that wait."""
+    from permapress_api.auto_publish import feed_links  # noqa: PLC0415
+
+    # Three tries a minute apart outlast the lock of a check whose worker died.
+    if not feed_links.run_check(link_id, asked=asked):
+        raise self.retry(countdown=60)
+
+
+def run_turn() -> None:
+    """
+    Take a turn, do its work and release it, whichever run the message named. So a
+    message a dead worker lost costs no post its place: the next one does the oldest
+    work that may start. With none, the message does nothing.
+    """
+    turn = turns.take(timezone.now())
+    if turn is None:
+        return
+    try:
+        turn.work.send(turn.claimed)
+    finally:
+        _end_turn(turn)
+
+
+def _end_turn(turn: turns.Turn) -> None:
+    """
+    Release a turn, then send a message for what may start now: in that order, or its
+    worker could find the account still busy. An error here is only logged, so it
+    can't replace the one the send raised. The turn then expires, and the sweep sends
+    the messages.
+    """
+    try:
+        turn.release()
+        turns.wake()
+    except Exception:
+        logger.exception("run %s: couldn't end its turn", turn.work.run_id)
+
+
+# Both run on the feed_publish queue, and a message of either takes whatever turn is
+# next. Same limits: a hard kill must not lose an anchor's `resume`.
 @shared_task(
     soft_time_limit=PUBLISH_TASK_SOFT_LIMIT,
     time_limit=PUBLISH_TASK_HARD_LIMIT,
 )
 def publish_feed_item(run_id: int) -> None:
-    """
-    One turn at publishing, for the post that has waited longest, whichever run the
-    message names. So a message a dead worker lost costs no post its place: the next one
-    publishes it. A run cancelled after the pick gives its turn to the next.
-    """
-    while (run := next_queued(timezone.now())) is not None:
-        if publish_run(run.pk):
-            return
+    """A run was queued to publish, or a turn came free."""
+    run_turn()
 
 
-# On the feed_publish queue with publish_feed_item, so the sidecar never builds a bag
-# while a publish runs. Same limits: a hard kill must not lose a `resume`.
 @shared_task(
     soft_time_limit=PUBLISH_TASK_SOFT_LIMIT,
     time_limit=PUBLISH_TASK_HARD_LIMIT,
 )
 def anchor_feed_item(run_id: int) -> None:
-    """One try at a sealed run's preserved copy (permapress 0264)."""
-    anchor_run(run_id)
+    """A sealed run's preserved copy is due (permapress 0264)."""
+    run_turn()
 
 
 @shared_task(soft_time_limit=25, time_limit=30)
@@ -147,7 +198,8 @@ def settle_publishing_run(run_id: int) -> None:
 def sweep_stalled_runs() -> dict[str, int]:
     """
     Periodic (django-celery-beat, every minute): settle the runs a dead worker left, or
-    queue them again. Returns how many of each.
+    queue them again, and send a message for each piece of work that may start.
+    Returns how many of each; ``queued_again`` counts those messages too.
     """
     return sweep(timezone.now())
 
@@ -233,6 +285,22 @@ def send_republish_email(*, migration_id: int, kind: str) -> bool:
     from permapress_api.auto_publish.notifications import send_republish  # noqa: PLC0415
 
     return send_republish(migration_id, kind)
+
+
+@shared_task()
+def send_feed_link_held_email(*, link_id: int, pipeline_id: int) -> bool:
+    """New items are held because the feed's site doesn't link back (0345)."""
+    from permapress_api.auto_publish.notifications import send_feed_link_held  # noqa: PLC0415
+
+    return send_feed_link_held(link_id, pipeline_id)
+
+
+@shared_task()
+def send_feed_link_needed_email(*, wallet: str, pipeline_ids: list[int]) -> bool:
+    """The feeds that were already on when the link became required (0345)."""
+    from permapress_api.auto_publish.notifications import send_feed_link_needed  # noqa: PLC0415
+
+    return send_feed_link_needed(wallet, pipeline_ids)
 
 
 @shared_task()

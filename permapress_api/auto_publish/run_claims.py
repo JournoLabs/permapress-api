@@ -47,9 +47,15 @@ def with_moved_at(qs: QuerySet[FeedItemRun]) -> QuerySet[Any]:
     )
 
 
+def run_window() -> timedelta:
+    """How long a run may go without moving before no worker can still be on it."""
+    return timedelta(
+        seconds=float(settings.FEED_PUBLISH_TIMEOUT_SECONDS) + IN_FLIGHT_GRACE_SECONDS,
+    )
+
+
 def window_start(now: datetime) -> datetime:
-    limit = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS) + IN_FLIGHT_GRACE_SECONDS
-    return now - timedelta(seconds=limit)
+    return now - run_window()
 
 
 def moved_recently(qs: QuerySet[FeedItemRun]) -> QuerySet[FeedItemRun]:

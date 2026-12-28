@@ -48,7 +48,8 @@ function outcomeUnknown(seedLocalId, reason) {
 /**
  * The Item to publish under the run's key and the publish actor for it. A try under a key something
  * was already sent under continues that Post; otherwise a new Post is made from `propertyBag`, so a
- * map edited after a try that sent nothing still applies.
+ * map edited after a try that sent nothing still applies. With `modelName` Identity it is a stand-in,
+ * under a key of its own, by the same rules.
  *
  * `existing: true` when the actor is a run of the Post already going in this process, which the
  * caller waits on instead of starting another.
@@ -59,6 +60,7 @@ export async function startPublish({
   findAttempts,
   partKey,
   managedAddress,
+  modelName = 'Post',
   propertyBag,
   nonceKey,
   wallet,
@@ -74,7 +76,7 @@ export async function startPublish({
   if (!earlierId) {
     // Item.create runs each value's save pipeline (html is written to a file and becomes the
     // storage seed publish uploads); createNewItem would store it raw.
-    const item = await Item.create({ modelName: 'Post', ...propertyBag })
+    const item = await Item.create({ ...propertyBag, modelName })
     const proc = await manager.createPublish(item, managedAddress, wallet, options)
     return { item, proc, resumed: false, existing: false }
   }
@@ -82,7 +84,7 @@ export async function startPublish({
   const item = await Item.find({ seedLocalId: earlierId })
   // Item.find is typed IItem; createPublish needs the Item itself.
   if (!(item instanceof Item)) {
-    throw new Error(`The Post ${earlierId} sent under ${nonceKey} isn't in feed-publish's database.`)
+    throw new Error(`The ${modelName} ${earlierId} sent under ${nonceKey} isn't in feed-publish's database.`)
   }
 
   const running = manager.getPublish(earlierId)

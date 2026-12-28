@@ -194,6 +194,10 @@ manage +args:
 pytest *args:
     @docker compose run --rm django pytest {{args}}
 
+# test-postgres: Run the tests that need Postgres's locks, which `just pytest` skips. Needs the stack up.
+test-postgres:
+    @scripts/test-postgres
+
 # emails-install: Install Maizzle deps (host Node 22.12+).
 emails-install:
     @cd services/emails && npm install
