@@ -7,6 +7,10 @@ The website, authoring SPA, and desktop app live in the sibling repo
 [`../permapress`](../permapress). That client keeps drafts and publish runs local (wallet + Seed /
 Arweave / EAS). This repo owns accounts that need a durable server, webhooks, polling, and email.
 
+The [documentation](https://permapress.xyz/docs) covers
+[running the API](https://permapress.xyz/docs/contribute/run-the-api) from a clone, its settings and its
+endpoints.
+
 ## What this server is for
 
 | Owns | Does not own |
