@@ -30,11 +30,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY . ${APP_HOME}
 
-RUN --mount=type=cache,target=/root/.cache/uv \
-    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    --mount=type=bind,source=uv.lock,target=uv.lock:rw \
-    uv sync
-
 # devcontainer dependencies and utils. pytest needs git too: the script tests (tests/test_version.py,
 # test_update_script.py, test_promote_remote.py) run it, and fail without it.
 RUN apt-get update && apt-get install --no-install-recommends -y \
