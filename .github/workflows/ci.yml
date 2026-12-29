@@ -44,27 +44,12 @@ jobs:
       - name: Checkout Code Repository
         uses: actions/checkout@v7
 
-      # When keep_local_envs_in_vcs is off, .envs/.local/* are not in the repo.
-      # Create minimal dummy files so Docker Compose / Django / Postgres work in CI.
-      - name: Ensure local env files exist for Docker Compose
+      # As the README's setup does, so CI fails when the examples stop being enough to start.
+      - name: Create the local env files
         run: |
           mkdir -p .envs/.local
-          if [ ! -f .envs/.local/.django ]; then
-            cat <<'EOF' > .envs/.local/.django
-          USE_DOCKER=yes
-          IPYTHONDIR=/app/.ipython
-          REDIS_URL=redis://redis:6379/0
-          EOF
-          fi
-          if [ ! -f .envs/.local/.postgres ]; then
-            cat <<'EOF' > .envs/.local/.postgres
-          POSTGRES_HOST=postgres
-          POSTGRES_PORT=5432
-          POSTGRES_DB=ci
-          POSTGRES_USER=debug
-          POSTGRES_PASSWORD=debug
-          EOF
-          fi
+          cp compose/local/django.env.example .envs/.local/.django
+          cp compose/local/postgres.env.example .envs/.local/.postgres
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

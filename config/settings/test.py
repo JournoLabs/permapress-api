@@ -2,6 +2,12 @@
 With these settings, tests run faster.
 """
 
+import os
+
+# base.py stops without a database. The tests run on the SQLite one set below, so name
+# it before the import: `uv run pytest` and mypy's Django plugin then need no settings.
+os.environ.setdefault("DATABASE_URL", "sqlite://:memory:")
+
 from .base import *  # noqa: F403
 from .base import TEMPLATES
 from .base import env

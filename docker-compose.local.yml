@@ -225,7 +225,10 @@ services:
   # `just up --local-gateway` sets SEED_GATEWAY_LOCAL_UPSTREAM to forward to a
   # ../seed-protocol-server on this Mac instead: HyperDHT cannot holepunch from the
   # Docker Desktop VM to a host-side operator.
+  # On in `just up` when there is a key or an upstream: it exits without either.
   seed-gateway-proxy:
+    profiles:
+      - gateway
     build:
       context: .
       dockerfile: ./compose/local/seed-gateway-proxy/Dockerfile
