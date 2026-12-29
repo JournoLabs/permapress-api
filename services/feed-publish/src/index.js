@@ -13,11 +13,13 @@
  *                 { outcome: none | sealed | partial | reverted | needs_check, seedUid?,
  *                 seedUids?, transactionHash?, transactionHashes? } (src/nonceKey.js). Sends
  *                 nothing. After `partial`, a /publish under the same key sends the rest.
+ *                 With { kind: 'update', seedUid } it reads an update's key instead.
  *   POST /gas     { managedAddress, nonceKey, fromBlock } → { outcome: 'sealed', gasUsed } (a
  *                 decimal string) or { outcome: 'retry' } when the lookup isn't sealed: the gas
  *                 what landed under the key used, for the Re-publish report (src/gas.js).
  *   POST /publish { managedAddress, sessionKeyPrivateKey | sessionKey, propertyBag, nonceKey,
- *                 fromBlock, executorAddress?, modelName? } → 200 { outcome: 'sealed', seedUid }.
+ *                 fromBlock, executorAddress?, modelName? } → 200 { outcome: 'sealed', seedUid,
+ *                 head }.
  *                 `modelName` is Post (the default) or Identity, a stand-in published before the
  *                 post that names it (permapress 0251); /lookup under its key names it too.
  *                 A try under a key something was sent under continues that Post from the parts recorded
@@ -27,7 +29,13 @@
  *                 Seed can't tell whether its send landed, or lost the bundler or RPC after
  *                 sending; 503 when a service didn't respond before anything was sent. 500
  *                 { outcome: 'needs_check', code: NONCE_KEY_UNUSED } when the wallet sent
- *                 without the key.
+ *                 without the key. `head` is the post's property attestation uids after the seal.
+ *   POST /update  { managedAddress, sessionKeyPrivateKey | sessionKey, seedUid, propertyBag,
+ *                 expectHead | overrideHead: true, nonceKey, fromBlock, executorAddress? } →
+ *                 publishes the changed properties onto the Post as a `patch` (permapress 0269,
+ *                 src/update.js), answered as /publish. Reads the post from EAS first and sends
+ *                 nothing, 409 with `code`, when it was unpublished (UNPUBLISHED) or its head
+ *                 differs from expectHead (HEAD_CHANGED, with `changed`); 404 SEED_NOT_FOUND.
  *   POST /anchor  { seedUid, managedAddress, sessionKeyPrivateKey | sessionKey, nonceKey,
  *                 fromBlock, executorAddress?, anchorTry?, resumeFrom? } → the preserved copy of the Publish the run
  *                 sealed under its key (permapress 0264, src/anchor.js): 200 { outcome: anchored,
@@ -80,7 +88,12 @@ import { privateKeyToAccount, smartWallet } from 'thirdweb/wallets'
 // Node platform facades (SQLite via libsql)
 import '@seedprotocol/sdk/node'
 import { client as seedClient, Item } from '@seedprotocol/sdk/node'
-import { findPublishAttemptsByNonceKey, resolveSeedGatewayEndpoints } from '@seedprotocol/sdk'
+import {
+  BaseDb,
+  findPublishAttemptsByNonceKey,
+  metadata,
+  resolveSeedGatewayEndpoints,
+} from '@seedprotocol/sdk'
 import {
   initPublish,
   PublishManager,
@@ -105,7 +118,7 @@ import {
   publishChainConfig,
   seedEasConfig,
 } from './chain.js'
-import { anchorRunRef, chainReads, runAnchor } from './anchor.js'
+import { anchorRunRef, attestationReader, chainReads, runAnchor } from './anchor.js'
 import { publishErrorResponse } from './errors.js'
 import { seedGatewayConfig } from './gateway.js'
 import { lookupNonceKey, parseModelName, parseNonceKeyRequest, publishUnderKey } from './nonceKey.js'
@@ -113,6 +126,17 @@ import { gasUnderKey } from './gas.js'
 import { bootstrapOnce } from './bootstrap.js'
 import { readJsonBody, trimEnv } from './http-util.js'
 import { startPublish, stopRestoredRuns } from './resume.js'
+import {
+  clearUnsentEdits,
+  isUid,
+  parseUpdateRequest,
+  patchesPost,
+  readHead,
+  startUpdate,
+  updatePost,
+  UpdateRefused,
+  updateRefusedResponse,
+} from './update.js'
 import { waitForPublishDone, waitTimesFromEnv } from './wait.js'
 import {
   remoteSessionKey,
@@ -381,7 +405,114 @@ async function publishPropertyBag({
   if (!seedUid || typeof seedUid !== 'string') {
     throw new Error('Publish completed but seedUid is missing')
   }
-  return { seedUid }
+  // What the next update to this post expects to find (permapress 0269).
+  return { seedUid, head: readHead(item) }
+}
+
+/**
+ * Seed 0.8.5 has no read of one seed by uid into the local database: syncFromEas reads every seed
+ * this account attested, with versions and properties. Each update syncs again, so the head compared
+ * is the chain's now, not this database's last copy.
+ */
+async function loadPostForUpdate(managedAddress, seedUid) {
+  await seedClient.syncFromEas({ addresses: [managedAddress] })
+  return Item.find({ modelName: 'Post', seedUid, hold: true })
+}
+
+async function setPostValues(item, bag) {
+  for (const [name, value] of Object.entries(bag)) {
+    const property = item.allProperties?.[name]
+    if (!property) throw new Error(`Post has no property ${name}`)
+    // Html, Image and File values go through the property's save pipeline, as Item.create's do.
+    property.value = value
+    await property.save()
+  }
+}
+
+async function updatePublishedPost({ managedAddress, sessionKey, update, nonceKey }) {
+  await ensureBootstrapped()
+  const { seedUid } = update
+  const held = []
+  // A publish checks that the post's publisher is an owned address. Set for this update only: with
+  // one owned address, Seed gives it to every new draft, and the next /publish may be another
+  // account's. Django sends an update alone: its turn is exclusive (auto_publish/turns.py).
+  await seedClient.setAddresses({ owned: [managedAddress] })
+  try {
+    return await updatePost(
+      {
+        loadPost: async () => {
+          const item = await loadPostForUpdate(managedAddress, seedUid)
+          if (item) held.push(item)
+          return item
+        },
+        hasRecordedPart: async () => {
+          const rows = await findPublishAttemptsByNonceKey(publishNonceKey(nonceKey, 1).toString())
+          const from = managedAddress.toLowerCase()
+          return rows.some((r) => r.status === 'recorded' && r.sender?.toLowerCase() === from)
+        },
+        clearUnsent: async (item) => {
+          const cleared = await clearUnsentEdits(BaseDb.getAppDb(), metadata, item.seedLocalId)
+          if (!cleared) return item
+          console.log(`feed-publish ${item.seedLocalId} dropped ${cleared} value(s) an earlier update never sent`)
+          // The loaded Item still holds the values just deleted.
+          held.pop()?.unload?.()
+          return loadPostForUpdate(managedAddress, seedUid).then((fresh) => {
+            if (fresh) held.push(fresh)
+            return fresh
+          })
+        },
+        setValues: setPostValues,
+        publishPatch: async (item) => {
+          const { wallet, dataItemSigner } = await buildAutomationWallet(
+            managedAddress,
+            sessionKey,
+            nonceKey,
+          )
+          const proc = await startUpdate({
+            manager: PublishManager,
+            item,
+            managedAddress,
+            wallet,
+            options: { dataItemSigner, confirmUpload: true, nonceKey, publishMode: 'patch' },
+          })
+          try {
+            await waitForPublishDone(proc, item.seedLocalId, waitTimes.waitMs, waitTimes.maxWaitMs)
+          } catch (err) {
+            try {
+              PublishManager.stopPublish(item.seedLocalId)
+            } catch (stopErr) {
+              console.error('feed-publish stopPublish failed:', stopErr)
+            }
+            throw err
+          }
+        },
+      },
+      update,
+    )
+  } finally {
+    for (const item of held) item.unload?.()
+    await seedClient.setAddresses({ owned: [] })
+  }
+}
+
+/** What lookupNonceKey needs to read an update's key: whether a transaction patched the Post. */
+function updateLookup(seedUid, managedAddress) {
+  return {
+    kind: 'update',
+    seedUid,
+    patchesPost: (transactionHash) => {
+      const easAddress = getPublishConfig().easContractAddress
+      const provider = blockProvider()
+      return patchesPost({
+        transactionHash,
+        seedUid,
+        attester: managedAddress,
+        easAddress,
+        readReceipt: (hash) => provider.getTransactionReceipt(hash),
+        readAttestation: attestationReader(provider, easAddress),
+      })
+    },
+  }
 }
 
 /**
@@ -497,6 +628,11 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { error: key.error })
         return
       }
+      const isUpdate = body.kind === 'update'
+      if (isUpdate && !isUid(body.seedUid)) {
+        sendJson(res, 400, { error: 'Missing seedUid' })
+        return
+      }
       const model = parseModelName(body)
       if (model.error) {
         sendJson(res, 400, { error: model.error })
@@ -510,6 +646,7 @@ const server = createServer(async (req, res) => {
         sender: managedAddress,
         ...key,
         ...model,
+        ...(isUpdate ? updateLookup(body.seedUid, managedAddress) : {}),
       })
       sendJson(res, 200, landed)
       return
@@ -617,8 +754,44 @@ const server = createServer(async (req, res) => {
       return
     }
 
+    if (pathname === '/update') {
+      const problem = automationRequestProblem(body)
+      if (problem) {
+        sendJson(res, problem.status, { error: problem.error })
+        return
+      }
+      const update = parseUpdateRequest(body)
+      const key = parseNonceKeyRequest(body)
+      if (update.error || key.error) {
+        sendJson(res, 400, { error: update.error ?? key.error })
+        return
+      }
+      const { managedAddress } = body
+      const { status, body: answer } = await publishUnderKey({
+        publish: () =>
+          updatePublishedPost({
+            managedAddress,
+            sessionKey: sessionKeyFromBody(body).sessionKey,
+            update,
+            nonceKey: key.nonceKey,
+          }),
+        find: findPublishByNonceKey,
+        readHead: () => blockProvider().getBlockNumber(),
+        sender: managedAddress,
+        ...key,
+        ...updateLookup(update.seedUid, managedAddress),
+      })
+      sendJson(res, status, answer)
+      return
+    }
+
     sendJson(res, 404, { error: 'Not found' })
   } catch (err) {
+    if (err instanceof UpdateRefused) {
+      const { status, body: answer } = updateRefusedResponse(err)
+      sendJson(res, status, answer)
+      return
+    }
     const { status, body } = publishErrorResponse(err)
     console.error('feed-publish error:', err instanceof Error ? err.message : body.error)
     sendJson(res, status, body)

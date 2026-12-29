@@ -195,7 +195,7 @@ PUBLICATION_IN_USE = (
     "A Re-publish is using this feed, so the feed's publication can't change. "
     "Cancel the Re-publish or let it finish first."
 )
-FEED_KEYS = "permapress_api.auto_publish.views.feed_item_keys"
+FEED_ITEMS = "permapress_api.auto_publish.views.feed_items"
 
 
 def stored(pipeline: FeedPipeline) -> dict:
@@ -212,7 +212,7 @@ def test_an_unfinished_republish_refuses_another_publication(
     ready_migration.save()
     pipeline = ready_migration.pipeline
     before = stored(pipeline)
-    with mock.patch(FEED_KEYS, return_value=["new-key"]):
+    with mock.patch(FEED_ITEMS, return_value=[{"guid": "new-key"}]):
         res = put_pipeline(
             api,
             pipeline,
@@ -279,7 +279,7 @@ def test_a_republish_made_while_the_feed_is_read_refuses_the_change(
         return []
 
     before = stored(pipeline)
-    with mock.patch(FEED_KEYS, side_effect=restart):
+    with mock.patch(FEED_ITEMS, side_effect=restart):
         res = put_pipeline(
             api,
             pipeline,
@@ -303,7 +303,7 @@ def test_a_save_without_a_publication_keeps_one_changed_meanwhile(
         )
         return []
 
-    with mock.patch(FEED_KEYS, side_effect=change):
+    with mock.patch(FEED_ITEMS, side_effect=change):
         res = put_pipeline(api, pipeline, REPUBLISH_MAP, enabled=True)
     assert res.status_code == status.HTTP_200_OK, res.content
     pipeline.refresh_from_db()
@@ -378,6 +378,24 @@ def test_discovery_without_a_feed_makes_a_feedless_pipeline(migration):
     assert pipeline.publication_seed_uid == migration.publication_seed_uid
     assert pipeline.chain_id == migration.chain_id
     assert migration.status == Status.INSPECTING
+
+
+@pytest.mark.parametrize(
+    ("env", "choice"),
+    [("staging", "publish"), ("production", "ask")],
+)
+def test_a_feedless_pipeline_asks_where_updates_are_dark(
+    migration,
+    settings,
+    env,
+    choice,
+):
+    settings.PERMAPRESS_ENV = env
+    migration.status = Status.DISCOVERING
+    migration.save()
+    assert finish(migration)
+    migration.refresh_from_db()
+    assert migration.pipeline.on_item_change == choice
 
 
 def test_discovery_with_a_pipeline_makes_no_other(ready_migration):

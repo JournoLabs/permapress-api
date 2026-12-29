@@ -18,6 +18,10 @@ x-twin: &twin
     - "host.docker.internal:host-gateway"
 
 services:
+  # The twin's publishes go uncharged.
+  seed-gateway-proxy:
+    environment:
+      UPLOAD_METER_URL: ""
   # Django reads CHAIN_ID: pipelines and grants made here are the twin's, and OP Sepolia's are
   # left alone (0156).
   django: *twin

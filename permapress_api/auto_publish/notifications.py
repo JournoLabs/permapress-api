@@ -45,7 +45,9 @@ CHANGE_LABELS: tuple[tuple[tuple[str, ...], str], ...] = (
         ("unassigned_author", "unassigned_author_ref", "unassigned_author_name"),
         "What happens to a name nobody assigned",
     ),
+    (("on_item_change",), "When an item changes in the feed"),
     (("retried",), "Tried failed or held items again"),
+    (("published_update",), "Published a change from the feed"),
 )
 
 
@@ -378,18 +380,18 @@ def feed_link_held_context(
     if link.state == FeedLink.State.NOT_FOUND:
         verb = "Put the link back" if link.passed_at else "Add the link"
         sentences = [
-            f"{held} New items in this feed wait until it does, and none is missed.",
+            f"{held} Items in this feed wait until it does, and none is missed.",
             f"{verb}, then try the held items again in PermaPress.",
         ]
     else:
         sentences = [
-            f"{held} New items in this feed wait, and none is missed.",
+            f"{held} Items in this feed wait, and none is missed.",
             "Once PermaPress can read the site, try the held items again.",
         ]
     site = feed_links.label(link)
     app = settings.AUTH_DOMAIN.rstrip("/")
     return {
-        "subject": f"New items from {site} are held",
+        "subject": f"Items from {site} are held",
         "site": site,
         "sentences": sentences,
         "pipeline_url": f"{app}/auto-publish/{pipeline.pk}",
@@ -398,7 +400,7 @@ def feed_link_held_context(
 
 
 def send_feed_link_held(link_id: int, pipeline_id: int) -> bool:
-    """Tell the owner new items are held for the link. Whether an email went out: never
+    """Tell the owner items are held for the link. Whether an email went out: never
     with the preference off or no customer address."""
     link = FeedLink.objects.filter(pk=link_id).first()
     pipeline = FeedPipeline.objects.filter(pk=pipeline_id).first()

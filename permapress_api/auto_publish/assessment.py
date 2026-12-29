@@ -78,7 +78,12 @@ def assess_item(  # noqa: PLR0913
         over_budget = isinstance(exc, OverBudgetError)
         if over_budget and not out_of_time:
             raise
-        logger.info("dry run failed for %s: %s", pipeline.publication_seed_uid, exc)
+        # With its cause: the sentence alone doesn't say what failed.
+        logger.info(
+            "dry run failed for %s",
+            pipeline.publication_seed_uid,
+            exc_info=True,
+        )
         if authors is None or not authors.held:
             if over_budget:
                 return failed(out_of_time)

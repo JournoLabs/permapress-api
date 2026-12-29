@@ -228,10 +228,16 @@ services:
       SEED_GATEWAY_PROXY_HOST: "0.0.0.0"
       SEED_GATEWAY_PROXY_PORT: "1985"
       SEED_GATEWAY_STORE_PATH: "/var/lib/seed-gateway"
+      # Uploads on 1985 are charged through Django, with UPLOAD_METER_SECRET from the env_file. 1995
+      # charges nothing and is for our own containers: never route Traefik to it (index.js).
+      SEED_GATEWAY_INTERNAL_PORT: "1995"
+      UPLOAD_METER_URL: "http://django:5000/internal/uploads"
+      UPLOAD_METER_HOST: "api.${PERMAPRESS_DOMAIN}"
     volumes:
       - production_seed_gateway_store:/var/lib/seed-gateway
     expose:
       - "1985"
+      - "1995"
     networks:
       - permapress_prod
     labels:
@@ -241,6 +247,15 @@ services:
       - "traefik.http.routers.seed-gateway.priority=100"
       - "traefik.http.routers.seed-gateway.tls.certresolver=letsencrypt"
       - "traefik.http.services.seed-gateway.loadbalancer.server.port=1985"
+      # Per connecting address, the visitor's here: the app calls this host itself. Not for the
+      # django router, whose callers are mostly Vercel.
+      - "traefik.http.routers.seed-gateway.middlewares=seed-gateway-rate,seed-gateway-inflight"
+      - "traefik.http.middlewares.seed-gateway-rate.ratelimit.average=20"
+      - "traefik.http.middlewares.seed-gateway-rate.ratelimit.period=1s"
+      - "traefik.http.middlewares.seed-gateway-rate.ratelimit.burst=100"
+      - "traefik.http.middlewares.seed-gateway-inflight.inflightreq.amount=100"
+      # Unset, inflightreq counts by host, and everyone would share the 100.
+      - "traefik.http.middlewares.seed-gateway-inflight.inflightreq.sourcecriterion.ipstrategy.depth=0"
 
   feed-ingest:
     build:
@@ -270,8 +285,9 @@ services:
     environment:
       FEED_PUBLISH_HOST: "0.0.0.0"
       FEED_PUBLISH_PORT: "1987"
-      # Uploads and Arweave reads go through our gateway proxy, as the app's do.
-      SEED_GATEWAY_PROXY_URL: "http://seed-gateway-proxy:1985/api/seed-gateway"
+      # Uploads and Arweave reads go through our gateway proxy, on the port that charges nothing:
+      # Auto-publish has no pass, and publishes only for Premium.
+      SEED_GATEWAY_PROXY_URL: "http://seed-gateway-proxy:1995/api/seed-gateway"
       # The Seed database, one subdirectory per chain, kept between containers.
       FEED_PUBLISH_FILES_DIR: "/var/lib/feed-publish"
     volumes:

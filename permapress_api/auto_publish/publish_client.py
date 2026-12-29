@@ -51,9 +51,36 @@ def _post(
     return res, body
 
 
+class UpdateRefusedError(RuntimeError):
+    """
+    feed-publish read the post and sent nothing (0269): `HEAD_CHANGED` (it changed
+    since the head Django expected), `HEAD_UNKNOWN`, `UNPUBLISHED` or `SEED_NOT_FOUND`.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+UPDATE_REFUSALS = frozenset(
+    {"HEAD_CHANGED", "HEAD_UNKNOWN", "UNPUBLISHED", "SEED_NOT_FOUND"},
+)
+
+
+def _head(body: dict[str, Any]) -> dict[str, str] | None:
+    """The post's property attestation uids after a publish, read by feed-publish."""
+    head = body.get("head")
+    if not isinstance(head, dict):
+        return None
+    return {k: v for k, v in head.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 def _landed(body: dict[str, Any]) -> dict[str, Any]:
     """The fields Django keeps from an outcome feed-publish reported."""
     out: dict[str, Any] = {"outcome": body["outcome"]}
+    head = _head(body)
+    if head is not None:
+        out["head"] = head
     seed_uid = body.get("seedUid")
     if isinstance(seed_uid, str) and seed_uid.strip():
         out["seedUid"] = seed_uid.strip()
@@ -84,11 +111,13 @@ def read_block() -> int:
     return block
 
 
-def lookup_nonce_key(
+def lookup_nonce_key(  # noqa: PLR0913
     *,
     managed_address: str,
     nonce_key: str,
     from_block: int,
+    kind: str = "create",
+    seed_uid: str = "",
     model_name: str = "",
 ) -> dict[str, Any]:
     """
@@ -97,13 +126,17 @@ def lookup_nonce_key(
 
     Returns { outcome: none | sealed | partial | reverted | needs_check, seedUid?,
     seedUids?, transactionHash?, transactionHashes?, error? }. Raises when the chain
-    can't be read.
+    can't be read. `kind="update"` with the post's `seed_uid` reads an update's key:
+    `sealed` then means its changed properties are on that post.
     """
     payload: dict[str, Any] = {
         "managedAddress": managed_address,
         "nonceKey": nonce_key,
         "fromBlock": from_block,
     }
+    if kind == "update":
+        payload["kind"] = "update"
+        payload["seedUid"] = seed_uid
     if model_name:
         payload["modelName"] = model_name
     res, body = _post("/lookup", payload, CHAIN_READ_TIMEOUT_SECONDS)
@@ -228,7 +261,54 @@ def publish_property_bag(  # noqa: PLR0913
     if res.status_code >= HTTP_ERROR_STATUS:
         raise RuntimeError(_error_message(res, body))
     seed_uid = body.get("seedUid") if isinstance(body, dict) else None
+    head = _head(body) if isinstance(body, dict) else None
     if not isinstance(seed_uid, str) or not seed_uid.strip():
         msg = "feed-publish /publish returned no seedUid"
         raise RuntimeError(msg)
-    return {"outcome": "sealed", "seedUid": seed_uid.strip()}
+    out: dict[str, Any] = {"outcome": "sealed", "seedUid": seed_uid.strip()}
+    if head is not None:
+        out["head"] = head
+    return out
+
+
+def publish_update_bag(  # noqa: PLR0913
+    *,
+    managed_address: str,
+    session_key: dict[str, Any],
+    seed_uid: str,
+    patch: dict[str, Any],
+    expect_head: dict[str, str] | None,
+    nonce_key: str,
+    from_block: int,
+    executor_address: str = "",
+) -> dict[str, Any]:
+    """
+    Publish changed properties onto an existing Post as a `patch` (0269), under the
+    update's nonce key. feed-publish loads the post from EAS, and sends nothing when
+    its head differs from `expect_head` (None: don't check) or it was unpublished:
+    those raise UpdateRefusedError. Otherwise as publish_property_bag.
+    """
+    payload: dict[str, Any] = {
+        "managedAddress": managed_address,
+        **session_key,
+        "seedUid": seed_uid,
+        "propertyBag": patch,
+        "nonceKey": nonce_key,
+        "fromBlock": from_block,
+    }
+    if expect_head is None:
+        payload["overrideHead"] = True
+    else:
+        payload["expectHead"] = expect_head
+    if executor_address:
+        payload["executorAddress"] = executor_address
+    timeout = float(settings.FEED_PUBLISH_TIMEOUT_SECONDS)
+    res, body = _post("/update", payload, timeout)
+    if isinstance(body, dict) and body.get("code") in UPDATE_REFUSALS:
+        raise UpdateRefusedError(body["code"], _error_message(res, body))
+    if isinstance(body, dict) and body.get("outcome") in LANDED_OUTCOMES - {"none"}:
+        return _landed(body)
+    if res.status_code >= HTTP_ERROR_STATUS:
+        raise RuntimeError(_error_message(res, body))
+    msg = "feed-publish /update returned no outcome"
+    raise RuntimeError(msg)

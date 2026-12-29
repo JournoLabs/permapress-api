@@ -30,6 +30,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from permapress_api.auto_publish import ingest_client
+from permapress_api.auto_publish.item_updates import new_feed_on_change
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
@@ -589,6 +590,7 @@ class _Run:
                 publication_seed_uid=self.m.publication_seed_uid,
                 feed_url=feed_url,
                 enabled=False,
+                on_item_change=new_feed_on_change(),
             )
             self.m.save(update_fields=["pipeline", "updated_at"])
         _save_log(self.m)
@@ -809,6 +811,7 @@ def _feedless_pipeline(migration: Migration) -> None:
                 publication_seed_uid=row.publication_seed_uid,
                 feed_url="",
                 enabled=False,
+                on_item_change=new_feed_on_change(),
             )
             row.save(update_fields=["pipeline", "updated_at"])
         migration.pipeline = row.pipeline

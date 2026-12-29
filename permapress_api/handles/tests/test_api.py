@@ -208,8 +208,10 @@ def test_claim_target_refused(client, premium, fake_chain, setup, reason) -> Non
     assert not Handle.objects.exists()
 
 
-def test_claim_malformed_seed_uid(client, premium, fake_chain) -> None:
-    res = _claim(client, seed_uid="kaxline-dc853e28")
+@pytest.mark.parametrize("seed_uid", ["kaxline-dc853e28", uid(1) + "\n"])
+def test_claim_malformed_seed_uid(client, premium, fake_chain, seed_uid) -> None:
+    fake_chain.attest(uid(1))
+    res = _claim(client, seed_uid=seed_uid)
     assert res.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert fake_chain.calls == []
 

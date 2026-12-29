@@ -51,13 +51,6 @@ class MigrationRefusedError(Exception):
         self.message = message
 
 
-ENDED = (
-    Migration.Status.DONE,
-    Migration.Status.CANCELLED,
-    Migration.Status.FAILED,
-)
-
-
 def _locked(migration: Migration) -> Migration:
     return (
         Migration.objects.select_for_update()
@@ -111,7 +104,7 @@ def cancel(migration: Migration) -> None:
     """Stop for good. A post already publishing finishes; nothing else starts."""
     with transaction.atomic():
         m = _locked(migration)
-        if m.status in ENDED:
+        if m.status in Migration.FINISHED:
             msg = "This Re-publish has already ended."
             raise MigrationRefusedError(code="ended", message=msg)
         m.status = Migration.Status.CANCELLED

@@ -51,7 +51,7 @@ RESERVED = frozenset(
     },
 )
 
-_ALLOWED = re.compile(r"^[a-z0-9-]+$")
+_ALLOWED = re.compile(r"[a-z0-9-]+")
 # The tail of a {slug}-{trunc} address (0083, 0084).
 _TRUNC_TAIL = re.compile(r"-[0-9a-f]{8}$")
 
@@ -84,7 +84,7 @@ def normalize(raw: str) -> str:
 
 
 def invalid_reason(handle: str) -> str | None:  # noqa: PLR0911
-    if not _ALLOWED.match(handle):
+    if not _ALLOWED.fullmatch(handle):
         return NOT_ALLOWED
     if len(handle) < MIN_LENGTH:
         return TOO_SHORT

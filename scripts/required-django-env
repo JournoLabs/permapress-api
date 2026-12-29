@@ -37,6 +37,9 @@ STRIPE_PRICE_ID
 STRIPE_WEBHOOK_SECRET
 # Private beta invite unlock.
 BETA_JWT_SECRET
+# The same value as in the web app's Vercel project. Without it the limits per address count
+# everyone on the web app as one visitor.
+WEB_PROXY_SECRET
 
 # feed-publish: requireEnv when sealing.
 THIRDWEB_SECRET_KEY
@@ -46,5 +49,8 @@ MODULAR_ACCOUNT_MODULE_CONTRACT
 SEED_GATEWAY_HYPER_KEY
 # seed-gateway-proxy: our key from the operator's SEED_PUBLISH_API_KEYS; without it uploads get 401.
 SEED_PUBLISH_API_KEY
+# Django and seed-gateway-proxy: any long random value. The proxy charges uploads through Django
+# with it, and exits without it.
+UPLOAD_METER_SECRET
 # seed-gateway-proxy: the app's origin; without it the browser's preflight gets 403.
 SEED_GATEWAY_CORS_ORIGINS

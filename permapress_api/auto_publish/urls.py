@@ -19,6 +19,9 @@ from permapress_api.auto_publish.views import FeedResolveView
 from permapress_api.auto_publish.views import FeedRunCancelView
 from permapress_api.auto_publish.views import FeedRunRetryView
 from permapress_api.auto_publish.views import FeedRunsView
+from permapress_api.auto_publish.views import FeedUpdateLeaveView
+from permapress_api.auto_publish.views import FeedUpdatePublishView
+from permapress_api.auto_publish.views import FeedUpdatesView
 from permapress_api.auto_publish.views import FetchTextView
 from permapress_api.auto_publish.views import KeysToRemoveView
 from permapress_api.auto_publish.views import KeyToRemoveCheckView
@@ -52,6 +55,21 @@ urlpatterns = [
         "api/auto-publish/pipelines/<str:pipeline_id>/runs/<str:run_id>/cancel",
         FeedRunCancelView.as_view(),
         name="feed-pipeline-run-cancel",
+    ),
+    path(
+        "api/auto-publish/pipelines/<str:pipeline_id>/updates",
+        FeedUpdatesView.as_view(),
+        name="feed-pipeline-updates",
+    ),
+    path(
+        "api/auto-publish/pipelines/<str:pipeline_id>/updates/<str:update_id>/publish",
+        FeedUpdatePublishView.as_view(),
+        name="feed-pipeline-update-publish",
+    ),
+    path(
+        "api/auto-publish/pipelines/<str:pipeline_id>/updates/<str:update_id>/leave",
+        FeedUpdateLeaveView.as_view(),
+        name="feed-pipeline-update-leave",
     ),
     path(
         "api/auto-publish/pipelines/<str:pipeline_id>/release",

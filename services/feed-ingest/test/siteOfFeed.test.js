@@ -44,3 +44,9 @@ test('author names come from RSS author and Atom author when there is no dc:crea
 test('items that credit nobody give no names', async () => {
   assert.deepEqual((await siteOfFeed(rss('', item('')))).authors, [])
 })
+
+test('credits lists the names of each item, and none for an item that names nobody', async () => {
+  const items =
+    item('<dc:creator>Ana</dc:creator><dc:creator>Bob</dc:creator>') + item('<author>Ana</author>') + item('')
+  assert.deepEqual((await siteOfFeed(rss('', items))).credits, [['Ana', 'Bob'], ['Ana'], []])
+})

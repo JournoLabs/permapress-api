@@ -11,13 +11,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from django.conf import settings
 from django.db import transaction
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
-from rest_framework.throttling import SimpleRateThrottle
 
 from permapress_api.auto_publish import feed_links
 from permapress_api.auto_publish.assessment import assess_feed_item
@@ -28,7 +26,6 @@ from permapress_api.auto_publish.auth import support_refused
 from permapress_api.auto_publish.authors import AuthorsRefusedError
 from permapress_api.auto_publish.feed_test import ITEM_GONE
 from permapress_api.auto_publish.feed_test import ITEM_OUT_OF_TIME
-from permapress_api.auto_publish.feed_test import NOT_A_FEED
 from permapress_api.auto_publish.feed_test import bag_with_file_addresses
 from permapress_api.auto_publish.feed_test import feed_xml_for_test
 from permapress_api.auto_publish.feed_test import find_item
@@ -48,6 +45,16 @@ from permapress_api.auto_publish.ingest_client import fetch_feed_xml
 from permapress_api.auto_publish.ingest_client import fetch_remote_file
 from permapress_api.auto_publish.ingest_client import parse_feed_xml
 from permapress_api.auto_publish.ingest_client import why_unreadable
+from permapress_api.auto_publish.item_updates import FLAG as UPDATES_FLAG
+from permapress_api.auto_publish.item_updates import ON_CHANGE_CHOICES
+from permapress_api.auto_publish.item_updates import ON_CHANGE_PUBLISH
+from permapress_api.auto_publish.item_updates import UpdateActionRefusedError
+from permapress_api.auto_publish.item_updates import leave_update
+from permapress_api.auto_publish.item_updates import new_feed_on_change
+from permapress_api.auto_publish.item_updates import publish_held_update
+from permapress_api.auto_publish.item_updates import record_turn_on_baseline
+from permapress_api.auto_publish.item_updates import update_preview
+from permapress_api.auto_publish.item_updates import update_to_dict
 from permapress_api.auto_publish.key_removal import check_removal
 from permapress_api.auto_publish.key_removal import refresh_open
 from permapress_api.auto_publish.key_removal import removal_to_dict
@@ -55,6 +62,7 @@ from permapress_api.auto_publish.key_signer import KeySignerError
 from permapress_api.auto_publish.media_cache import load_media_blob
 from permapress_api.auto_publish.media_cache import store_media_blob
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedItemUpdate
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import OwnerManagedAccount
@@ -77,8 +85,9 @@ from permapress_api.auto_publish.services import SupportRepublishRefusedError
 from permapress_api.auto_publish.services import cancel_run
 from permapress_api.auto_publish.services import check_now
 from permapress_api.auto_publish.services import dry_run_pipeline_item
-from permapress_api.auto_publish.services import feed_item_keys
+from permapress_api.auto_publish.services import feed_items
 from permapress_api.auto_publish.services import has_run_in_flight
+from permapress_api.auto_publish.services import item_key_for
 from permapress_api.auto_publish.services import mapping_changed
 from permapress_api.auto_publish.services import parse_unassigned_author
 from permapress_api.auto_publish.services import pipeline_to_dict
@@ -98,6 +107,7 @@ from permapress_api.auto_publish.support import InvalidSupportAccessError
 from permapress_api.auto_publish.support import pipeline_snapshot
 from permapress_api.auto_publish.support import record_support_change
 from permapress_api.auto_publish.support import record_support_retry
+from permapress_api.auto_publish.support import record_support_update_publish
 from permapress_api.auto_publish.support import support_access_for
 from permapress_api.auto_publish.support import support_access_to_dict
 from permapress_api.auto_publish.support import update_support_access
@@ -108,12 +118,14 @@ from permapress_api.auto_publish.support_requests import request_to_owner_dict
 from permapress_api.billing.auth import PublicAPIView
 from permapress_api.billing.auth import RefusedError
 from permapress_api.billing.auth import WalletAPIView
-from permapress_api.billing.auth import bearer_token
-from permapress_api.billing.auth import wallet_from_token
 from permapress_api.billing.entitlement import wallet_is_premium
 from permapress_api.billing.services import customer_email
 from permapress_api.chain_rpc import ChainUnavailableError
 from permapress_api.features import feature_on
+from permapress_api.throttles import AddressThrottle
+from permapress_api.throttles import LimitedAPIView
+from permapress_api.throttles import RemoteReadThrottle
+from permapress_api.throttles import WalletThrottle
 from permapress_api.users.models import User
 
 if TYPE_CHECKING:
@@ -121,7 +133,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from rest_framework.request import Request
-    from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +177,14 @@ def _support_put_refusal(
             return support_refused("support_turn_on_off")
         if not is_grant_active(get_grant_for_wallet(actor.wallet)):
             return support_refused("grant_inactive")
+    # Publish an update starts publishing under the owner's name without them: Turn
+    # on's trust. Ask me and Leave it publish less, so Support access is enough (0269).
+    if (
+        fields["on_item_change"] == ON_CHANGE_PUBLISH
+        and pipeline.on_item_change != ON_CHANGE_PUBLISH
+        and not _support_switch(actor, "can_turn_on")
+    ):
+        return support_refused("support_updates_off")
     return None
 
 
@@ -282,7 +301,16 @@ def _write_fields(  # noqa: PLR0911
     publication_name, name_err = _publication_name(data)
     if name_err:
         return None, name_err
+    # Absent: create uses the default, update keeps what is stored (0269). Where the
+    # feature is dark it is ignored, as any field this API doesn't know.
+    on_item_change = data.get("onItemChange") if feature_on(UPDATES_FLAG) else None
+    if on_item_change is not None and on_item_change not in ON_CHANGE_CHOICES:
+        return None, Response(
+            {"error": "onItemChange must be publish, ask or leave."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     return {
+        "on_item_change": on_item_change,
         "feed_url": feed_url.strip(),
         "mapping_document": mapping_document,
         "publish_when": publish_when,
@@ -324,12 +352,12 @@ def _or_stored(value: str | None, stored: str) -> str:
     return stored if value is None else value
 
 
-def _keys_or_refuse(
+def _read_or_refuse[T](
     feed_url: str,
-    read: Callable[[], list[str]],
+    read: Callable[[], list[T]],
     why: str,
-) -> tuple[list[str] | None, Response | None]:
-    """The item keys `read` finds in the feed, or a 502 saying why it was needed."""
+) -> tuple[list[T] | None, Response | None]:
+    """What `read` finds in the feed, or a 502 saying why it was needed."""
     try:
         return read(), None
     except Exception as exc:  # noqa: BLE001
@@ -340,15 +368,17 @@ def _keys_or_refuse(
         )
 
 
-def _baseline_or_refuse(feed_url: str) -> tuple[list[str] | None, Response | None]:
+def _baseline_or_refuse(
+    feed_url: str,
+) -> tuple[list[dict[str, Any]] | None, Response | None]:
     """
     Read the feed before turning on (0149). Without the list of items already
     there, the first poll would seal all of them, so a feed that can't be read
-    is not turned on.
+    is not turned on. The items also set each published item's baseline (0269).
     """
-    return _keys_or_refuse(
+    return _read_or_refuse(
         feed_url,
-        lambda: feed_item_keys(feed_url),
+        lambda: feed_items(feed_url),
         "Turning on needs to see which items are already there, so it stayed off.",
     )
 
@@ -364,20 +394,12 @@ def _republished_or_refuse(
     migrated = migrated_urls(pipeline, through_others=True)
     if not migrated:
         return [], None
-    return _keys_or_refuse(
+    return _read_or_refuse(
         pipeline.feed_url,
         lambda: republished_item_keys(pipeline.feed_url, migrated),
         "Changing the publication needs to see which posts a Re-publish already has, "
         "so nothing was saved.",
     )
-
-
-# A Re-publish in these states no longer needs its pipeline.
-MIGRATION_FINISHED = (
-    Migration.Status.DONE,
-    Migration.Status.CANCELLED,
-    Migration.Status.FAILED,
-)
 
 
 STAYED_OFF = "It stayed off."
@@ -437,20 +459,21 @@ def _link_or_refuse(
     )
 
 
-def _items_to_skip(
+def _items_to_skip(  # noqa: PLR0911
     pipeline: FeedPipeline,
     fields: dict[str, Any],
     requested: str,
-) -> tuple[list[str] | None, Response | None]:
-    """The pipeline's ``baseline_item_keys`` after this save, or the refusal. Turning
-    on, or moving to another feed or publication while on, needs the link back (0345).
+) -> tuple[list[str] | None, list[dict[str, Any]] | None, Response | None]:
+    """The pipeline's ``baseline_item_keys`` after this save, the feed's items when it
+    starts a new baseline (0269), or the refusal. Turning on, or moving to another feed
+    or publication while on, needs the link back (0345).
     """
     stored = pipeline.baseline_item_keys or []
     if not fields["enabled"]:
-        return stored, None
+        return stored, None, None
     new_feed = not pipeline.enabled or fields["feed_url"] != pipeline.feed_url
     if not new_feed and requested in ("", pipeline.publication_seed_uid):
-        return stored, None
+        return stored, None, None
     refused = _link_or_refuse(
         pipeline.wallet_address,
         requested or pipeline.publication_seed_uid,
@@ -458,14 +481,17 @@ def _items_to_skip(
         NOTHING_SAVED if pipeline.enabled else STAYED_OFF,
     )
     if refused:
-        return None, refused
+        return None, None, refused
     # Off → on, or a new feed while on: what is in the feed now is not new.
     if new_feed:
-        return _baseline_or_refuse(fields["feed_url"])
+        items, refused = _baseline_or_refuse(fields["feed_url"])
+        if items is None:
+            return None, None, refused
+        return [item_key_for(item) for item in items], items, None
     keys, refused = _republished_or_refuse(pipeline)
     if keys is None:
-        return None, refused
-    return list(dict.fromkeys([*stored, *keys])), None
+        return None, None, refused
+    return list(dict.fromkeys([*stored, *keys])), None, None
 
 
 def _lock_publication(
@@ -490,10 +516,7 @@ def _lock_publication(
         return "", Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
     if not requested or requested == locked.publication_seed_uid:
         return locked.publication_seed_uid, None
-    unfinished = Migration.objects.filter(pipeline=locked).exclude(
-        status__in=MIGRATION_FINISHED,
-    )
-    if unfinished.exists():
+    if Migration.objects.filter(pipeline=locked).unfinished().exists():
         return "", Response(
             {
                 "error": (
@@ -573,11 +596,11 @@ class FeedPipelineListView(OwnerOrSupportAPIView):
             )
             if link_err:
                 return link_err
-            keys, baseline_err = _baseline_or_refuse(fields["feed_url"])
+            items, baseline_err = _baseline_or_refuse(fields["feed_url"])
             if baseline_err:
                 return baseline_err
-            assert keys is not None
-            baseline = keys
+            assert items is not None
+            baseline = [item_key_for(item) for item in items]
         now = timezone.now()
         values = {
             "publication_seed_uid": publication_seed_uid.strip(),
@@ -597,6 +620,7 @@ class FeedPipelineListView(OwnerOrSupportAPIView):
             ),
             "baseline_item_keys": baseline,
             **(fields["unassigned"] or {}),
+            "on_item_change": fields["on_item_change"] or new_feed_on_change(),
         }
         if not create_key:
             pipeline = FeedPipeline.objects.create(wallet_address=wallet, **values)
@@ -680,7 +704,7 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
         )
 
         turning_on = fields["enabled"] and not pipeline.enabled
-        skipped, skipped_err = _items_to_skip(pipeline, fields, requested)
+        skipped, in_feed, skipped_err = _items_to_skip(pipeline, fields, requested)
         if skipped_err:
             return skipped_err
         assert skipped is not None
@@ -698,6 +722,8 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
         if fields["publish_when"] is not None:
             pipeline.publish_when = fields["publish_when"]
         _set_unassigned_author(pipeline, fields["unassigned"])
+        if fields["on_item_change"]:
+            pipeline.on_item_change = fields["on_item_change"]
         # "On since" is when it was turned on, not when it was last written.
         # Turning on also clears why the server last turned it off (0222).
         if turning_on:
@@ -720,6 +746,8 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
                 # The poll may have dated it since this request read the row (0345).
                 pipeline.refresh_from_db(fields=["link_required_from"])
             pipeline.save()
+            if in_feed is not None:
+                record_turn_on_baseline(pipeline, in_feed)
             if map_edit:
                 # Posts already started finish under the map they were mapped with;
                 # resume needs a test of the new one.
@@ -750,7 +778,7 @@ class FeedPipelineDetailView(OwnerOrSupportAPIView):
                     status=status.HTTP_409_CONFLICT,
                 )
             migrations = Migration.objects.filter(pipeline=locked)
-            if migrations.exclude(status__in=MIGRATION_FINISHED).exists():
+            if migrations.unfinished().exists():
                 return Response(
                     {"error": "A Re-publish is using this feed. Cancel it first."},
                     status=status.HTTP_409_CONFLICT,
@@ -853,18 +881,12 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
                 # Non-empty means ingest would hold this item, not seal it.
                 "missing": list(assessment.missing),
                 "message": None,
+                # An item already published: what changed and what the saved
+                # setting would do with it (0269). Null for an item not published.
+                "update": update_preview(pipeline, run.raw_item),
                 **outcome,
             },
         )
-
-    @staticmethod
-    def _items(xml: str, url: str, fetcher: Fetcher) -> list[dict[str, Any]]:
-        try:
-            return fetcher.within_budget(url, lambda t: parse_feed_xml(xml, timeout=t))
-        except (httpx.HTTPStatusError, TypeError) as exc:
-            # The error's own text names feed-ingest's address.
-            logger.info("Run test: feed-ingest couldn't parse the feed: %s", exc)
-            raise TypeError(NOT_A_FEED) from exc
 
     def _one_of_several(
         self,
@@ -890,7 +912,10 @@ class FeedPipelineTestView(OwnerOrSupportAPIView):
             )
         try:
             xml = feed_xml_for_test(pipeline, test_id, fetcher)
-            items = self._items(xml, pipeline.feed_url, fetcher)
+            items = fetcher.within_budget(
+                pipeline.feed_url,
+                lambda t: parse_feed_xml(xml, timeout=t),
+            )
         except FetchRefusedError as exc:
             return Response(
                 {"error": f"Failed to fetch feed: {exc}"},
@@ -985,6 +1010,9 @@ def _media_preview(content_type: str, data: bytes) -> dict[str, str]:
     }
 
 
+UNKNOWN_URL = "Could not tell what this URL is."
+
+
 class FeedResolveView(OwnerOrSupportAPIView):
     """Probe a URL for the feed map sample (0113)."""
 
@@ -1005,11 +1033,12 @@ class FeedResolveView(OwnerOrSupportAPIView):
         try:
             classified = classify_url(url)
         except (httpx.HTTPError, TypeError, ValueError) as exc:
+            logger.info("resolve classify failed for %s: %s", url, exc)
             return Response(
                 {
                     "class": "unknown",
                     "contentType": "",
-                    "error": f"Failed to classify URL: {exc}",
+                    "error": UNKNOWN_URL,
                 },
             )
 
@@ -1061,17 +1090,33 @@ class FeedResolveView(OwnerOrSupportAPIView):
             return Response(body)
 
         if body["class"] == "unknown" and not body.get("error"):
-            body["error"] = "Could not tell what this URL is."
+            body["error"] = UNKNOWN_URL
         return Response(body)
 
 
-class PortfolioResolveView(WalletAPIView):
+class PortfolioWalletThrottle(WalletThrottle):
+    scope = "portfolio"
+    rate_setting = "PORTFOLIO_THROTTLE_RATE"
+
+
+class PortfolioIPThrottle(AddressThrottle):
+    scope = "portfolio_ip"
+    rate_setting = "PORTFOLIO_IP_THROTTLE_RATE"
+
+
+class PortfolioResolveView(LimitedAPIView, WalletAPIView):
     """Probe a link for a portfolio clip (0197). Signed in; no premium gate.
 
     Body: ``url``, and optionally ``maxFileBytes``: a file over it is reported by size
     and not kept. The media it returns is served by ``FeedResolveMediaView`` for ten
     minutes.
     """
+
+    throttle_classes = [
+        PortfolioWalletThrottle,
+        PortfolioIPThrottle,
+        RemoteReadThrottle,
+    ]
 
     def post(self, request: Request) -> Response:
         data = request.data if isinstance(request.data, dict) else {}
@@ -1113,44 +1158,17 @@ class PortfolioImagesView(PortfolioResolveView):
         return Response(portfolio_image_candidates(url, max_bytes=max_bytes))
 
 
-class FetchTextWalletThrottle(SimpleRateThrottle):
-    """Per-wallet limit on import fetches; rate from settings so tests can override it.
-
-    Reads the wallet from the bearer token itself because throttles run before the
-    view. A missing or invalid token isn't counted here; the view refuses it.
-    """
-
+class FetchTextWalletThrottle(WalletThrottle):
     scope = "fetch_text"
-
-    def get_cache_key(self, request: Request, view: APIView) -> str | None:
-        token = bearer_token(request)
-        if not token:
-            return None
-        wallet = wallet_from_token(token)
-        if wallet is None:
-            return None
-        return self.cache_format % {"scope": self.scope, "ident": wallet}
-
-    def get_rate(self) -> str:
-        return settings.FETCH_TEXT_THROTTLE_RATE
+    rate_setting = "FETCH_TEXT_THROTTLE_RATE"
 
 
-class FetchTextIPThrottle(SimpleRateThrottle):
-    """Per-IP backstop. Behind Vercel the IP is Vercel's, shared by many authors."""
-
+class FetchTextIPThrottle(AddressThrottle):
     scope = "fetch_text_ip"
-
-    def get_cache_key(self, request: Request, view: APIView) -> str | None:
-        return self.cache_format % {
-            "scope": self.scope,
-            "ident": self.get_ident(request),
-        }
-
-    def get_rate(self) -> str:
-        return settings.FETCH_TEXT_IP_THROTTLE_RATE
+    rate_setting = "FETCH_TEXT_IP_THROTTLE_RATE"
 
 
-class FetchTextView(WalletAPIView):
+class FetchTextView(LimitedAPIView, WalletAPIView):
     """A page's HTML for Bring-in on the web app (desktop fetches it itself).
 
     ``GET ?url=``. Signed in with the billing JWT, which any wallet gets by signing
@@ -1158,7 +1176,11 @@ class FetchTextView(WalletAPIView):
     (``fetch_text``); this view bounds the URL.
     """
 
-    throttle_classes = [FetchTextWalletThrottle, FetchTextIPThrottle]
+    throttle_classes = [
+        FetchTextWalletThrottle,
+        FetchTextIPThrottle,
+        RemoteReadThrottle,
+    ]
 
     def get(self, request: Request) -> HttpResponse | Response:
         raw = request.query_params.get("url", "").strip()
@@ -1747,3 +1769,114 @@ class ManagedAccountView(WalletAPIView):
             defaults={"managed_address": managed.strip().lower()},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _pipeline_update(
+    pipeline: FeedPipeline,
+    update_id: str,
+) -> tuple[FeedItemUpdate | None, Response | None]:
+    parsed = _parse_pipeline_id(update_id)
+    update = (
+        FeedItemUpdate.objects.select_related("run", "run__pipeline")
+        .filter(pk=parsed, run__pipeline=pipeline)
+        .first()
+        if parsed
+        else None
+    )
+    if update is None:
+        return None, Response(
+            {"error": "Update not found"},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return update, None
+
+
+class ItemUpdatesAPIView(OwnerOrSupportAPIView):
+    """404 wherever the ``feed-item-updates`` flag is off, whoever asks (0269)."""
+
+    def sign_in(self, request: Request) -> None:
+        if not feature_on(UPDATES_FLAG):
+            raise RefusedError(
+                Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND),
+            )
+        super().sign_in(request)
+
+
+class FeedUpdatesView(ItemUpdatesAPIView):
+    """Changes in the feed to published items, newest first (0269)."""
+
+    def get(self, request: Request, pipeline_id: str) -> Response:
+        actor = self.actor
+        pipeline, pipe_err = _owned_pipeline(actor.wallet, pipeline_id)
+        if pipe_err:
+            return pipe_err
+        assert pipeline is not None
+        updates = FeedItemUpdate.objects.filter(run__pipeline=pipeline).select_related(
+            "run",
+            "run__pipeline",
+        )
+        if request.query_params.get("status"):
+            updates = updates.filter(status=request.query_params["status"])
+        return Response({"updates": [update_to_dict(u) for u in updates[:50]]})
+
+
+class FeedUpdatePublishView(ItemUpdatesAPIView):
+    """
+    Publish update on a held change (0269). Support needs Turn on and an active
+    grant, as Try again does (0250); a hold over the owner's own edit is theirs alone.
+    """
+
+    def post(
+        self,
+        request: Request,
+        pipeline_id: str,
+        update_id: str,
+    ) -> Response:
+        actor = self.actor
+        premium_err = _require_premium(actor.wallet)
+        if premium_err:
+            return premium_err
+        pipeline, pipe_err = _owned_pipeline(actor.wallet, pipeline_id)
+        if pipe_err:
+            return pipe_err
+        assert pipeline is not None
+        refusal = _support_publish_refusal(actor)
+        if refusal:
+            return refusal
+        update, update_err = _pipeline_update(pipeline, update_id)
+        if update_err:
+            return update_err
+        assert update is not None
+        try:
+            update = publish_held_update(update, by_owner=not actor.is_support)
+        except UpdateActionRefusedError as exc:
+            code = (
+                status.HTTP_403_FORBIDDEN
+                if actor.is_support
+                and update.hold_reason in {"owner_edited", "head_unknown"}
+                else status.HTTP_409_CONFLICT
+            )
+            return Response({"error": str(exc)}, status=code)
+        record_support_update_publish(pipeline, actor, [update.pk])
+        return Response({"update": update_to_dict(update)})
+
+
+class FeedUpdateLeaveView(ItemUpdatesAPIView):
+    """Leave it: the post keeps what it has until the item changes again (0269)."""
+
+    def post(self, request: Request, pipeline_id: str, update_id: str) -> Response:
+        # Publishes nothing: no Premium check, and Support access is enough.
+        actor = self.actor
+        pipeline, pipe_err = _owned_pipeline(actor.wallet, pipeline_id)
+        if pipe_err:
+            return pipe_err
+        assert pipeline is not None
+        update, update_err = _pipeline_update(pipeline, update_id)
+        if update_err:
+            return update_err
+        assert update is not None
+        try:
+            update = leave_update(update)
+        except UpdateActionRefusedError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+        return Response({"update": update_to_dict(update)})

@@ -13,6 +13,7 @@ from typing import Any
 
 import stripe
 from django.conf import settings
+from django.db import transaction
 from rest_framework import status
 from rest_framework.response import Response
 
@@ -26,6 +27,7 @@ from permapress_api.features import feature_on
 from permapress_api.handles import chain
 from permapress_api.handles import rules
 from permapress_api.handles.claims import claim_bought
+from permapress_api.handles.claims import lock_payment
 from permapress_api.handles.claims import retire_for_payment
 
 logger = logging.getLogger(__name__)
@@ -148,8 +150,13 @@ def bought_handle(obj: dict[str, Any]) -> BoughtHandle | None:
     )
 
 
+@transaction.atomic
 def claim_or_refund(bought: BoughtHandle) -> None:
-    """Claim the bought handle, or refund the payment in full."""
+    """
+    Claim the bought handle, or refund the payment in full. Deliveries of one payment
+    go one at a time: the second starts once the first's transaction has ended.
+    """
+    lock_payment(bought.payment_intent)
     if _payment_taken_back(bought.payment_intent):
         # Refunded or disputed before this event landed (a retry after an outage):
         # claiming now would hold a handle nobody paid for.

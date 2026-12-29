@@ -36,7 +36,7 @@ export function stopRestoredRuns(manager) {
   return ids
 }
 
-function outcomeUnknown(seedLocalId, reason) {
+export function outcomeUnknown(seedLocalId, reason) {
   const err = new Error(
     `An earlier send of ${seedLocalId}'s publish may have landed and the chain can't say (${reason ?? 'unknown'}).`,
   )

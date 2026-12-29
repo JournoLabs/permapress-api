@@ -29,6 +29,7 @@ def fresh_process(settings, monkeypatch) -> None:
     monkeypatch.setattr(stripe, "api_key", None)
 
 
+@pytest.mark.django_db
 def test_a_handle_refund_sets_the_key_itself() -> None:
     keys: list[str | None] = []
 

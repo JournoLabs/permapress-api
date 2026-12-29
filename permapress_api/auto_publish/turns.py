@@ -2,9 +2,10 @@
 
 A worker sends from an account only while it holds a turn, a ``PublishTurn`` row. At
 most ``PUBLISH_TURNS`` are open at once: one per account, ``PAYER_TURNS`` per payer and
-one for a large post. ``take`` picks the oldest work those limits allow, under one
-Postgres lock, so two workers never count the same free turn. A turn whose worker died
-expires when its run counts as stranded (``run_claims.run_window``).
+one for a large post. An update (permapress 0269) takes a turn alone. ``take`` picks the
+oldest work those limits allow, under one Postgres lock, so two workers never count the
+same free turn. A turn whose worker died expires when its run counts as stranded
+(``run_claims.run_window``).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 
     from django.db.models import QuerySet
 
+    from permapress_api.auto_publish.item_updates import UpdateClaim
     from permapress_api.auto_publish.models import FeedItemRun
     from permapress_api.auto_publish.models import FeedPipeline
     from permapress_api.auto_publish.run_claims import Claim
@@ -160,13 +162,39 @@ def _next_copy(now: datetime, busy: Busy) -> Work | None:
     )
 
 
-def _work(
+def _send_update(update_id: int, claim: UpdateClaim) -> None:
+    from permapress_api.auto_publish.item_updates import publish_claimed_update  # noqa: PLC0415
+
+    publish_claimed_update(update_id, claim)
+
+
+def _next_update(now: datetime, busy: Busy) -> Work | None:
+    from permapress_api.auto_publish import item_updates  # noqa: PLC0415
+
+    update = item_updates.next_update(now, busy)
+    if update is None:
+        return None
+    assert update.queued_at is not None
+    return _work(
+        "update",
+        update.run,
+        since=update.queued_at,
+        claim=partial(item_updates.claim_update, update.pk),
+        send=partial(_send_update, update.pk),
+        # feed-publish's owned address is process-wide while it sends one, and a post
+        # another account made meanwhile would get it as its publisher.
+        exclusive=True,
+    )
+
+
+def _work(  # noqa: PLR0913
     kind: str,
     run: FeedItemRun,
     *,
     since: datetime,
     claim: Callable[[], Any],
     send: Callable[[Any], None],
+    exclusive: bool = False,
 ) -> Work:
     return Work(
         kind=kind,
@@ -177,11 +205,16 @@ def _work(
         run_id=run.pk,
         claim=claim,
         send=send,
+        exclusive=exclusive,
     )
 
 
-# Posts, then preserved copies. Each gives its oldest work that may start.
-LINES: tuple[Callable[[datetime, Busy], Work | None], ...] = (_next_post, _next_copy)
+# Posts, preserved copies, then updates. Each gives its oldest work that may start.
+LINES: tuple[Callable[[datetime, Busy], Work | None], ...] = (
+    _next_post,
+    _next_copy,
+    _next_update,
+)
 
 
 def _lock() -> None:

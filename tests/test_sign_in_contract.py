@@ -29,6 +29,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedItemUpdate
 from permapress_api.auto_publish.models import FeedLink
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
@@ -113,6 +114,7 @@ def ids() -> dict[str, Any]:
         enabled=False,
     )
     run = FeedItemRun.objects.create(pipeline=pipeline, item_key="item-1")
+    update = FeedItemUpdate.objects.create(run=run)
     migration = Migration.objects.create(
         wallet_address=WALLET,
         publication_seed_uid="pub-uid",
@@ -129,6 +131,7 @@ def ids() -> dict[str, Any]:
         "pipeline_id": pipeline.pk,
         "link_id": link.pk,
         "run_id": run.pk,
+        "update_id": update.pk,
         "migration_id": migration.pk,
         "removal_id": 1,
         "request_id": 1,

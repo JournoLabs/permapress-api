@@ -98,9 +98,12 @@ def test_the_first_hold_sends_one_email_until_the_next_pass(on):
     assert len(mail.outbox) == 1
     message = mail.outbox[0]
     assert message.to == ["ana@example.com"]
-    assert message.subject == "New items from mag.test are held"
+    assert message.subject == "Items from mag.test are held"
     assert "mag.test no longer links to your PermaPress page." in message.body
     assert "Put the link back, then try the held items again" in message.body
+    # A changed item alone can be what is held (0269).
+    assert "Items in this feed wait until it does" in message.body
+    assert "New items" not in message.body
     assert f"/auto-publish/{on.pk}" in message.body
     assert "List-Unsubscribe" in message.extra_headers
 
@@ -147,7 +150,7 @@ def test_unsubscribe_turns_off_this_kind_only(on):
     link = f"/notifications/off/{row.unsubscribe_token}"
     got = Client().get(link)
     Client().post(link)
-    assert "new items are held because their site" in got.content.decode()
+    assert "items are held because their site" in got.content.decode()
     off = NotificationPreference.objects.filter(enabled=False)
     assert list(off.values_list("kind", flat=True)) == [FEED_LINK]
 

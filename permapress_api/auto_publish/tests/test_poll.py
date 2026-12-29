@@ -14,6 +14,8 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from permapress_api.auto_publish import services
+from permapress_api.auto_publish import tasks
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.tasks import poll_all_feed_pipelines
 from permapress_api.auto_publish.tasks import poll_feed_pipeline
@@ -146,6 +148,47 @@ def test_poll_feed_pipeline_failure_returns_zero(premium_wallet: str, fetch) -> 
     assert poll_feed_pipeline(p.id) == 0
     p.refresh_from_db()
     assert "refused" in p.last_error
+
+
+@pytest.mark.django_db
+def test_a_failed_poll_is_logged_once(premium_wallet: str, fetch, caplog) -> None:
+    fetch.side_effect = httpx.ConnectError("refused")
+    p = _pipeline(premium_wallet)
+    with caplog.at_level(logging.INFO):
+        assert poll_feed_pipeline(p.id) == 0
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert [r.name for r in errors] == ["permapress_api.auto_publish.services"]
+    assert errors[0].exc_info
+
+
+@pytest.mark.django_db
+def test_a_poll_that_runs_out_of_time_writes_one_error_and_logs_a_warning(
+    premium_wallet: str,
+    fetch,
+    caplog,
+) -> None:
+    fetch.side_effect = SoftTimeLimitExceeded()
+    p = _pipeline(premium_wallet)
+    with (
+        mock.patch.object(services, "_note_poll") as in_poll,
+        mock.patch.object(tasks, "_note_poll") as in_task,
+        caplog.at_level(logging.WARNING),
+    ):
+        assert poll_feed_pipeline(p.id) == 0
+    in_poll.assert_not_called()
+    in_task.assert_called_once_with(p, services.FEED_TOO_SLOW_ERROR)
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+
+
+@pytest.mark.django_db
+def test_check_now_logs_a_failed_poll(premium_wallet: str, fetch, caplog) -> None:
+    """It swallows the exception, so poll_pipeline's log is the only one."""
+    fetch.side_effect = httpx.ConnectError("refused")
+    p = _pipeline(premium_wallet)
+    assert services.check_now(p) == 0
+    assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1
+    p.refresh_from_db()
+    assert p.last_error == "refused"
 
 
 @pytest.mark.django_db
