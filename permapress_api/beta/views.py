@@ -23,6 +23,8 @@ from permapress_api.billing.auth import RefusedError
 from permapress_api.billing.auth import SignedInAPIView
 from permapress_api.billing.auth import bearer_token
 from permapress_api.billing.auth import json_object
+from permapress_api.client_ip import address_key
+from permapress_api.client_ip import client_ip
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
@@ -37,7 +39,7 @@ class BetaRedeemThrottle(SimpleRateThrottle):
     def get_cache_key(self, request: Request, view: APIView) -> str | None:
         return self.cache_format % {
             "scope": self.scope,
-            "ident": self.get_ident(request),
+            "ident": address_key(client_ip(request)),
         }
 
     def get_rate(self) -> str:

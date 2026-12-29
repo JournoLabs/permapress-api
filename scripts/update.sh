@@ -5,6 +5,9 @@
 # the deployed commit's images locally and ship them first (ship-image), and mark
 # that commit prebuilt. The build is skipped when that mark matches HEAD after
 # the checkout, or with SKIP_BUILD=1; anything else still builds here.
+#
+#   update.sh                 deploy $BOUNDARY_DEPLOY_SHA
+#   update.sh --health-only   check the services of the running stack and change nothing
 set -euo pipefail
 
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.production.yml}"
@@ -21,8 +24,79 @@ HEALTH_HOST="${HEALTH_HOST:-api.${PERMAPRESS_DOMAIN}}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:5000/health}"
 HEALTH_ATTEMPTS="${HEALTH_ATTEMPTS:-12}"
 HEALTH_SLEEP_SECS="${HEALTH_SLEEP_SECS:-5}"
+# The Node services docker-compose.production.yml runs and their ports; tests/test_update_script.py
+# compares them.
+SIDECARS=(feed-ingest:1986 feed-publish:1987 feed-fixture:1988 seed-gateway-proxy:1985)
 # Inside .git so it is never tracked; holds the sha whose images were shipped.
 PREBUILT_MARK=".git/prebuilt-images"
+
+# One check of one service, a name or a sidecar's name:port.
+probe() {
+  local run=(docker-compose -f "${COMPOSE_FILE}" exec -T "${1%:*}")
+  case "$1" in
+    # In a deploy, passes only once /health reports the commit being deployed, not the old one.
+    django)
+      "${run[@]}" python -c "import json, urllib.request; req=urllib.request.Request('${HEALTH_URL}', headers={'Host': '${HEALTH_HOST}'}); r=urllib.request.urlopen(req, timeout=10); body=r.read(); assert r.status == 200, r.status; print(body.decode()); sha=json.loads(body).get('sha'); assert '${BOUNDARY_DEPLOY_SHA:-}' in ('', sha), f'serving {sha}'"
+      ;;
+    # Node rather than curl, which the slim images lack. /health answers once the service
+    # listens; it doesn't test what the service calls.
+    *:*)
+      "${run[@]}" node -e "fetch('http://127.0.0.1:${1#*:}/health', { signal: AbortSignal.timeout(10000) }).then((r) => { if (!r.ok) throw new Error('/health answered ' + r.status) }).catch((err) => { console.error(String(err.cause ?? err)); process.exit(1) })"
+      ;;
+    celeryworker) ping_worker celery "${run[@]}" ;;
+    celerypublishworker) ping_worker feed_publish "${run[@]}" ;;
+    # Beat answers nothing, but `exec` fails unless its container is running.
+    celerybeat) "${run[@]}" true ;;
+  esac
+}
+
+# Pings the one node in this container, since any worker answers a ping sent to all. A worker
+# whose processes are all busy still answers: its parent process does, not the pool.
+ping_worker() {
+  local node="$1"
+  shift
+  "$@" bash -c "timeout 60 celery -A config.celery_app inspect ping -t 10 -d \"${node}@\$HOSTNAME\""
+}
+
+# Exits 1, naming what is down, unless every service passes its probe. A deploy has already
+# replaced the old containers, so this reports a broken service and doesn't prevent one. `exec`
+# rather than `up --wait` or `ps` flags, which older Compose versions lack.
+check_health() {
+  local attempt pending failed service names
+  echo "=== health (in-container) ==="
+  # Beat last: by then the worker pings have each loaded the app, so a beat that fails as it
+  # starts has had time to exit.
+  pending=(django "${SIDECARS[@]}" celeryworker celerypublishworker celerybeat)
+  for (( attempt = 1; ; attempt++ )); do
+    failed=()
+    for service in "${pending[@]}"; do
+      if probe "${service}"; then
+        echo "  ${service%:*}: ok"
+      else
+        failed+=("${service}")
+      fi
+    done
+    if (( ${#failed[@]} == 0 )); then
+      break
+    fi
+    names="${failed[*]%:*}"
+    if (( attempt >= HEALTH_ATTEMPTS )); then
+      echo "Health check failed after ${HEALTH_ATTEMPTS} attempts: ${names}"
+      echo "See: docker-compose -f ${COMPOSE_FILE} logs --tail 50 ${names}"
+      exit 1
+    fi
+    echo "  attempt ${attempt}/${HEALTH_ATTEMPTS} failed for ${names}; retrying in ${HEALTH_SLEEP_SECS}s..."
+    sleep "${HEALTH_SLEEP_SECS}"
+    pending=("${failed[@]}")
+  done
+}
+
+case "${1:-}" in
+  '') ;;
+  # The boot script's check: no deploy, so no commit to compare.
+  --health-only) check_health; exit 0 ;;
+  *) echo "usage: update.sh [--health-only]"; exit 1 ;;
+esac
 
 # boundary resolves vars.ref (or --var ref=<sha>) once, records it as a GitHub
 # Deployment and passes the SHA, so the images, this checkout and the record agree.
@@ -98,21 +172,6 @@ echo "=== deploy_setup ==="
 docker-compose -f "${COMPOSE_FILE}" run --rm django \
   python manage.py deploy_setup
 
-echo "=== health (in-container) ==="
-# Passes only once /health reports the commit being deployed, not the old one.
-attempt=1
-while (( attempt <= HEALTH_ATTEMPTS )); do
-  if docker-compose -f "${COMPOSE_FILE}" exec -T django \
-    python -c "import json, urllib.request; req=urllib.request.Request('${HEALTH_URL}', headers={'Host': '${HEALTH_HOST}'}); r=urllib.request.urlopen(req, timeout=10); body=r.read(); assert r.status == 200, r.status; print(body.decode()); sha=json.loads(body).get('sha'); assert sha == '${BOUNDARY_DEPLOY_SHA}', f'serving {sha}'"; then
-    break
-  fi
-  if (( attempt == HEALTH_ATTEMPTS )); then
-    echo "Health check failed after ${HEALTH_ATTEMPTS} attempts"
-    exit 1
-  fi
-  echo "  attempt ${attempt}/${HEALTH_ATTEMPTS} failed; retrying in ${HEALTH_SLEEP_SECS}s..."
-  sleep "${HEALTH_SLEEP_SECS}"
-  attempt=$((attempt + 1))
-done
+check_health
 
 echo "✅ update ok @ $(git rev-parse --short HEAD)"

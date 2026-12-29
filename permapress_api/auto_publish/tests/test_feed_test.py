@@ -429,37 +429,20 @@ def http_error(code: int) -> httpx.HTTPStatusError:
 @pytest.mark.parametrize(
     ("failure", "sentence"),
     [
-        (("fetch", http_error(500)), "The feed answered 500"),
+        (http_error(500), "The feed answered 500"),
         (
-            ("fetch", httpx.ReadTimeout("The feed didn't answer in time")),
+            httpx.ReadTimeout("The feed didn't answer in time"),
             "The feed didn't answer in time",
         ),
-        (("fetch", TypeError("feed-ingest returned no xml")), "returned no xml"),
-        (("parse", http_error(422)), "a feed we can read."),
-        (("parse", TypeError("feed-ingest returned no items")), "a feed we can read."),
+        (TypeError("feed-ingest returned no xml"), "returned no xml"),
     ],
 )
 def test_unreadable_feed_is_502(ask, pipeline, feed, failure, sentence):
-    read, exc = failure
-    getattr(feed, read).side_effect = exc
+    feed.fetch.side_effect = failure
     res = ask(pipeline)
     assert res.status_code == status.HTTP_502_BAD_GATEWAY
     assert res.json()["error"].startswith("Failed to fetch feed: ")
     assert res.json()["error"].endswith(sentence)
-
-
-def test_a_feed_that_cannot_be_parsed_names_no_internal_address(ask, pipeline, feed):
-    request = httpx.Request("POST", "http://feed-ingest:1986/parse")
-    feed.parse.side_effect = httpx.HTTPStatusError(
-        "Client error '400 Bad Request' for url 'http://feed-ingest:1986/parse'",
-        request=request,
-        response=httpx.Response(400, request=request),
-    )
-    res = ask(pipeline)
-    assert res.status_code == status.HTTP_502_BAD_GATEWAY
-    assert res.json() == {
-        "error": "Failed to fetch feed: This address didn't return a feed we can read.",
-    }
 
 
 def test_the_copy_is_kept_ten_minutes(ask, pipeline, feed):

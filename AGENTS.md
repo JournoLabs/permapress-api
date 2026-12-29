@@ -12,13 +12,14 @@ Server companion to the PermaPress client at [`../permapress`](../permapress)
 | `permapress_api/emails/` | Maizzle-built templates + staff gallery (`{ADMIN_URL}email-templates/`) |
 | `permapress_api/auto_publish/` | Premium RSS → Post map pipelines (`/api/auto-publish/*`) |
 | `permapress_api/handles/` | Short `/@{handle}` addresses for an account's pages (`/api/handles/*`, permapress 0281, 0303) |
+| `permapress_api/uploads/` | What each wallet may upload through the gateway (`/api/publish/*`, permapress 0354) |
 | `permapress_api/ops_auth/` | Traefik ForwardAuth (staff session) for Flower / dashboard |
 | `services/emails/` | Maizzle email authoring + `Press*` component kit (`just emails`) |
 | `services/feed-ingest/` | Internal Node applyMapping + HTML extract sidecar (Docker network only) |
 | `services/feed-publish/` | Internal Node Seed session-key publish sidecar (Docker network only) |
 | `services/key-signer/` | Auto-publish session keys in AWS KMS: a Lambda that creates, signs with and disables them (its own AWS account; see its README) |
 | `services/feed-fixture/` | Dev-only local RSS feed for testing Auto-publish (started by `just up`) |
-| `services/seed-gateway-proxy/` | Path B Hyper gateway proxy (`/api/seed-gateway/*`) for the hosted SPA |
+| `services/seed-gateway-proxy/` | Path B Hyper gateway proxy (`/api/seed-gateway/*`) for the hosted SPA. Port 1985 is public: it forwards only the paths in `src/routes.js` and charges uploads through Django. Port 1995 charges nothing and is for our own containers |
 | `compose/` | Local and production Docker images / entrypoints |
 | `../permapress` | SPA, desktop, site, Imprint docs, Bun `apps/billing-api` prototype |
 
@@ -73,7 +74,7 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | --- | --- | --- |
 | `GET` | `/health` | none |
 | `GET` | `/api/version` | none — `/health` under `/api/`, read by Settings and the app's feature checks: `ok`, `sha`, `version`, `seedSdk` (permapress 0260), `chainId`, `environment` and `capabilities`, the features on here (see `features.json` under Branches) |
-| `GET` | `/api/auth/payload` | none (Thirdweb Auth payload for address + chainId) |
+| `GET` | `/api/auth/payload` | none (Thirdweb Auth payload for address + chainId). Limited with `/api/auth/login`, below |
 | `POST` | `/api/auth/login` | SIWE signature → JWT (`sub` = lowercased wallet) |
 | `GET` | `/api/auth/features` | Bearer JWT — `{ features }`, the tester-only flags on here that staff ticked for this wallet ([0305](../permapress/docs/imprint/decisions/0305-a-flag-can-be-on-for-testers-only.md)); flags on for everyone aren't listed. `Cache-Control: no-store` |
 | `GET` | `/api/billing/status` | Bearer JWT |
@@ -91,8 +92,11 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `POST` | `/api/auto-publish/pipelines/:id/runs/:runId/cancel` | Bearer JWT (owner only), no premium — take a queued (`awaiting_signer`) run out of the publish queue; it goes back to `held`; 409 once `publishing` ([0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)) |
 | `PUT` | `/api/auto-publish/pipelines/:id/authors` | Bearer JWT or support token (0219) + premium — replace the authors lookup `entries` only; never pauses and releases nothing ([0185](../permapress/docs/imprint/decisions/0185-assigning-a-name-is-not-a-map-edit.md), [0248](../permapress/docs/imprint/decisions/0248-a-held-item-publishes-when-asked-one-at-a-time.md)); 409 without an authors lookup |
 | `POST` | `/api/auto-publish/pipelines/:id/release` | Bearer JWT or support token (0250) + premium — `{ heldAuthor }`: try again every run held for that name that the pipeline can now publish, oldest first; only when the author asks (0248); 409 while off (`enabled` false), unless a Re-publish run held for the name can go. Support never releases a Re-publish run: 403 `support_republish` when those are the only runs held for the name |
+| `GET` | `/api/auto-publish/pipelines/:id/updates` | Bearer JWT or support token — changes in the feed to items the pipeline published, newest 50, `?status=` to filter (`settling`, `checking`, `held`, `awaiting_signer`, `publishing`, `sealed`, `failed`, `left`, `skipped`). `checking` waits for the feed's site to be read for the link back (0345), and `error` says when the site can't be read. A held one has `holdReason`: `ask`, `shrank` (the body lost more than half its text), `many` (more than five items changed in one poll), `owner_edited`, `head_unknown` (published before heads were recorded), `missing` or `link` (the site doesn't link back, or can't be read: `error` has the sentence) ([0269](../permapress/docs/imprint/decisions/0269-an-item-that-changes-in-the-feed-publishes-an-update.md)). It and the two below answer 404 where the `feed-item-updates` flag is off |
+| `POST` | `/api/auto-publish/pipelines/:id/updates/:updateId/publish` | Bearer JWT or support token + premium — **Publish update** on a held change, or Try again on a failed one: queues it as a `patch`, past the Ask me, shrink and many holds. It still needs the link back: when the last pass is over 24 hours old it answers `checking`. `owner_edited` and `head_unknown` are the owner's alone (403 for support); support otherwise needs Turn on and an active grant, as Try again. 409 while off, when it is neither held nor failed, when it has `needsCheck`, or when the item changed again since |
+| `POST` | `/api/auto-publish/pipelines/:id/updates/:updateId/leave` | Bearer JWT or support token, no premium — **Leave it**: the post keeps what it has, and the next change in the feed opens a new one. 409 once publishing, or in `checking` when an earlier try may still land |
 | `POST` | `/api/auto-publish/pipelines/:id/check` | Bearer JWT (owner only) + premium — Check now: poll this feed immediately; 409 while off (`enabled` false), 429 + `nextCheckAt` inside `FEED_CHECK_NOW_COOLDOWN_SECONDS` (scheduled polls count) ([0152](../permapress/docs/imprint/decisions/0152-check-now.md)) |
-| `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT or support token + premium — dry-run map+resolve of the item at `itemIndex`, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)). The answer carries `outcome` (`publish`, `hold`, `skip`, `fail`), `reason` (the held or failure sentence), `field` (the property behind a hold: `authors`, `title`, `slug`, `html`) and `unmet` (for a skip, the indexes of the When conditions the item didn't meet), beside `run` (a `Tested` run), `bag`, `missing` and `skipped`; a skip has no run, bag or `missing`. With `testId` (a UUID) and `item: { guid?, id?, link? }`, requests that share the `testId` read one copy of the saved feed, kept 10 minutes; the item is found by its key, and `itemIndex` settles a shared key or stands in for a missing one; it writes no run and returns `{ outcome, reason, field, unmet, heldAuthor, newStandIns, bag, missing }`, with each mapped file's address in `bag` instead of its bytes. An item that has left the feed is a `fail`. The feed and every page and file the map reads share 25 s: past it the answer is 503 and no run is saved, except that with `testId` an item whose own pages and files run out of time is a `fail` with a sentence saying so (a `hold` when its author is held), so the other items still get theirs. With `testId`, also 400 for a `testId` that isn't a UUID, a pipeline with no feed or an address feed-ingest refuses, and 502 when the feed can't be read |
+| `POST` | `/api/auto-publish/pipelines/:id/test` | Bearer JWT or support token + premium — dry-run map+resolve of the item at `itemIndex`, no seal ([0118](../permapress/docs/imprint/decisions/0118-save-test-turn-on.md)). The answer carries `outcome` (`publish`, `hold`, `skip`, `fail`), `reason` (the held or failure sentence), `field` (the property behind a hold: `authors`, `title`, `slug`, `html`) and `unmet` (for a skip, the indexes of the When conditions the item didn't meet), beside `run` (a `Tested` run), `bag`, `missing` and `skipped`, and `update`: for an item already published, `{ publishedAt, seedUid, changedFields, action }`, what changed and what `onItemChange` would do with it ([0269](../permapress/docs/imprint/decisions/0269-an-item-that-changes-in-the-feed-publishes-an-update.md)), else null; a skip has no run, bag or `missing`. With `testId` (a UUID) and `item: { guid?, id?, link? }`, requests that share the `testId` read one copy of the saved feed, kept 10 minutes; the item is found by its key, and `itemIndex` settles a shared key or stands in for a missing one; it writes no run and returns `{ outcome, reason, field, unmet, heldAuthor, bag, missing }`, with each mapped file's address in `bag` instead of its bytes. An item that has left the feed is a `fail`. The feed and every page and file the map reads share 25 s: past it the answer is 503 and no run is saved, except that with `testId` an item whose own pages and files run out of time is a `fail` with a sentence saying so (a `hold` when its author is held), so the other items still get theirs. With `testId`, also 400 for a `testId` that isn't a UUID, a pipeline with no feed or an address feed-ingest refuses, and 502 when the feed can't be read |
 | `POST` | `/api/auto-publish/links` | Bearer JWT or support token (0219) + premium — `{ feedUrl, publicationSeedUid }` → the feed's link back ([0345](../permapress/docs/imprint/decisions/0345-a-feed-publishes-only-while-its-site-links-back.md)): `{ id, site, siteUrl, ownPage, namesMany, state, passed, checkedAt, pages, error, passedAt, foundOn, phrase, phraseExpiresAt, … }`. `state` is `not_checked`, `checking`, `passed`, `not_found` or `failed`; `passed` is the last answer about the site, whatever a check now running or a chain that can't be read says. The first call reads the feed (502 when it can't). A phrase that expired unfound is replaced here. Every links endpoint answers 404 where the `feed-link-back` flag is off for the wallet |
 | `GET` | `/api/auto-publish/links/:id` | as above — the same body, to poll while `state` is `checking` |
 | `POST` | `/api/auto-publish/links/:id/check` | as above — 202, queues a check of the site; 409 while one runs |
@@ -126,18 +130,38 @@ that is Bun `apps/billing-api`. Prefer **compatible** routes when porting:
 | `POST` | `/api/support-requests/:id/seen` | Bearer JWT (owner only) — the app opened the request, for the admin's status: `{ seenAt }`. 404 for an id that isn't this wallet's request on this chain (0261) |
 | `POST` | `/api/support-requests/:id/report` | Bearer JWT (owner only) — `{ action, ok, error? }`, what the owner's app did with one action: `{ done, requestDone }`. `done` is the server's own check, not the report. 400 for an action not in the request, a non-boolean `ok` or a non-string `error`, 404 as for `seen` (0261) |
 | `GET`/`PUT` | `/api/notifications` | Bearer JWT (owner only) — `{ address, preferences: { supportChanges, supportRequests, republish, feedLink } }`; the address is the Stripe customer's, read live ([0221](../permapress/docs/imprint/decisions/0221-notifications-are-settings-and-email.md)) |
+| `POST` | `/api/publish/passes` | Bearer JWT, no premium — `{ bytes? }` → 201 `{ pass, allowance }`, the pass one publish uploads with, good for `UPLOAD_PASS_DAYS` (30). 403 `{ error, code, allowance }` when it doesn't fit: `allowance` (the wallet's own) or `shared` (every wallet without Premium together). 400 for `bytes` that isn't a whole number, 429 past 60 an hour. This and the next answer 404 where the `publish-allowance` flag is off ([0354](../permapress/docs/imprint/decisions/0354-publishing-has-a-monthly-upload-allowance.md)) |
+| `GET` | `/api/publish/allowance` | Bearer JWT, no premium — `{ usedBytes, limitBytes, freesAt }` over the last 30 days; `freesAt` is when the oldest upload stops counting, null when none counts |
+| `POST` | `/internal/uploads/reserve`, `/internal/uploads/:id/settle` | `X-Upload-Meter-Secret` (`UPLOAD_METER_SECRET`), else 404 — seed-gateway-proxy charges an upload before sending it on, then says how it ended. A refused one names the status the app sees: 401 no usable pass, 402 over the allowance, 429 the shared limit or the address's 60 an hour |
 | `GET`/`POST` | `/notifications/off/<token>`, `POST /notifications/on/<token>` | none — the unsubscribe link's page ([0223](../permapress/docs/imprint/decisions/0223-a-notification-is-turned-off-by-its-own-link.md)). `GET` never changes anything; `POST` (the button, or the mail client's `List-Unsubscribe-Post`) turns the email off |
 | `POST` | `/api/portfolio/resolve` | Bearer JWT, no premium — probe a link for a portfolio clip: `state` (`ok`, `unreadable`, `gone`), `kind`, title, outlet, date, image and file behind the resolve-media proxy, html for the saved copy (0197, 0199). A page to visit is `kind: site`: no html, no date, the host as outlet, its icon when it has no og:image (0210) |
 | `POST` | `/api/portfolio/images` | Bearer JWT, no premium — the images a clip's page offers, for *Change image* (0266): `candidates` (at most eight, each `imageUrl` behind the resolve-media proxy, `source`, `icon`, `width`, `height`) and `skipped`, the smaller images left out. Previews, then icons of 64px or more, then body images of 200px or more; the host's home page (`source: home-page`) only when the page offers nothing |
-| `GET` | `/api/fetch-text?url=` | Bearer JWT, no premium: any wallet that signs in ([0235](../permapress/docs/imprint/decisions/0235-web-bring-in-fetches-through-permapress-api-signed-in.md)). Throttled per wallet (`FETCH_TEXT_THROTTLE_RATE`, default 60/hour) and per IP as a backstop (`FETCH_TEXT_IP_THROTTLE_RATE`, 600/hour; behind Vercel the IP is Vercel's) — a page's HTML as `text/plain` for the web app's Bring-in (desktop fetches it itself). Connects only to public addresses: every address the host resolves to is checked, the socket opens to the checked address, and each redirect hop is checked again. 5 MB decoded, 20 s total; 400 for a refused URL, 413, 504, 502 with `upstreamStatus` |
+| `GET` | `/api/fetch-text?url=` | Bearer JWT, no premium: any wallet that signs in ([0235](../permapress/docs/imprint/decisions/0235-web-bring-in-fetches-through-permapress-api-signed-in.md)). Limited, below — a page's HTML as `text/plain` for the web app's Bring-in (desktop fetches it itself). Connects only to public addresses: every address the host resolves to is checked, the socket opens to the checked address, and each redirect hop is checked again. 5 MB decoded, 20 s total; 400 for a refused URL, 413, 504, 502 with `upstreamStatus` |
 | `GET` | `/api/handles/check?handle=` | Bearer JWT, no premium — `{ handle, answer, reason }`: `available`, `taken`, `reserved` or `invalid`, lowercased as typed ([0283](../permapress/docs/imprint/decisions/0283-a-handle-is-never-given-to-another-account.md)). Taken says nothing about who holds it. Every handles endpoint answers 404 where the `handles` flag is off |
 | `GET`/`POST` | `/api/handles` | Bearer JWT — list `{ handles, included, used, purchaseAvailable }`, each row with `kind` (`included` or `bought`), `changesLeft` and `nextChangeOn`; `used` counts the included claim, retired or not. POST `{ handle, seedUid }` makes Premium's one included claim per account: 201, 400 invalid or reserved, 402 `purchase_required` without Premium or once the included claim is used (any other handle is bought through `/api/billing/checkout`), 409 taken, 422 the target fails, 503 a chain read failed ([0281](../permapress/docs/imprint/decisions/0281-a-handle-is-a-short-address-the-account-holds.md), [0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
 | `PATCH`/`DELETE` | `/api/handles/:handle` | Bearer JWT, no premium — PATCH `{ seedUid }` points it elsewhere, same target check; three counted changes in any 365 days, else 409 `no_changes_left` with `nextChangeOn`. A move back to the previous page inside 60 s is the toast's Undo and uncounts that change; a move away from a page that no longer checks out isn't counted. DELETE is Undo of an included claim, only in its first 60 s (else 409 `undo_expired`); a bought claim answers 409 `bought`. Both answer 409 `retired` for a retired handle ([0285](../permapress/docs/imprint/decisions/0285-handles-live-in-settings-and-on-the-page.md), [0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
 | `GET` | `/api/handles/:handle/resolve` | none — `{ seedUid, schema }` for the site's `/@` route; 404 for an unknown handle, another chain's, or one retired over a year ago ([0284](../permapress/docs/imprint/decisions/0284-a-retired-handle-keeps-its-page-for-a-year.md)). Answers after Premium ends |
 | `POST` | `/api/handles/:handle/retire` | Bearer JWT, no premium — any handle: sets `retiredAt`; it opens its page for a year and is never claimable again. No refund, and the included claim isn't given back. The webhook also retires a bought handle when its payment is fully refunded or a dispute is lost ([0284](../permapress/docs/imprint/decisions/0284-a-retired-handle-keeps-its-page-for-a-year.md), [0303](../permapress/docs/imprint/decisions/0303-a-handle-costs-ten-dollars-once.md)) |
-| `*` | `/api/seed-gateway/*` | none — CORS allowlist (`SEED_GATEWAY_CORS_ORIGINS`); Node Path B proxy |
+| `GET`, `POST` | `/api/seed-gateway/*` | CORS allowlist (`SEED_GATEWAY_CORS_ORIGINS`); Node Path B proxy. The paths in its `src/routes.js`, else 404. `POST …/api/upload/arweave/batch` takes a pass from `/api/publish/passes` in `X-Seed-Publish-Authorization` while `publish-allowance` is on: 401, 402 or 429 as `/internal/uploads/reserve` says, 411 without a `Content-Length`, 413 past 101 MiB, 415 for a compressed body, 503 when Django can't be asked. Traefik limits each address to 20 requests a second (burst 100) and 100 at once: 429, with no CORS headers. A 200 for `GET /raw/{id}` may be kept by the browser for good (permapress 0355) |
 | `GET` | `{ADMIN_URL}support/open/:id/` | Django staff session — **Open in app**: mints a one-hour support token for the pipeline's owner and redirects to the app's `/auto-publish/:id` with it in the URL fragment ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md)). 403 while the owner's Support access is off, 404 for a pipeline not on this chain, 503 while `SUPPORT_JWT_SECRET` is unset |
 | `GET` | `{ADMIN_URL}support/new/:wallet/` | Django staff session — **New Auto-publish for this wallet**: the same, to the app's `/auto-publish/new`; also 403 without `canCreate` (0219) |
+
+**Limits** (`throttles.py`, permapress 0355). Past one, the answer is 429
+`{ error: "Too many requests. Try again later." }` with `Retry-After`. Each rate is an env var in
+`config/settings/base.py`.
+
+| Endpoints | Per wallet | Per address | Everyone |
+| --- | --- | --- | --- |
+| `/api/fetch-text` | 60/hour | 120/hour | 3000/hour, shared with the row below |
+| `/api/portfolio/resolve`, `/api/portfolio/images` | 60/hour | 120/hour | as above |
+| `/api/auth/payload`, `/api/auth/login` | none | 60/hour | none |
+| `/api/handles/check` | 120/hour | 240/hour | none |
+
+A new one derives from `WalletThrottle`, `AddressThrottle` or `EveryoneThrottle`, on a view that
+derives from `LimitedAPIView`, which stops at the first that refuses. The address is `client_ip`'s
+(`client_ip.py`): the web app's calls come from Vercel, whose function names the visitor in
+`X-Permapress-Client-IP` and proves it with `WEB_PROXY_SECRET`. Where the two sides' secrets differ,
+everyone on the web app counts as Vercel's one address. Never use DRF's `get_ident`.
 
 **Support access** ([0219](../permapress/docs/imprint/decisions/0219-support-edits-auto-publish-until-the-owner-revokes.md),
 [0224](../permapress/docs/imprint/decisions/0224-support-access-ships-first-for-feeds-that-are-off.md)).
@@ -161,14 +185,19 @@ Other staff see the switches read-only.
 PermaPress page. One `FeedLink` row per chain, wallet, publication and feed keeps the last answer.
 Turning on, or changing the feed or publication while on, checks inside the request, before the
 baseline is read: 409 `{ error, code: "link_missing" }`, or 503 `link_unchecked` when the site or
-the chain can't be read, and nothing is saved. Each new item checks when the last pass is over 24
-hours old: `map_run` puts it back to `detected` and queues `check_feed_link` on the default queue,
-which reads the site once for all that wait and sends them on. No link holds the item; a site that
+the chain can't be read, and nothing is saved. The page the feed sits under (`own_page`)
+doesn't count when the feed names several authors and none of them on every item (0351). Each item,
+new or changed, checks when the last pass is over 24 hours old (`feed_links.verdict`). A new one goes
+back to `detected` (`map_run`, `admit`) and a changed one waits in `checking`
+(`item_updates.admit_update`). Either queues `check_feed_link` on the default queue, which reads the
+site once for all that wait, of both kinds, and sends them on. No link holds the item; a site that
 can't be read holds it once the last pass is 7 days old and an hour of retries has failed (0347:
-the run waits in `detected`, the sweep has the site read again about every 7 minutes, and
+the item goes on waiting, the sweep has the site read again about every 7 minutes, and
 `FeedLink.unread_since` dates the outage); a chain that can't be read holds nothing,
 and the task and then the sweep try again. The first hold sends one email (`feedLink`), and the
-next only after a pass. `link_required_from` on the pipeline is when its items start to need the
+next only after a pass, whichever kind of item was held. A changed item that a Re-publish published
+follows this rule too, because its new text came from the feed; the Re-publish's own runs don't.
+`link_required_from` on the pipeline is when its items start to need the
 link: Turn on sets it to now (null where the flag is off), and the first poll cycle after the flag is on gives feeds already on
 30 days and emails their owners once. Pipelines carry
 `link: { id, site, passed, requiredFrom }`, null where the flag is off.
@@ -210,6 +239,36 @@ key, which the proxy adds to upload requests.
   adds only the items a Re-publish of the old publication through another feed holds, so they
   aren't published again; the feed is read only when there is such a Re-publish, and one that
   can't be read refuses the save (502).
+- **An item that changes in the feed publishes an update**
+  ([0269](../permapress/docs/imprint/decisions/0269-an-item-that-changes-in-the-feed-publishes-an-update.md),
+  `item_updates.py`), behind the `feed-item-updates` flag: where it is off, changed items are
+  ignored, the `/updates` endpoints answer 404, and a new pipeline is stored as `ask`, because its
+  owner was never offered the choice. Sealed runs still record their `source_item` and `head`.
+  `onItemChange` on the pipeline is `publish` (new pipelines), `ask`
+  (pipelines made before 0269) or `leave`; a write that omits it keeps it. Each poll reads every
+  sealed run's item through the current map, normalized (markup to text, whitespace, media query
+  strings), against the run's `source_item`: the item its last Publish used, or the feed's at the
+  last Turn on. A map edit alone changes nothing. A difference opens a `FeedItemUpdate` (one open
+  per run; the run keeps its one row per item). It settles after the env var `FEED_UPDATE_SETTLE_SECONDS`
+  (1800) with no further change, then maps and either queues a `patch` of the changed properties
+  on the `feed_publish` queue, once the link back allows it (above), or waits in Needs you. Holds: the body lost more than half its text,
+  more than five items changed in one poll (all of them, `manyAt` shared), Ask me, and a run
+  published before heads were recorded. feed-publish's `/update` adds the last: it loads the post
+  from EAS and sends nothing when its attestation head differs from the run's `head` (changed in
+  PermaPress) or it was unpublished. An update never sends `slug` or `publication`, and never
+  empties a field: a publish automation key can't revoke, which retracting needs. Turn on records
+  `source_item` for every published item in the feed and drops changes that haven't gone out, unless
+  an earlier try may still land.
+  A failed update isn't opened again until the item changes; its Try again asks the chain first and
+  sends the same patch under the same key when a try may have gone out. That try is settled before
+  the link is checked, and one the link then holds keeps its key and patch. While an update waits in
+  `checking`, a change to Ask me or Leave it applies to it unless someone pressed Publish update or
+  Try again (`released`). `sweep_stalled_runs` settles updates a dead worker left, as it does runs,
+  and sends one left in `checking` to `admit_feed_item_update` again. A Re-publish's post is read against the item as the
+  feed first shows it, and only when the feed gives the item the key the Re-publish did. An update
+  makes no preserved copy yet: `/anchor` covers the run's own Publish (0264).
+  Support may set Ask me or Leave it on a feed that is off; Publish an update needs `can_turn_on`
+  (`403 support_updates_off`).
 - **Each feed is polled in its own task.** Every 10 minutes beat's `poll_all_feed_pipelines`
   queues a `poll_feed_pipeline` per enabled feed on this chain, least recently polled first,
   spread over 90% of the interval; a task still queued at the next cycle expires. Each task
@@ -254,16 +313,19 @@ key, which the proxy adds to upload requests.
   unless another of its customers pays; the owner gets no email, since the address goes with the
   customer. Nothing turns back on by itself
   ([0222](../permapress/docs/imprint/decisions/0222-premium-ending-turns-auto-publish-off.md)).
-- **One publish at a time per account** (`turns.py`). `publish_feed_item` and `anchor_feed_item`
-  are routed to the `feed_publish` queue (`CELERY_TASK_ROUTES`), which only `celerypublishworker`
+- **One publish at a time per account** (`turns.py`). `publish_feed_item`, `anchor_feed_item`
+  and `publish_feed_item_update` are routed to the `feed_publish` queue (`CELERY_TASK_ROUTES`), which only `celerypublishworker`
   consumes, with `-c "${PUBLISH_TURNS:-3}" --prefetch-multiplier=1`. A worker sends only while it
   holds a turn, a `PublishTurn` row, and the table enforces the limits, not the worker count: at
   most `PUBLISH_TURNS` (3) at once, one per account, `PAYER_TURNS` (2) per payer (for now the
   account itself) and one for a large post (a property bag over `LARGE_BAG_BYTES`). Never send
   from an account without a turn. `awaiting_signer` means queued (`queued_at` is its place in
-  line). A message of either task takes a turn, whichever run it names: `turns.take` picks the
-  oldest work that may start, a post queued in the last 24 hours (`run_sweep.next_queued`) or a
-  due preserved copy, so a lost message costs no post its place. With none, the message does
+  line). An update ([0269](../permapress/docs/imprint/decisions/0269-an-item-that-changes-in-the-feed-publishes-an-update.md))
+  takes a turn alone (`exclusive`): feed-publish's owned address is process-wide while it sends one,
+  so it waits for every open turn to end and nothing younger passes it. A message of any of these
+  tasks takes a turn, whichever run it names: `turns.take` picks the
+  oldest work that may start, a post queued in the last 24 hours (`run_sweep.next_queued`), an
+  update (`item_updates.next_update`) or a due preserved copy, so a lost message costs no post its place. With none, the message does
   nothing; a turn that ends is released and then sends messages for what may start (`turns.wake`),
   as the sweep does each minute. A turn whose worker died expires when its run counts as stranded
   (`run_claims.run_window`), so a restart in the middle of three publishes stops new ones for

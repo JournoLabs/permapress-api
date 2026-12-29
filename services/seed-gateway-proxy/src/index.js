@@ -20,12 +20,18 @@
  *
  * SEED_GATEWAY_PUBLIC_RAW_BASE (default https://arweave.net; `off` turns it off) is where a raw item
  * the operator no longer holds is read from; see rawFallback.js.
+ *
+ * The public port charges each upload to the pass it came with, through Django (UPLOAD_METER_URL,
+ * UPLOAD_METER_HOST, UPLOAD_METER_SECRET). Under NODE_ENV=production the process won't start without
+ * them. SEED_GATEWAY_INTERNAL_PORT, when set, is a second port that charges nothing, for our own
+ * containers: feed-publish has no pass. Traefik must never route to it.
  */
 import { createGatewayProxy } from '@seedprotocol/gateway-hyper'
 import { createApp } from './app.js'
 import { parseCorsOrigins } from './cors.js'
 import { trimEnv } from './http-util.js'
 import { createLocalUpstream } from './localUpstream.js'
+import { createMeter } from './meter.js'
 import { MOUNT_PATH } from './mount.js'
 import { createTunnel } from './tunnel.js'
 
@@ -45,8 +51,24 @@ if (!localUpstream && !key) {
   process.exit(1)
 }
 
+const METER_ENV = ['UPLOAD_METER_URL', 'UPLOAD_METER_HOST', 'UPLOAD_METER_SECRET']
+const unmetered = METER_ENV.filter((name) => !trimEnv(process.env[name]))
+if (unmetered.length > 0 && process.env.NODE_ENV === 'production') {
+  console.error(`Set ${unmetered.join(', ')} before starting the proxy: uploads must be charged.`)
+  process.exit(1)
+}
+const meter =
+  unmetered.length > 0
+    ? undefined
+    : createMeter({
+        url: trimEnv(process.env.UPLOAD_METER_URL).replace(/\/$/, ''),
+        host: trimEnv(process.env.UPLOAD_METER_HOST),
+        secret: trimEnv(process.env.UPLOAD_METER_SECRET),
+      })
+
 const host = trimEnv(process.env.SEED_GATEWAY_PROXY_HOST) ?? '0.0.0.0'
 const port = Number(trimEnv(process.env.SEED_GATEWAY_PROXY_PORT) || DEFAULT_PORT)
+const internalPort = Number(trimEnv(process.env.SEED_GATEWAY_INTERNAL_PORT) || 0)
 const storePath = trimEnv(process.env.SEED_GATEWAY_STORE_PATH)
 const publicRawEnv = trimEnv(process.env.SEED_GATEWAY_PUBLIC_RAW_BASE)
 
@@ -54,34 +76,47 @@ const upstream = localUpstream
   ? createLocalUpstream(localUpstream)
   : createTunnel(() => createGatewayProxy({ key, mountPath: MOUNT_PATH, storePath, eager: true }))
 
-const server = createApp({
+const options = {
   upstream,
   corsOrigins: parseCorsOrigins(process.env.SEED_GATEWAY_CORS_ORIGINS),
   publishKey,
   publicRawBase:
     publicRawEnv === 'off' ? undefined : (publicRawEnv ?? DEFAULT_PUBLIC_RAW_BASE).replace(/\/$/, ''),
-})
+}
 
-server.on('error', (err) => {
-  console.error('[seed-gateway-proxy] listen error:', err)
-  process.exit(1)
-})
+async function listen(app, onPort) {
+  app.on('error', (err) => {
+    console.error('[seed-gateway-proxy] listen error:', err)
+    process.exit(1)
+  })
+  app.keepAliveTimeout = KEEP_ALIVE_MS
+  await new Promise((resolve) => {
+    app.listen(onPort, host, resolve)
+  })
+  return app
+}
 
-server.keepAliveTimeout = KEEP_ALIVE_MS
-server.listen(port, host, () => {
-  const mode = localUpstream ? `local-upstream → ${localUpstream}` : 'hyper-dht'
-  console.log(`[seed-gateway-proxy] listening at http://${host}:${port}${MOUNT_PATH} (${mode})`)
-  if (!publishKey) {
-    console.warn(
-      '[seed-gateway-proxy] SEED_PUBLISH_API_KEY is unset: uploads go without a publish key, and an operator with publish auth on answers 401.',
-    )
-  }
-  console.log('[seed-gateway-proxy] leave this process running while the web app uses hybrid/hyper.')
-})
+const servers = []
+if (internalPort) {
+  servers.push(await listen(createApp(options), internalPort))
+  console.log(`[seed-gateway-proxy] uncharged uploads for our own containers on :${internalPort}`)
+}
+servers.push(await listen(createApp({ ...options, meter }), port))
+const mode = localUpstream ? `local-upstream → ${localUpstream}` : 'hyper-dht'
+if (!publishKey) {
+  console.warn(
+    '[seed-gateway-proxy] SEED_PUBLISH_API_KEY is unset: uploads go without a publish key, and an operator with publish auth on answers 401.',
+  )
+}
+if (!meter) {
+  console.warn(`[seed-gateway-proxy] ${unmetered.join(', ')} unset: uploads are not charged.`)
+}
+console.log(`[seed-gateway-proxy] listening at http://${host}:${port}${MOUNT_PATH} (${mode})`)
+console.log('[seed-gateway-proxy] leave this process running while the web app uses hybrid/hyper.')
 
 const shutdown = async (signal) => {
   console.log(`[seed-gateway-proxy] ${signal}, closing…`)
-  server.close()
+  for (const server of servers) server.close()
   try {
     await upstream.close()
   } catch (err) {

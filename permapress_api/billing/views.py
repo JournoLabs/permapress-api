@@ -28,6 +28,8 @@ from permapress_api.features import environment
 from permapress_api.features import feature_served
 from permapress_api.features import tester_features
 from permapress_api.handles import purchase
+from permapress_api.throttles import AddressThrottle
+from permapress_api.throttles import LimitedAPIView
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -59,8 +61,12 @@ def capabilities() -> list[str]:
             names.append("handles.buy")
     if feature_served("owner-removes-key"):
         names.append("keys-to-remove")
+    if feature_served("feed-item-updates"):
+        names.append("feed-item-updates")
     if feature_served("archive-migration"):
         names.append("archive-migration")
+    if feature_served("publish-allowance"):
+        names.append("publish-allowance")
     if feature_served("stand-ins"):
         names.append("stand-ins")
     return sorted(names)
@@ -81,7 +87,14 @@ class HealthView(PublicAPIView):
         )
 
 
-class AuthPayloadView(PublicAPIView):
+class SignInIPThrottle(AddressThrottle):
+    scope = "sign_in_ip"
+    rate_setting = "SIGN_IN_IP_THROTTLE_RATE"
+
+
+class AuthPayloadView(LimitedAPIView, PublicAPIView):
+    throttle_classes = [SignInIPThrottle]
+
     def get(self, request: Request) -> Response:
         address = request.query_params.get("address")
         chain_id_raw = request.query_params.get("chainId")
@@ -107,7 +120,9 @@ class AuthPayloadView(PublicAPIView):
         return Response({"payload": payload})
 
 
-class AuthLoginView(PublicAPIView):
+class AuthLoginView(LimitedAPIView, PublicAPIView):
+    throttle_classes = [SignInIPThrottle]
+
     def post(self, request: Request) -> Response:
         data = json_object(request)
         payload = data.get("payload")

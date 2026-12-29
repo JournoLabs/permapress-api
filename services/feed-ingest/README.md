@@ -8,8 +8,8 @@ Docker network (`http://feed-ingest:1986`). **Not** exposed via Traefik.
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | `GET` | `/health` | — | `{ ok: true }` |
-| `POST` | `/parse` | `{ xml, site? }` | `{ items: Record[] }` (enclosure / media:* flattened). With `site: true`, also `site: { link, authors }`: the site's address the feed gives (null when it gives none) and every name its items credit |
-| `POST` | `/sources` | `{ xml }` | flattened items → `rssItemToSources` |
+| `POST` | `/parse` | `{ xml, site? }` | `{ items: Record[] }` (enclosure / media:* flattened). With `site: true`, also `site: { link, authors, credits }`: the site's address the feed gives (null when it gives none), every name its items credit, and the names each item credits. 422 when `xml` isn't a feed |
+| `POST` | `/sources` | `{ xml }` | flattened items → `rssItemToSources`. 422 as `/parse` |
 | `POST` | `/apply` | `{ rawItem, mappingDocument, targets }` | `{ propertyBag }` (skips `resolve:*` mappings) |
 | `POST` | `/archive` | `{ head, body }` | `{ html }`: the 0174 h-entry archive (see below) |
 | `POST` | `/extract` | `{ url, allowEmpty?, archive? }` | `{ html, finalUrl, title?, summary?, featureImageUrl?, siteName?, datePublished?, ogType?, jsonLdTypes?, icons?, manifestUrl? }` |
@@ -82,6 +82,9 @@ requests per host; `body` is `''` and `page` is null unless the status is 2xx. R
 followed, at most 8 hops, and `finalUrl` names where they ended. A redirect without `Location`,
 or a chain past 8 hops, answers 200 with the last redirect's 3xx as `status`, which Django doesn't
 retry.
+
+An HTML page is decoded by the charset in the response's `Content-Type`, else by its
+`<meta charset>`, else as UTF-8, here and in `/extract`. Any other text skips the `<meta>` step.
 
 | Error | Cause | Retried by Django |
 | --- | --- | --- |

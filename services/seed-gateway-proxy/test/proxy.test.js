@@ -13,6 +13,9 @@ const HELD = id('c')
 const GZIPPED = id('d')
 const UNREACHABLE = id('e')
 
+// An item's bytes never change, so a browser may keep them for good.
+const KEPT = 'public, max-age=31536000, immutable'
+
 const operatorSaw = []
 const publicSaw = []
 let operator
@@ -34,7 +37,11 @@ before(async () => {
       } else if (req.url === '/api/upload/cut') {
         req.socket.destroy()
       } else if (req.url === `/raw/${HELD}`) {
-        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.writeHead(200, {
+          'Content-Type': 'text/plain',
+          'Cache-Control': 'no-cache',
+          Vary: 'Accept-Encoding',
+        })
         res.end('from the operator')
       } else if (req.url.startsWith('/raw/')) {
         res.writeHead(404, { 'Content-Type': 'application/json', 'X-Operator': 'yes' })
@@ -103,7 +110,7 @@ test("a raw 404 is answered with the public gateway's body", async () => {
   assert.equal(answer.headers.get('content-type'), 'text/html')
   assert.equal(answer.headers.get('content-length'), '14')
   assert.equal(answer.headers.get('etag'), '"settled"')
-  assert.equal(answer.headers.get('cache-control'), 'public, max-age=60')
+  assert.equal(answer.headers.get('cache-control'), KEPT)
   assert.equal(answer.headers.get('x-seed-gateway-fallback'), new URL(publicGateway.url).host)
   // Our CORS headers, none of the public gateway's, and nothing of the operator's 404.
   assert.equal(answer.headers.get('access-control-allow-origin'), ORIGIN)
@@ -132,6 +139,26 @@ for (const [name, item] of [
     assert.ok(publicSaw.some(({ url }) => url === `/raw/${item}`))
   })
 }
+
+test('a browser keeps a raw item, and nothing else', async () => {
+  const kept = async (path, init) =>
+    (await fetch(`${proxy.base}${path}`, init)).headers.get('cache-control')
+  assert.equal(await kept(`/raw/${HELD}`), KEPT)
+  assert.equal(await kept(`/raw/${GZIPPED}`), KEPT)
+  assert.equal(await kept(`/raw/${NOWHERE}`), null)
+  assert.equal(await kept('/info'), null)
+  assert.equal(await kept('/graphql', { method: 'POST', body: '{}' }), null)
+})
+
+test('a kept item names the origin it was answered for, asked with one or not', async () => {
+  // An <img> sends no Origin. Without Vary its kept copy would answer a later fetch() from the app,
+  // which the browser then refuses for want of CORS headers.
+  for (const headers of [{}, { Origin: ORIGIN }]) {
+    const answer = await fetch(`${proxy.base}/raw/${HELD}`, { headers })
+    assert.equal(answer.headers.get('vary'), 'Origin, Accept-Encoding')
+    assert.equal((await fetch(`${proxy.base}/raw/${SETTLED}`, { headers })).headers.get('vary'), 'Origin')
+  }
+})
 
 test('only a GET of one raw item falls back', async () => {
   const seen = publicSaw.length
@@ -209,7 +236,7 @@ test('CORS: an allowed origin is named back', async () => {
   )
   assert.equal(
     preflight.headers.get('access-control-allow-headers'),
-    'Content-Type, Accept, Authorization, X-Requested-With',
+    'Content-Type, Accept, Authorization, X-Requested-With, X-Seed-Publish-Authorization',
   )
   assert.equal(preflight.headers.get('access-control-max-age'), '86400')
   assert.equal(preflight.headers.get('vary'), 'Origin')

@@ -46,6 +46,7 @@ TRACKED_FIELDS: tuple[str, ...] = (
     "unassigned_author",
     "unassigned_author_ref",
     "unassigned_author_name",
+    "on_item_change",
     "enabled",
 )
 
@@ -243,6 +244,17 @@ def record_support_change(
     if not fields:
         return None
     return _record(pipeline, actor, fields, before_changed, after_changed)
+
+
+def record_support_update_publish(
+    pipeline: FeedPipeline,
+    actor: Actor,
+    update_ids: list[int],
+) -> FeedPipelineChange | None:
+    """Record a held change support published (0269). Changes no pipeline field."""
+    if not actor.is_support or not update_ids:
+        return None
+    return _record(pipeline, actor, ["published_update"], {}, {"updates": update_ids})
 
 
 def record_support_retry(

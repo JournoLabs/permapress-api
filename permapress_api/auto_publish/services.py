@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 from urllib.parse import urlsplit
 
+from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError
@@ -51,6 +52,7 @@ from permapress_api.auto_publish.ingest_client import fetch_feed_xml
 from permapress_api.auto_publish.ingest_client import fetch_remote_file
 from permapress_api.auto_publish.ingest_client import parse_feed_xml
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedItemUpdate
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import FeedPipelineChange
 from permapress_api.auto_publish.models import Migration
@@ -338,19 +340,12 @@ def _support_changed_at(pipeline: FeedPipeline) -> str | None:
     return last.isoformat() if last else None
 
 
-MIGRATION_FINISHED = (
-    Migration.Status.DONE,
-    Migration.Status.CANCELLED,
-    Migration.Status.FAILED,
-)
-
-
 def _republish_on(pipeline: FeedPipeline) -> dict[str, Any] | None:
     """The newest Re-publish on the pipeline that isn't finished, so the list can say
     why a pipeline that is off is there."""
     m = (
         Migration.objects.filter(pipeline=pipeline)
-        .exclude(status__in=MIGRATION_FINISHED)
+        .unfinished()
         .order_by("-created_at", "-pk")
         .first()
     )
@@ -402,6 +397,17 @@ def pipeline_to_dict(pipeline: FeedPipeline) -> dict[str, Any]:
         "link": feed_links.pipeline_link(pipeline),
         "pollIntervalMinutes": poll_interval_minutes(),
         "checkCooldownSeconds": check_cooldown_seconds(),
+        # When an item changes in the feed (0269): publish, ask or leave.
+        "onItemChange": pipeline.on_item_change,
+        # Changes waiting for the owner, and updates published (0269's Items tab).
+        "heldUpdateCount": FeedItemUpdate.objects.filter(
+            run__pipeline=pipeline,
+            status=FeedItemUpdate.Status.HELD,
+        ).count(),
+        "updatedCount": FeedItemUpdate.objects.filter(
+            run__pipeline=pipeline,
+            status=FeedItemUpdate.Status.SEALED,
+        ).count(),
         "republish": _republish_on(pipeline),
     }
 
@@ -420,6 +426,7 @@ def run_to_dict(run: FeedItemRun) -> dict[str, Any]:
         "queuedAt": run.queued_at.isoformat() if run.queued_at else None,
         "publishingAt": run.publishing_at.isoformat() if run.publishing_at else None,
         "needsCheck": run.needs_check,
+        "updateCount": run.updates.filter(status=FeedItemUpdate.Status.SEALED).count(),
         "migrationId": run.migration_id,
     }
 
@@ -805,6 +812,7 @@ def poll_pipeline(pipeline: FeedPipeline) -> int:
 
     created = 0
     baseline = set(pipeline.baseline_item_keys or [])
+    in_feed: list[tuple[str, dict[str, Any]]] = []
     try:
         xml = fetch_feed_xml(pipeline.feed_url)
         items = parse_feed_xml(xml)
@@ -813,14 +821,17 @@ def poll_pipeline(pipeline: FeedPipeline) -> int:
         for item in items:
             if not isinstance(item, dict):
                 continue
+            key = item_key_for(item)
+            # Every item, When or not: an update applies to what was published (0269).
+            in_feed.append((key, item))
             if not item_matches_when(pipeline.publish_when, item) or (
                 migrated and held_by_republish(item, migrated)
             ):
                 continue
-            key = item_key_for(item)
-            if key in baseline:
-                continue
-            if FeedItemRun.objects.filter(pipeline=pipeline, item_key=key).exists():
+            if (
+                key in baseline
+                or FeedItemRun.objects.filter(pipeline=pipeline, item_key=key).exists()
+            ):
                 continue
             try:
                 run = FeedItemRun.objects.create(
@@ -835,12 +846,33 @@ def poll_pipeline(pipeline: FeedPipeline) -> int:
             created += 1
             queue_mapping(run)
 
+        _poll_item_changes(pipeline, in_feed)
         _note_poll(pipeline, "")
+    except SoftTimeLimitExceeded:
+        # poll_feed_pipeline writes what the owner reads. Nothing else has the limit.
+        raise
     except Exception as exc:
         logger.exception("poll_pipeline failed for %s", pipeline.publication_seed_uid)
         _note_poll(pipeline, str(exc)[:2000])
         raise
     return created
+
+
+def _poll_item_changes(
+    pipeline: FeedPipeline,
+    in_feed: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Read published items for changes, then settle those that stopped (0269)."""
+    from permapress_api.auto_publish.item_updates import settle_updates  # noqa: PLC0415
+    from permapress_api.auto_publish.item_updates import track_item_changes  # noqa: PLC0415
+
+    now = timezone.now()
+    try:
+        track_item_changes(pipeline, in_feed, now)
+        settle_updates(pipeline, now)
+    except Exception:
+        # New items still published; the next poll reads the changes again.
+        logger.exception("item changes failed for pipeline %s", pipeline.pk)
 
 
 def check_cooldown_seconds() -> int:
@@ -900,13 +932,13 @@ def check_now(pipeline: FeedPipeline) -> int:
         return 0
 
 
-def feed_item_keys(feed_url: str) -> list[str]:
+def feed_items(feed_url: str) -> list[dict[str, Any]]:
     """
-    Every item_key in the feed now, regardless of When (0149). Turn on stores
-    these so the first poll can't seal what was already there.
+    Every item in the feed now, regardless of When (0149). Turn on stores their keys so
+    the first poll can't seal what was already there.
     """
     items = parse_feed_xml(fetch_feed_xml(feed_url))
-    return [item_key_for(item) for item in items if isinstance(item, dict)]
+    return [item for item in items if isinstance(item, dict)]
 
 
 def republished_item_keys(
@@ -1210,24 +1242,20 @@ def pipeline_mapping_document(pipeline: FeedPipeline) -> dict[str, Any]:
 
 RETRYABLE_STATUSES = frozenset({FeedItemRun.Status.HELD, FeedItemRun.Status.FAILED})
 
-IN_FLIGHT_STATUSES = frozenset(
-    {
-        FeedItemRun.Status.DETECTED,
-        FeedItemRun.Status.MAPPED,
-        FeedItemRun.Status.AWAITING_SIGNER,
-        FeedItemRun.Status.PUBLISHING,
-    },
-)
-
 
 def has_run_in_flight(pipeline: FeedPipeline) -> bool:
     """
     Whether Delete must wait for a run (0158). A run a dead worker left behind stops
     counting once its time is up, or that pipeline could never be deleted (0263).
     """
+    from permapress_api.auto_publish.item_updates import update_in_flight  # noqa: PLC0415
+
     return moved_recently(
-        FeedItemRun.objects.filter(pipeline=pipeline, status__in=IN_FLIGHT_STATUSES),
-    ).exists()
+        FeedItemRun.objects.filter(
+            pipeline=pipeline,
+            status__in=FeedItemRun.IN_FLIGHT,
+        ),
+    ).exists() or update_in_flight(pipeline)
 
 
 class RetryRefusedError(ValueError):
@@ -1264,6 +1292,12 @@ def _record_seal(run: FeedItemRun, landed: dict[str, Any]) -> None:
         "status": FeedItemRun.Status.SEALED,
         "error": "",
         "held_author": "",
+        # What a change in the feed is read against, and the head an update expects
+        # (0269). A seal found under a spent key reports no head: its updates wait for
+        # the owner. A Re-publish read the post from its page, not the feed, so its
+        # source is the item as the feed first shows it.
+        "source_item": None if run.migration_id else run.raw_item,
+        "head": landed.get("head"),
     }
     recorded = (
         FeedItemRun.objects.filter(pk=run.pk)

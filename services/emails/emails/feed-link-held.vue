@@ -12,11 +12,11 @@ const unsubscribeUrl = "__DJANGO_unsubscribe_url__";
 
 <template>
   <PressEmail
-    preheader="New items wait until PermaPress finds the link to your page."
-    aria-label="New items are held"
+    preheader="Items wait until PermaPress finds the link to your page."
+    aria-label="Items are held"
     eyebrow="Auto-publish"
   >
-    <PressHeading :level="1">New items from {{ site }} are held</PressHeading>
+    <PressHeading :level="1">Items from {{ site }} are held</PressHeading>
 
     __DJANGO_for_sentence__<PressText>{{ sentence }}</PressText>__DJANGO_endfor__
 

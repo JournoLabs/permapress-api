@@ -109,6 +109,7 @@ LOCAL_APPS = [
     "permapress_api.auto_publish",
     "permapress_api.handles",
     "permapress_api.testers",
+    "permapress_api.uploads",
 ]
 # https://docs.djangoproject.com/en/dev/ref/settings/#installed-apps
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -337,6 +338,10 @@ CELERY_TASK_SOFT_TIME_LIMIT = 60
 # turn for each send (auto_publish/turns.py). Everything else stays on "celery".
 CELERY_TASK_ROUTES = {
     "permapress_api.auto_publish.tasks.publish_feed_item": {"queue": "feed_publish"},
+    # An update takes a turn alone: feed-publish's owned addresses are process-wide.
+    "permapress_api.auto_publish.tasks.publish_feed_item_update": {
+        "queue": "feed_publish",
+    },
     # An anchor takes a turn as a publish does (permapress 0264), so it shares that
     # worker. sweep_anchors stays on the default queue.
     "permapress_api.auto_publish.tasks.anchor_feed_item": {"queue": "feed_publish"},
@@ -439,12 +444,45 @@ BETA_JWT_SECRET = env(
     "BETA_JWT_SECRET",
     default="dev-beta-jwt-secret-change-me",
 )
+# The web app's Vercel proxy sends the visitor's address with it (client_ip.py). Unset,
+# everyone on the web app counts as one address: Vercel's.
+WEB_PROXY_SECRET = env("WEB_PROXY_SECRET", default="").strip()
 # Per-IP throttle on POST /api/beta/redeem (short Crockford codes).
 BETA_REDEEM_THROTTLE_RATE = env("BETA_REDEEM_THROTTLE_RATE", default="20/hour")
-# GET /api/fetch-text (the web app's Bring-in): per signed-in wallet, and a per-IP
-# backstop set high because behind Vercel the IP is Vercel's, shared by many authors.
+# Limits per signed-in wallet and per visitor's address (throttles.py).
+# GET /api/fetch-text, the web app's Bring-in.
 FETCH_TEXT_THROTTLE_RATE = env("FETCH_TEXT_THROTTLE_RATE", default="60/hour")
-FETCH_TEXT_IP_THROTTLE_RATE = env("FETCH_TEXT_IP_THROTTLE_RATE", default="600/hour")
+FETCH_TEXT_IP_THROTTLE_RATE = env("FETCH_TEXT_IP_THROTTLE_RATE", default="120/hour")
+# POST /api/portfolio/resolve and /api/portfolio/images together.
+PORTFOLIO_THROTTLE_RATE = env("PORTFOLIO_THROTTLE_RATE", default="60/hour")
+PORTFOLIO_IP_THROTTLE_RATE = env("PORTFOLIO_IP_THROTTLE_RATE", default="120/hour")
+# All of those, from everyone. Each can hold a thread for 20 seconds, and an image
+# lookup makes up to 16 fetches.
+REMOTE_READ_THROTTLE_RATE = env("REMOTE_READ_THROTTLE_RATE", default="3000/hour")
+# /api/auth/payload and /api/auth/login together: a sign-in is one of each.
+SIGN_IN_IP_THROTTLE_RATE = env("SIGN_IN_IP_THROTTLE_RATE", default="60/hour")
+# GET /api/handles/check, asked as the author types.
+HANDLE_CHECK_THROTTLE_RATE = env("HANDLE_CHECK_THROTTLE_RATE", default="120/hour")
+HANDLE_CHECK_IP_THROTTLE_RATE = env("HANDLE_CHECK_IP_THROTTLE_RATE", default="240/hour")
+
+# What a wallet may upload through our gateway (permapress 0354)
+# ------------------------------------------------------------------------------
+# In any 30 days, without Premium and with it.
+UPLOAD_ALLOWANCE_BYTES = env.int("UPLOAD_ALLOWANCE_BYTES", default=25 * 1024**2)
+UPLOAD_ALLOWANCE_PREMIUM_BYTES = env.int(
+    "UPLOAD_ALLOWANCE_PREMIUM_BYTES",
+    default=1024**3,
+)
+# The least one upload counts for, as Arweave charges a bundle.
+UPLOAD_MIN_CHARGE_BYTES = env.int("UPLOAD_MIN_CHARGE_BYTES", default=256 * 1024)
+# Every wallet without Premium together, in any 24 hours.
+UPLOAD_SHARED_DAILY_BYTES = env.int("UPLOAD_SHARED_DAILY_BYTES", default=250 * 1024**2)
+# Uploads an hour from one address.
+UPLOAD_IP_HOURLY = env.int("UPLOAD_IP_HOURLY", default=60)
+# Long enough to retry a publish days after it started.
+UPLOAD_PASS_DAYS = env.int("UPLOAD_PASS_DAYS", default=30)
+# seed-gateway-proxy sends it to /internal/uploads/. Unset, those answer 404.
+UPLOAD_METER_SECRET = env("UPLOAD_METER_SECRET", default="")
 
 # Internal feed-ingest Node sidecar (Docker network; not public Traefik)
 # ------------------------------------------------------------------------------
@@ -503,6 +541,8 @@ FEED_CHECK_NOW_COOLDOWN_SECONDS = env.int(
     "FEED_CHECK_NOW_COOLDOWN_SECONDS",
     default=120,
 )
+# How long an item stays unchanged before its change publishes (0269). Provisional.
+FEED_UPDATE_SETTLE_SECONDS = env.int("FEED_UPDATE_SETTLE_SECONDS", default=30 * 60)
 
 # Re-publish (archive migration). The most candidates one migration keeps (a
 # placeholder until set), the gap between two requests to one site, and how many

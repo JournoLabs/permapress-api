@@ -26,6 +26,28 @@ as a stub, which Readability would otherwise refuse to extract at all.</p>
 <p><img src="/photo.png" alt="A photo"></p>
 </article></body></html>`
 
+/** The post with its photo's markup replaced. */
+const postWith = (photo) => POST.replace('<img src="/photo.png" alt="A photo">', photo)
+const PAGES = {
+  '/srcset/': postWith(
+    '<img src="/photo.png" srcset="/photo-2x.png 2x" sizes="100vw" alt="A photo">',
+  ),
+  '/picture/': postWith(
+    '<picture><source srcset="/photo.webp" type="image/webp"><img src="/photo.png" alt="A photo"></picture>',
+  ),
+  '/removed-image/': postWith('<img src="/removed.png" srcset="/removed-2x.png 2x" alt="A photo">'),
+  '/untyped-images/': postWith(
+    '<img src="/untyped" alt="1"><img src="/octets" alt="2"><img src="/binary" alt="3">',
+  ),
+}
+/** Image answers whose type isn't an image's; undefined sends no Content-Type. */
+const ODD_TYPES = {
+  '/removed.png': 'text/html; charset=utf-8',
+  '/untyped': undefined,
+  '/octets': 'application/octet-stream',
+  '/binary': 'binary/octet-stream',
+}
+
 let server
 let base
 let seenUa
@@ -36,6 +58,17 @@ before(async () => {
       seenImageUa = req.headers['user-agent']
       res.writeHead(200, { 'content-type': 'image/png' })
       res.end('png')
+      return
+    }
+    if (req.url in ODD_TYPES) {
+      const type = ODD_TYPES[req.url]
+      res.writeHead(200, type ? { 'content-type': type } : {})
+      res.end('bytes')
+      return
+    }
+    if (req.url in PAGES) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(PAGES[req.url])
       return
     }
     seenUa = req.headers['user-agent']
@@ -75,6 +108,30 @@ test('extract with archive sends the PermaPressArchive user agent, for images to
   await extractFromUrl(`${base}/post/`)
   assert.match(seenUa, /^PermapressFeedExtract\//)
   assert.match(seenImageUa, /^PermapressFeedExtract\//)
+})
+
+test('a stored image drops the srcset and sizes browsers would prefer to it', async () => {
+  const { html } = await extractFromUrl(`${base}/srcset/`)
+  assert.match(html, /src="data:image\/png;base64,/)
+  assert.doesNotMatch(html, /srcset|sizes|photo-2x/)
+})
+
+test("a stored image in a picture drops the picture's sources", async () => {
+  const { html } = await extractFromUrl(`${base}/picture/`)
+  assert.match(html, /<picture><img [^>]*src="data:image\/png;base64,/)
+  assert.doesNotMatch(html, /<source|photo\.webp/)
+})
+
+test('a 200 answer that is not an image leaves the image as it was', async () => {
+  const { html } = await extractFromUrl(`${base}/removed-image/`)
+  assert.doesNotMatch(html, /data:/)
+  assert.match(html, /src="[^"]*\/removed\.png"/)
+  assert.match(html, /srcset="[^"]*\/removed-2x\.png 2x"/)
+})
+
+test('an image with no type, or a generic one, is stored as a JPEG', async () => {
+  const { html } = await extractFromUrl(`${base}/untyped-images/`)
+  assert.equal(html.match(/src="data:image\/jpeg;base64,/g)?.length, 3)
 })
 
 test('extract answers finalUrl after a redirect', async () => {

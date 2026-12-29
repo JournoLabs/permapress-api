@@ -198,6 +198,33 @@ test('a host that cannot be reached is a 502 where Re-publish or a feed reads it
   }
 })
 
+test('/parse answers 422 for a body that is not a feed, with or without the site', async () => {
+  const bodies = {
+    'an HTML page': '<!doctype html><html><head><title>Hi</title></head><body><p>Hi<br></body></html>',
+    'well-formed XML that is no feed': '<html><body>Hi</body></html>',
+    'broken XML': '<rss><channel><item></rss>',
+    'plain text': 'Not found',
+  }
+  for (const [what, xml] of Object.entries(bodies)) {
+    for (const site of [false, true]) {
+      const res = await answer('/parse', { xml, site })
+      assert.deepEqual(res, { status: 422, body: { error: 'Not a feed' } }, what)
+    }
+  }
+})
+
+test('/parse answers a feed with its items, and 400 for an empty body', async () => {
+  const xml =
+    '<rss version="2.0"><channel><title>T</title><item><title>A</title></item></channel></rss>'
+  const { status, body } = await answer('/parse', { xml })
+  assert.equal(status, 200)
+  assert.deepEqual(body.items.map((i) => i.title), ['A'])
+  assert.deepEqual(await answer('/parse', { xml: ' ' }), {
+    status: 400,
+    body: { error: 'Missing xml' },
+  })
+})
+
 test('/apply answers 400 for each missing part', async () => {
   const whole = { rawItem: {}, mappingDocument: {}, targets: [] }
   for (const part of Object.keys(whole)) {

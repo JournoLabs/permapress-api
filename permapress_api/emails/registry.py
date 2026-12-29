@@ -85,7 +85,7 @@ _FEED_LINK_HELD_FIXTURES: dict[str, Any] = {
     "site": "saltline.press",
     "sentences": [
         (
-            "saltline.press no longer links to your PermaPress page. New items in "
+            "saltline.press no longer links to your PermaPress page. Items in "
             "this feed wait until it does, and none is missed."
         ),
         "Put the link back, then try the held items again in PermaPress.",
@@ -176,7 +176,7 @@ EMAIL_TEMPLATES: tuple[EmailTemplateSpec, ...] = (
     ),
     EmailTemplateSpec(
         slug="feed-link-held",
-        title="New items held for a link",
+        title="Items held for a link",
         description=(
             "Sent when a feed's first item is held because its site doesn't link back "
             "(0345), and not again until the feed has passed. Switchable; links to its "

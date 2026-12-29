@@ -262,6 +262,50 @@ def test_bobs_page_doesnt_pass_a_feed_that_can_serve_others(site, address, lands
     assert row.own_page == ""
 
 
+BLOG = "https://mag.test/blog/"
+
+
+@pytest.mark.parametrize(
+    ("names_by_item", "state"),
+    [
+        ([], State.PASSED),
+        ([["Ana"], ["Ana"]], State.PASSED),
+        ([["Ana"], ["Ana", "Bob"], [" ana "]], State.PASSED),
+        ([["Ana"], ["Bob"]], State.NOT_FOUND),
+        ([["Ana", "Bob"], ["Ana"], []], State.NOT_FOUND),
+    ],
+)
+def test_the_page_above_the_feed_counts_only_for_one_shared_author(
+    site,
+    names_by_item,
+    state,
+):
+    site.home = ""
+    site.pages[BLOG] = LINK
+    site.names_by_item = names_by_item
+    row = checked(link(f"{BLOG}feed/"), site)
+    assert row.state == state
+    assert row.own_page == (BLOG if state == State.PASSED else "")
+
+
+def test_a_blog_index_that_passed_stops_counting_when_a_second_writer_joins(site):
+    site.home = ""
+    site.pages[BLOG] = LINK
+    site.names_by_item = [["Ana"]]
+    row = checked(link(f"{BLOG}feed/"), site)
+    assert row.found_on == BLOG
+    site.names_by_item = [["Ana"], ["Bob"]]
+    for _ in range(2):
+        row = checked(row, site)
+        assert row.state == State.NOT_FOUND
+    site.home = LINK
+    assert checked(row, site).found_on == ROOT
+
+
+def test_a_feed_reader_that_doesnt_say_who_wrote_what_counts_no_shared_page():
+    assert not feed_links.one_author_on_every_item(None)
+
+
 @pytest.mark.parametrize(("status", "home"), [(503, LINK), (200, "")])
 def test_a_slow_check_doesnt_undo_a_pass_made_meanwhile(site, status, home):
     slow = feed_links.link_for(WALLET, PUBLICATION, FEED)

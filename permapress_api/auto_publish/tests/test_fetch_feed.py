@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from unittest import mock
 
 import httpx
@@ -11,9 +12,17 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from permapress_api.auto_publish import ingest_client
+from permapress_api.auto_publish.feed_links import FeedUnreadError
+from permapress_api.auto_publish.feed_links import read_feed
+from permapress_api.auto_publish.ingest_client import NOT_A_FEED
 from permapress_api.auto_publish.ingest_client import FetchRefusedError
 from permapress_api.auto_publish.ingest_client import fetch_feed_xml
 from permapress_api.auto_publish.ingest_client import parse_feed_xml
+from permapress_api.auto_publish.models import FeedLink
+from permapress_api.auto_publish.models import FeedPipeline
+from permapress_api.auto_publish.services import check_now
+from permapress_api.auto_publish.services import dry_run_pipeline_item
+from permapress_api.auto_publish.site_migration.fetching import Fetcher
 from permapress_api.auto_publish.views import _baseline_or_refuse
 from permapress_api.billing.jwt_utils import sign_billing_jwt
 from permapress_api.billing.models import Subscription
@@ -24,12 +33,19 @@ WALLET = "0x" + "ab" * 20
 
 @pytest.fixture
 def sidecar(settings):
-    """Answer feed-ingest's side; `answer` is the reply, `requests` what was sent."""
+    """Answer feed-ingest's side; `answer` is the reply, `parsed` /parse's own when it
+    has one, `requests` what was sent."""
     settings.FEED_INGEST_URL = "http://feed-ingest:1986"
-    state = mock.Mock(answer=httpx.Response(200, json={"xml": "<rss/>"}), requests=[])
+    state = mock.Mock(
+        answer=httpx.Response(200, json={"xml": "<rss/>"}),
+        parsed=None,
+        requests=[],
+    )
 
     def handle(request: httpx.Request) -> httpx.Response:
         state.requests.append(request)
+        if state.parsed is not None and request.url.path == "/parse":
+            return state.parsed
         return state.answer
 
     real = httpx.Client
@@ -94,6 +110,123 @@ def test_turn_on_says_why(sidecar, answer: httpx.Response, reason: str) -> None:
     assert keys is None
     assert refused is not None
     assert refused.data["error"].startswith(f"Couldn't read the feed: {reason}.")
+
+
+# feed-ingest's answers to a body that isn't a feed, and to an empty one.
+NOT_FEEDS = [
+    httpx.Response(422, json={"error": "Not a feed"}),
+    httpx.Response(400, json={"error": "Missing xml"}),
+]
+
+
+@pytest.mark.parametrize("parsed", NOT_FEEDS)
+@pytest.mark.parametrize("parse", [parse_feed_xml, ingest_client.parse_feed])
+def test_a_body_that_is_not_a_feed_says_so(sidecar, parse, parsed) -> None:
+    sidecar.parsed = parsed
+    with pytest.raises(ingest_client.NotAFeedError) as err:
+        parse("<html>")
+    assert str(err.value) == NOT_A_FEED
+
+
+@pytest.mark.parametrize("parsed", NOT_FEEDS)
+def test_turn_on_says_the_address_is_not_a_feed(sidecar, parsed) -> None:
+    sidecar.parsed = parsed
+    _, refused = _baseline_or_refuse(FEED_URL)
+    assert refused is not None
+    assert refused.data["error"].startswith(
+        "Couldn't read the feed: it isn't a feed we can read.",
+    )
+
+
+def test_feed_ingests_own_failure_is_not_blamed_on_the_feed(sidecar) -> None:
+    sidecar.parsed = httpx.Response(500, json={"error": "boom"})
+    with pytest.raises(httpx.TransportError) as err:
+        parse_feed_xml("<rss/>")
+    assert str(err.value) == "PermaPress couldn't read the feed just now."
+    _, refused = _baseline_or_refuse(FEED_URL)
+    assert refused is not None
+    assert "500" not in refused.data["error"]
+
+
+def _pipeline(**fields) -> FeedPipeline:
+    Subscription.objects.create(
+        wallet_address=WALLET,
+        stripe_customer_id="cus_not_a_feed_test",
+        stripe_subscription_id="sub_not_a_feed_test",
+        status="active",
+        current_period_end=1_800_000_000,
+        cancel_at_period_end=False,
+        updated_at=1,
+    )
+    return FeedPipeline.objects.create(
+        wallet_address=WALLET,
+        publication_seed_uid="0x" + "a2" * 32,
+        feed_url=FEED_URL,
+        mapping_document={"version": 1, "mappings": []},
+        **fields,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parsed", NOT_FEEDS)
+def test_a_poll_keeps_the_sentence(sidecar, parsed) -> None:
+    sidecar.parsed = parsed
+    pipeline = _pipeline(enabled=True)
+    assert check_now(pipeline) == 0
+    pipeline.refresh_from_db()
+    assert pipeline.last_error == NOT_A_FEED
+
+
+@pytest.mark.django_db
+def test_a_poll_still_says_the_site_answered_500(sidecar) -> None:
+    sidecar.answer = httpx.Response(502, json={"upstreamStatus": 500})
+    pipeline = _pipeline(enabled=True)
+    assert check_now(pipeline) == 0
+    pipeline.refresh_from_db()
+    assert pipeline.last_error == "The feed answered 500"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parsed", NOT_FEEDS)
+def test_run_test_on_one_item_keeps_the_sentence(sidecar, parsed) -> None:
+    sidecar.parsed = parsed
+    run, assessment = dry_run_pipeline_item(_pipeline(), fetcher=Fetcher(budget_s=25))
+    assert run is not None
+    assert run.error == NOT_A_FEED
+    assert assessment.reason == NOT_A_FEED
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("parsed", "sentence"),
+    [
+        *((answer, NOT_A_FEED) for answer in NOT_FEEDS),
+        (httpx.Response(200, json={}), NOT_A_FEED),
+        (
+            httpx.Response(500, json={"error": "boom"}),
+            "PermaPress couldn't read the feed just now.",
+        ),
+    ],
+)
+def test_run_test_on_several_items_says_why(sidecar, parsed, sentence) -> None:
+    sidecar.parsed = parsed
+    pipeline = _pipeline()
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {sign_billing_jwt(WALLET)}")
+    res = client.post(
+        f"/api/auto-publish/pipelines/{pipeline.pk}/test",
+        {"itemIndex": 0, "testId": str(uuid.uuid4())},
+        format="json",
+    )
+    assert res.status_code == status.HTTP_502_BAD_GATEWAY
+    assert res.json() == {"error": f"Failed to fetch feed: {sentence}"}
+
+
+@pytest.mark.parametrize("parsed", NOT_FEEDS)
+def test_the_link_check_says_the_address_is_not_a_feed(sidecar, parsed) -> None:
+    sidecar.parsed = parsed
+    with pytest.raises(FeedUnreadError, match=r"^it isn't a feed we can read$"):
+        read_feed(FeedLink(feed_url=FEED_URL), Fetcher(budget_s=25))
 
 
 @pytest.mark.django_db
@@ -166,13 +299,18 @@ def test_parse_feed_answers_the_items_the_site_and_the_names(sidecar):
         200,
         json={
             "items": [{"title": "A"}],
-            "site": {"link": None, "authors": ["Ana", "Bob"]},
+            "site": {
+                "link": None,
+                "authors": ["Ana", "Bob"],
+                "credits": [["Ana", "Bob"], []],
+            },
         },
     )
     feed = ingest_client.parse_feed("<rss/>")
     assert feed.items == [{"title": "A"}]
     assert feed.link == ""
     assert feed.authors == ["Ana", "Bob"]
+    assert feed.names_by_item == [["Ana", "Bob"], []]
 
 
 def test_a_sidecar_that_names_no_site_is_an_error_not_a_feed_with_no_authors(sidecar):

@@ -44,6 +44,8 @@ class Site:
     channel_link: str = ROOT
     items: list[dict[str, Any]] = field(default_factory=lambda: [post(1)])
     authors: list[str] = field(default_factory=list)
+    # The names on each item. None: one item for each of ``authors``.
+    names_by_item: list[list[str]] | None = None
     pages: dict[str, Page | str] = field(default_factory=dict)
     feed_error: Exception | None = None
     final_url: str = ""
@@ -74,7 +76,11 @@ class Site:
         return "<rss/>", self.final_url or url
 
     def parse(self, xml: str, *, timeout: float | None = None) -> ParsedFeed:
-        return ParsedFeed(self.items, self.channel_link, self.authors)
+        names_by_item = self.names_by_item
+        if names_by_item is None:
+            names_by_item = [[name] for name in self.authors]
+        names = [name for item in names_by_item for name in item]
+        return ParsedFeed(self.items, self.channel_link, names, names_by_item)
 
 
 NO_ANSWER = httpx.ConnectError("refused")

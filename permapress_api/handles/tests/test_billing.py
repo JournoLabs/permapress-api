@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 import stripe
+from django.db import connection
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 
@@ -15,6 +20,7 @@ from permapress_api.billing import services
 from permapress_api.billing.models import Subscription
 from permapress_api.billing.views import capabilities
 from permapress_api.handles import chain
+from permapress_api.handles import rules
 from permapress_api.handles.claims import claim_bought
 from permapress_api.handles.models import Handle
 from permapress_api.handles.tests.conftest import STRANGER
@@ -338,6 +344,129 @@ def test_a_repeated_payment_claims_once(handles_on, pages) -> None:
     # Stripe retries; the handle is already this payment's.
     assert claim_bought(WALLET, "kaxline", uid(1), "pi_1") is True
     assert Handle.objects.count() == 1
+
+
+# Two deliveries of one payment's event can overlap. Each test has the other delivery
+# claim the handle at one step of this one, which must not refund that payment.
+
+
+def _then_claimed(real, *, pi: str = "pi_1", before: bool = False):
+    """``real``, with another delivery's claim landing before or after it answers."""
+
+    def step(*args):
+        if before:
+            _bought(payment_intent=pi)
+            return real(*args)
+        answer = real(*args)
+        _bought(payment_intent=pi)
+        return answer
+
+    return step
+
+
+def test_a_claim_landing_before_the_row_is_made_is_not_refunded(
+    handles_on,
+    pages,
+) -> None:
+    with mock.patch.object(chain, "check_target", _then_claimed(chain.check_target)):
+        refund = _webhook(_paid())
+    refund.assert_not_called()
+    assert Handle.objects.get().payment_intent == "pi_1"
+
+
+def test_a_claim_landing_before_the_handle_check_is_not_refunded(
+    handles_on,
+    pages,
+) -> None:
+    with mock.patch.object(rules, "check", _then_claimed(rules.check, before=True)):
+        refund = _webhook(_paid())
+    refund.assert_not_called()
+    assert Handle.objects.get().retired_at is None
+
+
+def test_a_claim_landing_before_the_page_is_refused_is_not_refunded(
+    handles_on,
+    fake_chain,
+) -> None:
+    # The page was unpublished between the two deliveries' chain reads.
+    fake_chain.attest(uid(1), revoked_at=1_700_000_100)
+    claimed = _then_claimed(chain.check_target, before=True)
+    with mock.patch.object(chain, "check_target", claimed):
+        refund = _webhook(_paid())
+    refund.assert_not_called()
+    assert Handle.objects.get().retired_at is None
+
+
+def test_another_payments_claim_landing_first_is_still_refunded(
+    handles_on,
+    pages,
+) -> None:
+    claimed = _then_claimed(chain.check_target, pi="pi_2")
+    with mock.patch.object(chain, "check_target", claimed):
+        refund = _webhook(_paid())
+    refund.assert_called_once()
+    assert Handle.objects.get().payment_intent == "pi_2"
+
+
+def _another_connection_waits() -> bool:
+    with connection.cursor() as cursor:
+        # A transaction keeps its first reading of the activity until this.
+        cursor.execute("SELECT pg_stat_clear_snapshot()")
+        cursor.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        return cursor.fetchone()[0]
+
+
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="SQLite has no advisory lock. To run it on Postgres: just test-postgres",
+)
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("unpublished", [False, True], ids=["page_up", "page_gone"])
+def test_a_second_delivery_waits_for_the_first(handles_on, pages, unpublished) -> None:
+    """The first delivery has claimed but not committed when the second arrives."""
+    # Checkout saves the customer, so its row isn't what the second waits for.
+    services.set_customer_mapping(WALLET, "cus_1")
+    claimed = threading.Event()
+    second_done = threading.Event()
+
+    def first() -> None:
+        try:
+            with transaction.atomic():
+                services.handle_stripe_event(_paid())  # type: ignore[arg-type]
+                if unpublished:
+                    pages.attest(uid(1), revoked_at=1_700_000_100)
+                claimed.set()
+                # Commit once the second is waiting for this one, or has finished.
+                deadline = time.monotonic() + 30
+                while not (second_done.is_set() or _another_connection_waits()):
+                    assert time.monotonic() < deadline
+                    time.sleep(0.02)
+        finally:
+            claimed.set()
+            connection.close()
+
+    def second() -> None:
+        try:
+            claimed.wait(timeout=30)
+            with transaction.atomic():
+                services.handle_stripe_event(_paid())  # type: ignore[arg-type]
+        finally:
+            second_done.set()
+            connection.close()
+
+    with (
+        mock.patch("stripe.Refund.create") as refund,
+        mock.patch("stripe.PaymentIntent.retrieve", return_value=_charge()),
+        ThreadPoolExecutor(2) as pool,
+    ):
+        for delivery in [pool.submit(first), pool.submit(second)]:
+            delivery.result(timeout=60)
+
+    refund.assert_not_called()
+    assert Handle.objects.get().payment_intent == "pi_1"
 
 
 def _refunded(pi: str = "pi_1", *, full: bool = True) -> dict:

@@ -54,12 +54,6 @@ Status = FeedItemRun.Status
 State = MigrationCandidate.State
 Reason = MigrationCandidate.Reason
 
-REPUBLISH_ON_ITS_WAY = (
-    Status.DETECTED,
-    Status.MAPPED,
-    Status.AWAITING_SIGNER,
-    Status.PUBLISHING,
-)
 # A run in any other status holds its post: neither side starts a second run for it,
 # except a held or failed run of a cancelled Re-publish, which Try again refuses.
 NOT_HOLDING = (Status.SKIPPED, Status.TESTED)
@@ -98,7 +92,7 @@ def queue_busy() -> bool:
     republishing = FeedItemRun.objects.filter(
         pipeline__chain_id=chain_id,
         migration__isnull=False,
-        status__in=REPUBLISH_ON_ITS_WAY,
+        status__in=FeedItemRun.IN_FLIGHT,
     )
     return moved_recently(republishing).exists()
 
@@ -235,7 +229,7 @@ def finish_if_done(migration: Migration) -> bool:
         # One a dead worker left counts too, until the sweep settles it (run_sweep).
         if FeedItemRun.objects.filter(
             migration=locked,
-            status__in=REPUBLISH_ON_ITS_WAY,
+            status__in=FeedItemRun.IN_FLIGHT,
         ).exists():
             return False
         locked.status = Migration.Status.DONE

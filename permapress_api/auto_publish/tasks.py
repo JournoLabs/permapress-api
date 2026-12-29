@@ -19,6 +19,9 @@ from permapress_api.auto_publish.anchors import FLAG as ANCHOR_FLAG
 from permapress_api.auto_publish.anchors import due_run_ids
 from permapress_api.auto_publish.constants import PUBLISH_TASK_HARD_LIMIT
 from permapress_api.auto_publish.constants import PUBLISH_TASK_SOFT_LIMIT
+from permapress_api.auto_publish.item_updates import admit_update
+from permapress_api.auto_publish.item_updates import settle_stranded_update
+from permapress_api.auto_publish.item_updates import sweep_updates
 from permapress_api.auto_publish.key_removal import reopen_if_reinstalled
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import SessionKeyRemoval
@@ -100,9 +103,9 @@ def poll_feed_pipeline(pipeline_id: int) -> int:
     except SoftTimeLimitExceeded:
         logger.warning("poll_feed_pipeline: %s took too long", pipeline_id)
         _note_poll(pipeline, FEED_TOO_SLOW_ERROR)
-    except Exception:
-        # poll_pipeline already wrote last_error; the page shows it.
-        logger.exception("poll_feed_pipeline: failed %s", pipeline_id)
+    except Exception:  # noqa: BLE001, S110
+        # poll_pipeline already logged it and wrote last_error; the page shows it.
+        pass
     return 0
 
 
@@ -160,7 +163,7 @@ def _end_turn(turn: turns.Turn) -> None:
         logger.exception("run %s: couldn't end its turn", turn.work.run_id)
 
 
-# Both run on the feed_publish queue, and a message of either takes whatever turn is
+# These run on the feed_publish queue, and a message of any takes whatever turn is
 # next. Same limits: a hard kill must not lose an anchor's `resume`.
 @shared_task(
     soft_time_limit=PUBLISH_TASK_SOFT_LIMIT,
@@ -180,6 +183,15 @@ def anchor_feed_item(run_id: int) -> None:
     run_turn()
 
 
+@shared_task(
+    soft_time_limit=PUBLISH_TASK_SOFT_LIMIT,
+    time_limit=PUBLISH_TASK_HARD_LIMIT,
+)
+def publish_feed_item_update(update_id: int) -> None:
+    """A change to a published item was queued to publish (permapress 0269)."""
+    run_turn()
+
+
 @shared_task(soft_time_limit=25, time_limit=30)
 def feed_migration_queue() -> int | None:
     """Start the next approved Re-publish post when nothing else waits (every 30 s)."""
@@ -194,14 +206,33 @@ def settle_publishing_run(run_id: int) -> None:
     settle_stranded_publish(run_id)
 
 
+@shared_task(soft_time_limit=45, time_limit=60)
+def admit_feed_item_update(update_id: int, link_checked: bool = False) -> None:  # noqa: FBT001, FBT002
+    """Whether a changed item may publish, by its feed's link back (permapress 0345)."""
+    admit_update(update_id, link_checked=link_checked)
+
+
+@shared_task(soft_time_limit=45, time_limit=60)
+def settle_publishing_update(update_id: int) -> None:
+    """Ask the chain what became of an update whose worker died. Never publishes."""
+    settle_stranded_update(update_id)
+
+
 @shared_task()
 def sweep_stalled_runs() -> dict[str, int]:
     """
     Periodic (django-celery-beat, every minute): settle the runs a dead worker left, or
     queue them again, and send a message for each piece of work that may start.
-    Returns how many of each; ``queued_again`` counts those messages too.
+    Returns how many of each; ``queued_again`` counts those messages too. Updates
+    (0269) get the same.
     """
-    return sweep(timezone.now())
+    now = timezone.now()
+    # Updates first: sweep sends the messages for whatever may start, theirs included.
+    updates = sweep_updates(now)
+    counts = sweep(now)
+    for name, count in updates.items():
+        counts[name] += count
+    return counts
 
 
 @shared_task()
@@ -289,7 +320,7 @@ def send_republish_email(*, migration_id: int, kind: str) -> bool:
 
 @shared_task()
 def send_feed_link_held_email(*, link_id: int, pipeline_id: int) -> bool:
-    """New items are held because the feed's site doesn't link back (0345)."""
+    """Items are held because the feed's site doesn't link back (0345)."""
     from permapress_api.auto_publish.notifications import send_feed_link_held  # noqa: PLC0415
 
     return send_feed_link_held(link_id, pipeline_id)

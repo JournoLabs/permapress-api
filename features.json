@@ -1,8 +1,10 @@
 {
   "archive-migration": { "on": ["development", "staging"], "decision": "0320" },
+  "feed-item-updates": { "on": ["development", "staging"], "decision": "0269" },
   "feed-link-back": { "on": ["development", "staging"], "decision": "0345" },
   "handles": { "on": ["development", "staging"], "testers": ["production"], "decision": "0281" },
   "owner-removes-key": { "on": ["development", "staging"], "decision": "0301" },
   "preserved-copy": { "on": ["development", "staging"], "decision": "0264" },
+  "publish-allowance": { "on": ["development"], "decision": "0354" },
   "stand-ins": { "on": ["development", "staging"], "decision": "0251" }
 }

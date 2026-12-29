@@ -138,12 +138,13 @@ test('classifyUrl answers unknown for a redirect to a private address or another
 })
 
 test('classifyUrl answers unknown rather than throwing', async () => {
-  for (const [path, error] of [
+  // Only the path that never answers gets a short limit: on a busy machine the others can pass it.
+  for (const [path, error, opts] of [
     ['/nowhere', 'Redirect without Location'],
     ['/loop', 'Too many redirects'],
-    ['/slow', 'URL probe timed out'],
+    ['/slow', 'URL probe timed out', { timeoutMs: 200 }],
   ]) {
-    assert.deepEqual(await classifyUrl(`${base}${path}`, { timeoutMs: 200 }), unknown(path, error))
+    assert.deepEqual(await classifyUrl(`${base}${path}`, opts), unknown(path, error))
   }
   assert.deepEqual(await classifyUrl(`${base}/gone`), {
     ...unknown('/gone', 'Upstream probe failed (404)'),

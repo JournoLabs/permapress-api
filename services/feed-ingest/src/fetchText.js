@@ -6,6 +6,7 @@
  * Django doesn't retry. The errors are a refused URL (400), a body past 5 MB (413), a host
  * that can't be reached (502: DNS, connection or TLS) and a fetch past 20 s (504).
  */
+import { decodeBody } from './decodeBody.js'
 import { fetchUpstream, withTimeout } from './fetchPage.js'
 import { inspectHtml } from './inspectPage.js'
 import { discardBody, readBodyLimited } from './ssrf.js'
@@ -45,7 +46,7 @@ export async function fetchText(url, opts = {}) {
       return answer
     }
     const buf = await readBodyLimited(res, MAX_BYTES, 'Response exceeds size limit')
-    answer.body = new TextDecoder('utf-8').decode(buf)
+    answer.body = decodeBody(buf, answer.contentType)
     return answer
   })
 }

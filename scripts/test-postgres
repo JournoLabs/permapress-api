@@ -14,6 +14,9 @@ cd "$(dirname "$0")/.."
 # The whole file of each one runs.
 LOCK_TESTS=(
   permapress_api/auto_publish/tests/test_turns.py::test_ten_workers_at_once_take_three
+  "permapress_api/handles/tests/test_billing.py::test_a_second_delivery_waits_for_the_first[page_up]"
+  "permapress_api/handles/tests/test_billing.py::test_a_second_delivery_waits_for_the_first[page_gone]"
+  permapress_api/uploads/tests/test_allowance.py::test_two_at_once_share_one_allowance
 )
 
 files="$(printf '%s\n' "${LOCK_TESTS[@]%%::*}" | sort -u)"

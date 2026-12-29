@@ -59,8 +59,8 @@ def test_health(api_client: APIClient, settings) -> None:
         "seedSdk": "0.8.0",
         "chainId": 11155420,
         "environment": "staging",
-        # archive-migration, feed-link-back, handles, owner-removes-key and stand-ins
-        # are on in staging (features.json).
+        # archive-migration, feed-item-updates, feed-link-back, handles,
+        # owner-removes-key and stand-ins are on in staging (features.json).
         "capabilities": [
             "archive-migration",
             "auth",
@@ -68,6 +68,7 @@ def test_health(api_client: APIClient, settings) -> None:
             "auto-publish.test-outcome",
             "beta",
             "billing",
+            "feed-item-updates",
             "feed-link-back",
             "handles",
             "keys-to-remove",
