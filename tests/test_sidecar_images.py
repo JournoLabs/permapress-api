@@ -4,6 +4,7 @@
 build, so the image can hold versions that CI never tested and that promote's Seed gate,
 which reads the lockfiles, never saw."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,10 @@ def test_the_sidecars_with_lockfiles_are_found():
 def test_a_sidecar_image_installs_from_its_lockfile(dockerfile):
     lines = (ROOT / dockerfile).read_text().splitlines()
     service = Path(dockerfile).parent.name
-    installs = [line for line in lines if line.startswith("RUN npm ")]
-    assert installs == ["RUN npm ci --omit=dev"]
+    installs = [line for line in lines if re.match(r"RUN (--\S+ )*npm ", line)]
+    # A cache mount keeps npm's downloads out of the image and changes no version.
+    assert [re.sub(r"--mount=type=cache,\S+ ", "", line) for line in installs] == [
+        "RUN npm ci --omit=dev",
+    ]
     copies = "\n".join(lines[: lines.index(installs[0])])
     assert f"services/{service}/package-lock.json" in copies

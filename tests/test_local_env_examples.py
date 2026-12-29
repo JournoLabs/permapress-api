@@ -37,3 +37,19 @@ def test_the_gateway_proxy_starts_only_on_its_profile():
     """It exits without a key or an upstream, so `just up` decides."""
     compose = yaml.safe_load((ROOT / "docker-compose.local.yml").read_text())
     assert compose["services"]["seed-gateway-proxy"]["profiles"] == ["gateway"]
+
+
+def test_one_service_builds_the_local_django_image():
+    """Celery and Flower run it too, so a rebuild can't leave one of them behind."""
+    compose = yaml.safe_load((ROOT / "docker-compose.local.yml").read_text())
+    services = compose["services"]
+    image = services["django"]["image"]
+    runs = {name for name, service in services.items() if service.get("image") == image}
+    assert runs == {
+        "django",
+        "celeryworker",
+        "celerypublishworker",
+        "celerybeat",
+        "flower",
+    }
+    assert [name for name in runs if "build" in services[name]] == ["django"]

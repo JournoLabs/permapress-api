@@ -15,40 +15,44 @@ networks:
   permapress_local:
     name: permapress_local
 
+# Django, Celery and Flower run one image, which the django service alone builds.
+x-django: &django
+  image: permapress_api_local_django
+  depends_on:
+    - postgres
+    - redis
+  volumes:
+    - .:/app:z
+    # Ephemeral stripe listen whsec_ (populated when profile billing is active)
+    - permapress_api_local_stripe_listen:/run/stripe:ro
+  env_file:
+    - path: ./.envs/.local/.django
+      required: false
+    - path: ./.envs/.local/.postgres
+      required: false
+  environment:
+    FEED_INGEST_URL: "http://feed-ingest:1986"
+    FEED_PUBLISH_URL: "http://feed-publish:1987"
+    # The fixture sites, as feed-ingest has them: migration_dry_run reads only these.
+    FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz,ghost.fixtures.local.permapress.xyz,substack.fixtures.local.permapress.xyz,wordpress.fixtures.local.permapress.xyz,plain.fixtures.local.permapress.xyz"
+    # The gateway proxy's, below.
+    UPLOAD_METER_SECRET: "dev-upload-meter-secret-change-me"
+    # Public roots + mkcert root (scripts/ensure_local_ssl.sh), so httpx can fetch
+    # *.local.permapress.xyz — e.g. the feed fixture — over HTTPS.
+    SSL_CERT_FILE: "/app/.local-ssl/ca-bundle.pem"
+  expose:
+    - "8000"
+  command: /start
+  networks:
+    - permapress_local
+
 services:
-  django: &django
+  django:
+    <<: *django
     build:
       context: .
       dockerfile: ./compose/local/django/Dockerfile
-    image: permapress_api_local_django
     container_name: permapress_api_local_django
-    depends_on:
-      - postgres
-      - redis
-    volumes:
-      - .:/app:z
-      # Ephemeral stripe listen whsec_ (populated when profile billing is active)
-      - permapress_api_local_stripe_listen:/run/stripe:ro
-    env_file:
-      - path: ./.envs/.local/.django
-        required: false
-      - path: ./.envs/.local/.postgres
-        required: false
-    environment:
-      FEED_INGEST_URL: "http://feed-ingest:1986"
-      FEED_PUBLISH_URL: "http://feed-publish:1987"
-      # The fixture sites, as feed-ingest has them: migration_dry_run reads only these.
-      FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz,ghost.fixtures.local.permapress.xyz,substack.fixtures.local.permapress.xyz,wordpress.fixtures.local.permapress.xyz,plain.fixtures.local.permapress.xyz"
-      # The gateway proxy's, below.
-      UPLOAD_METER_SECRET: "dev-upload-meter-secret-change-me"
-      # Public roots + mkcert root (scripts/ensure_local_ssl.sh), so httpx can fetch
-      # *.local.permapress.xyz — e.g. the feed fixture — over HTTPS.
-      SSL_CERT_FILE: "/app/.local-ssl/ca-bundle.pem"
-    expose:
-      - "8000"
-    command: /start
-    networks:
-      - permapress_local
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.django.entrypoints=web,websecure"
@@ -158,7 +162,6 @@ services:
 
   celeryworker:
     <<: *django
-    image: permapress_api_local_celeryworker
     container_name: permapress_api_local_celeryworker
     depends_on:
       - redis
@@ -176,7 +179,6 @@ services:
   # The feed_publish queue: publishes and preserved copies. The worker above never takes it.
   celerypublishworker:
     <<: *django
-    image: permapress_api_local_celerypublishworker
     container_name: permapress_api_local_celerypublishworker
     depends_on:
       - redis
@@ -192,7 +194,6 @@ services:
 
   celerybeat:
     <<: *django
-    image: permapress_api_local_celerybeat
     container_name: permapress_api_local_celerybeat
     depends_on:
       - redis
@@ -207,7 +208,6 @@ services:
 
   flower:
     <<: *django
-    image: permapress_api_local_flower
     container_name: permapress_api_local_flower
     volumes:
       - .:/app:z
