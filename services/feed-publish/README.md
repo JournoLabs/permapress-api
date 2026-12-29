@@ -46,6 +46,14 @@
 # landed under a key (findPublishByNonceKey, modelName Post); src/nonceKey.js maps it to one
 # outcome.
 #
+# POST /update (permapress 0269) patches a Post Auto-publish already published. Seed 0.8.5 can't
+# read one seed by uid into the local database, so each update makes the ManagedAccount the owned
+# address while it runs and calls client.syncFromEas({ addresses: [managed] }), which reads every
+# seed that account attested. The database is kept, so values a failed update left unsent are
+# deleted first, or the next patch would send them. An update sent in parts resumes from the parts
+# recorded, as a Post does; its key reads `sealed` once the last part attested a property of the
+# Post, `partial` before that. The head check and the Unpublish refusal are in src/update.js.
+#
 # A request body past 160 MiB is a 413: Seed refuses more than 100 MiB of files, 134 MiB as base64.
 #
 # /anchor makes a Publish's preserved copy (permapress 0264) with Seed 0.8.2's anchorArchive:

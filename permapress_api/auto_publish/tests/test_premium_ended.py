@@ -357,7 +357,7 @@ def _request(api_client: APIClient, method: str, path: str, body: dict):
             return_value=WALLET,
         ),
         mock.patch(
-            "permapress_api.auto_publish.views.feed_item_keys",
+            "permapress_api.auto_publish.views.feed_items",
             return_value=[],
         ),
     ):

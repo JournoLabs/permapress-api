@@ -137,7 +137,7 @@ or change it in Settings › Notifications.
 PermaPress — https://permapress.xyz
 {% endautoescape %}`,
   // Autoescape off for the same reason as premium-ended.
-  "feed-link-held": `{% autoescape off %}New items from {{ site }} are held
+  "feed-link-held": `{% autoescape off %}Items from {{ site }} are held
 
 {% for sentence in sentences %}{{ sentence }}
 {% endfor %}

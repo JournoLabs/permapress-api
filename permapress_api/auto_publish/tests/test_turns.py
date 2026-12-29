@@ -26,6 +26,7 @@ from permapress_api.auto_publish.authors import UNASSIGNED_AS_STAND_IN
 from permapress_api.auto_publish.grants import confirm_grant
 from permapress_api.auto_publish.grants import prepare_grant
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedItemUpdate
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import PublishTurn
 from permapress_api.auto_publish.models import StandInMint
@@ -496,6 +497,82 @@ def test_exclusive_work_waits_for_the_rest_and_nothing_passes_it(monkeypatch, se
     assert alone.work is work
     assert turns.free_turns(timezone.now()) == 0
     assert turns.take(timezone.now()) is None
+
+
+def queued_update(owner: str, minutes_ago: float) -> FeedItemUpdate:
+    return FeedItemUpdate.objects.create(
+        run=add_run(owner, status=Status.SEALED),
+        status=FeedItemUpdate.Status.AWAITING_SIGNER,
+        queued_at=timezone.now() - timedelta(minutes=minutes_ago),
+        patch={"title": "New"},
+    )
+
+
+def test_an_update_waits_until_nothing_publishes_and_nothing_younger_passes_it(sent):
+    """feed-publish's owned address is process-wide while it sends one (0269)."""
+    queued("a", 3)
+    live = turns.take(timezone.now())
+    assert live is not None
+    update = queued_update("b", 2)
+    queued("c", 1)
+
+    assert turns.take(timezone.now()) is None
+    assert turns.wake() == 0
+    live.release()
+    alone = turns.take(timezone.now())
+    assert alone is not None
+    assert (alone.work.kind, alone.work.run_id) == ("update", update.run_id)
+    update.refresh_from_db()
+    assert update.status == FeedItemUpdate.Status.PUBLISHING
+    with mock.patch(
+        "permapress_api.auto_publish.item_updates.publish_claimed_update",
+    ) as publish:
+        alone.work.send(alone.claimed)
+    publish.assert_called_once_with(update.pk, alone.claimed)
+
+
+def test_nothing_starts_beside_an_update():
+    queued_update("a", 2)
+    queued_update("b", 1)
+    post = queued("c", 1.5)
+    turn = turns.take(timezone.now())
+    assert turn is not None
+    assert turn.work.kind == "update"
+
+    assert turns.free_turns(timezone.now()) == 0
+    assert turns.take(timezone.now()) is None
+    turn.release()
+    assert take_run() == post.pk
+
+
+def test_an_update_and_a_post_of_one_account_never_overlap():
+    post = queued("a", 2)
+    update = queued_update("a", 1)
+    first = turns.take(timezone.now())
+    assert first is not None
+    assert first.work.run_id == post.pk
+    assert turns.take(timezone.now()) is None
+    first.release()
+    assert take_run() == update.run_id
+
+
+def test_an_update_whose_feed_went_off_while_it_waited_is_passed_over():
+    stale = queued_update("a", 10)
+    FeedPipeline.objects.filter(pk=stale.run.pipeline_id).update(enabled=False)
+    other = queued("b", 1)
+    assert take_run() == other.pk
+    stale.refresh_from_db()
+    assert stale.status == FeedItemUpdate.Status.FAILED
+
+
+def test_an_update_nobody_can_claim_is_passed_over(monkeypatch):
+    queued_update("a", 2)
+    second = queued("b", 1)
+    monkeypatch.setattr(
+        "permapress_api.auto_publish.item_updates.claim_update",
+        lambda _pk: None,
+    )
+    assert take_run() == second.pk
 
 
 def test_wake_sends_no_more_than_may_start(sent):

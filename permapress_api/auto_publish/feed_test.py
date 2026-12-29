@@ -30,7 +30,6 @@ ITEM_OUT_OF_TIME = (
     "Run test ran out of time before it read everything this item needs. "
     "A real publish allows longer. Try again in a minute."
 )
-NOT_A_FEED = "This address didn't return a feed we can read."
 
 
 def feed_xml_for_test(

@@ -174,16 +174,22 @@ export async function runAnchor({
   return anchoredResponse(result)
 }
 
+/** Reads one attestation from the EAS contract by uid. */
+export function attestationReader(provider, easAddress) {
+  const eas = new ethers.Contract(easAddress, [EAS_GET_ATTESTATION], provider)
+  return (uid) => eas.getAttestation(uid)
+}
+
 /**
  * runAnchor's reads: receipts and revocation from the chain over an ethers provider, and each
  * attestation's timeCreated from the EAS indexer Seed reads (`easGraphqlUrl`), keyed by lowercased uid.
  */
 export function chainReads(provider, easAddress, easGraphqlUrl) {
-  const eas = new ethers.Contract(easAddress, [EAS_GET_ATTESTATION], provider)
+  const readAttestation = attestationReader(provider, easAddress)
   return {
     readHead: () => provider.getBlockNumber(),
     readReceipt: (hash) => provider.getTransactionReceipt(hash),
-    isRevoked: async (uid) => (await eas.getAttestation(uid)).revocationTime > 0n,
+    isRevoked: async (uid) => (await readAttestation(uid)).revocationTime > 0n,
     readIndexedTimes: async (uids) => {
       const res = await fetch(easGraphqlUrl, {
         method: 'POST',

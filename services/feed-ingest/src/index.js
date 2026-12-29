@@ -73,8 +73,19 @@ function toPlainItem(item) {
   }
 }
 
+/** The feed as `reader` parses it, or a 422 when the body isn't one. */
+async function readFeed(reader, xml) {
+  try {
+    return await reader.parseString(xml)
+  } catch (cause) {
+    const err = new Error('Not a feed', { cause })
+    err.statusCode = 422
+    throw err
+  }
+}
+
 async function parseXmlToItems(xml) {
-  const feed = await parser.parseString(xml)
+  const feed = await readFeed(parser, xml)
   return (feed.items ?? []).map(toPlainItem)
 }
 
@@ -106,11 +117,12 @@ function creditedOn(item) {
 }
 
 /**
- * The site a feed says it belongs to, and every name its items credit, each once.
+ * The site a feed says it belongs to, every name its items credit, each once, and the names
+ * each item credits, in the feed's order.
  * An Atom `self` link is the feed's own address, so it is never the site.
  */
 export async function siteOfFeed(xml) {
-  const feed = await siteParser.parseString(xml)
+  const feed = await readFeed(siteParser, xml)
   let link = ''
   for (const candidate of feed.links ?? []) {
     const rel = candidate?.$?.rel
@@ -118,7 +130,8 @@ export async function siteOfFeed(xml) {
     link = textOf(candidate) || String(candidate?.$?.href ?? '').trim()
     if (link) break
   }
-  return { link: link || null, authors: [...new Set((feed.items ?? []).flatMap(creditedOn))] }
+  const credits = (feed.items ?? []).map(creditedOn)
+  return { link: link || null, authors: [...new Set(credits.flat())], credits }
 }
 
 /** The mappings applyMapping runs. Django applies the extract and file edges itself. */
@@ -309,7 +322,7 @@ export async function handle(req, res) {
 
     sendJson(res, 404, { error: 'Not found' })
   } catch (err) {
-    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
+    sendError(res, err)
   }
 }
 

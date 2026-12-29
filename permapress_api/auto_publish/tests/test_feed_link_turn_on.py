@@ -52,7 +52,7 @@ def _premium():
 
 @pytest.fixture(autouse=True)
 def baseline():
-    with mock.patch(f"{VIEWS}.feed_item_keys", return_value=["old"]) as read:
+    with mock.patch(f"{VIEWS}.feed_items", return_value=[{"guid": "old"}]) as read:
         yield read
 
 

@@ -48,6 +48,8 @@ urlpatterns = [
     path("", include("permapress_api.auto_publish.site_migration.api_urls")),
     # Short @ addresses for a Premium account's pages (permapress 0281)
     path("", include("permapress_api.handles.urls")),
+    # Upload passes, and the gateway proxy's charges (permapress 0354)
+    path("", include("permapress_api.uploads.urls")),
     # The page a notification's unsubscribe link opens (0223)
     path("notifications/", include("permapress_api.auto_publish.notifications_urls")),
     # Media files

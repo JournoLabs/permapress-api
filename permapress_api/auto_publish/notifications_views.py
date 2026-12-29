@@ -38,7 +38,7 @@ ABOUT: dict[str, str] = {
         "You won't get an email when a Re-publish finishes or stops for its key."
     ),
     NotificationPreference.Kind.FEED_LINK.value: (
-        "You won't get an email when new items are held because their site doesn't "
+        "You won't get an email when items are held because their site doesn't "
         "link to your PermaPress page. They still wait in the app."
     ),
 }

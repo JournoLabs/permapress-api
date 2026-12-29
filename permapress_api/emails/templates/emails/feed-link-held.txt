@@ -1,4 +1,4 @@
-{% autoescape off %}New items from {{ site }} are held
+{% autoescape off %}Items from {{ site }} are held
 
 {% for sentence in sentences %}{{ sentence }}
 {% endfor %}

@@ -143,6 +143,35 @@
   "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},
   "OPTIONS, no handler": {"200": "every token"}
 },
+"api/auto-publish/pipelines/<str:pipeline_id>/updates": {
+  "GET": {"404 {\"error\": \"Not found\"}": "every token"},
+  "HEAD": {"404": "every token"},
+  "POST, no handler": {"405 {\"detail\": \"Method \\\"POST\\\" not allowed.\"}": "every token"},
+  "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
+  "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
+  "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},
+  "OPTIONS, no handler": {"200": "every token"}
+},
+"api/auto-publish/pipelines/<str:pipeline_id>/updates/<str:update_id>/publish": {
+  "GET, no handler": {"405 {\"detail\": \"Method \\\"GET\\\" not allowed.\"}": "every token"},
+  "HEAD, no handler": {"405": "every token"},
+  "POST": {"404 {\"error\": \"Not found\"}": "every token"},
+  "POST, not JSON": {"404 {\"error\": \"Not found\"}": "every token"},
+  "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
+  "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
+  "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},
+  "OPTIONS, no handler": {"200": "every token"}
+},
+"api/auto-publish/pipelines/<str:pipeline_id>/updates/<str:update_id>/leave": {
+  "GET, no handler": {"405 {\"detail\": \"Method \\\"GET\\\" not allowed.\"}": "every token"},
+  "HEAD, no handler": {"405": "every token"},
+  "POST": {"404 {\"error\": \"Not found\"}": "every token"},
+  "POST, not JSON": {"404 {\"error\": \"Not found\"}": "every token"},
+  "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
+  "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
+  "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},
+  "OPTIONS, no handler": {"200": "every token"}
+},
 "api/auto-publish/pipelines/<str:pipeline_id>/release": {
   "GET, no handler": {"405 {\"detail\": \"Method \\\"GET\\\" not allowed.\"}": "every token"},
   "HEAD, no handler": {"405": "every token"},
@@ -184,7 +213,7 @@
   "OPTIONS, no handler": {"200": "every token"}
 },
 "api/auto-publish/pipelines/<str:pipeline_id>": {
-  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support, not staff; beta", "200 keys: checkCooldownSeconds, connectedAt, enabled, feedUrl, heldAuthorCount, id, lastError, lastPolledAt, link, mappingDocument, offReason, pollIntervalMinutes, publicationName, publicationSeedUid, publishWhen, republish, supportChangedAt, turnedOffAt, unassignedAuthor, unassignedAuthorName, unassignedAuthorRef": "owner; support", "403 {\"error\": \"support_access_off\"}": "support, access off"},
+  "GET": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support, not staff; beta", "200 keys: checkCooldownSeconds, connectedAt, enabled, feedUrl, heldAuthorCount, heldUpdateCount, id, lastError, lastPolledAt, link, mappingDocument, offReason, onItemChange, pollIntervalMinutes, publicationName, publicationSeedUid, publishWhen, republish, supportChangedAt, turnedOffAt, unassignedAuthor, unassignedAuthorName, unassignedAuthorRef, updatedCount": "owner; support", "403 {\"error\": \"support_access_off\"}": "support, access off"},
   "HEAD": {"401": "none; invalid; expired; support, not staff; beta", "200": "owner; support", "403": "support, access off"},
   "POST, no handler": {"405 {\"detail\": \"Method \\\"POST\\\" not allowed.\"}": "every token"},
   "PUT": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support, not staff; beta", "400 {\"error\": \"Missing feedUrl\"}": "owner; support", "403 {\"error\": \"support_access_off\"}": "support, access off"},
@@ -584,6 +613,25 @@
   "HEAD, no handler": {"405": "every token"},
   "POST": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; expired; support; support, access off; support, not staff; beta", "404 {\"detail\": \"Not found.\"}": "owner"},
   "POST, not JSON": {"401 {\"error\": \"Unauthorized\"}": "none", "401 {\"error\": \"Invalid token\"}": "invalid; support", "404 {\"detail\": \"Not found.\"}": "owner"},
+  "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
+  "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
+  "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},
+  "OPTIONS, no handler": {"200": "every token"}
+},
+"api/publish/passes": {
+  "GET, no handler": {"405 {\"detail\": \"Method \\\"GET\\\" not allowed.\"}": "every token"},
+  "HEAD, no handler": {"405": "every token"},
+  "POST": {"404 {\"detail\": \"Not found.\"}": "every token"},
+  "POST, not JSON": {"404 {\"detail\": \"Not found.\"}": "every token"},
+  "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
+  "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
+  "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},
+  "OPTIONS, no handler": {"200": "every token"}
+},
+"api/publish/allowance": {
+  "GET": {"404 {\"detail\": \"Not found.\"}": "every token"},
+  "HEAD": {"404": "every token"},
+  "POST, no handler": {"405 {\"detail\": \"Method \\\"POST\\\" not allowed.\"}": "every token"},
   "PUT, no handler": {"405 {\"detail\": \"Method \\\"PUT\\\" not allowed.\"}": "every token"},
   "PATCH, no handler": {"405 {\"detail\": \"Method \\\"PATCH\\\" not allowed.\"}": "every token"},
   "DELETE, no handler": {"405 {\"detail\": \"Method \\\"DELETE\\\" not allowed.\"}": "every token"},

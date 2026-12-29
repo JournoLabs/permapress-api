@@ -32,7 +32,7 @@ _ATTESTATION = (
 )
 _SCHEMA_RECORD = "(bytes32,address,bool,string)"
 _ZERO_UID = b"\x00" * 32
-_UID = re.compile(r"^0x[0-9a-fA-F]{64}$")
+_UID = re.compile(r"0x[0-9a-fA-F]{64}")
 
 
 def seed_schema_uid(definition: str) -> str:
@@ -114,7 +114,7 @@ def check_target(wallet: str, seed_uid: str) -> Target:
     publication or portfolio, and attested by the wallet itself or its managed account
     (Phase 0, checks 1-3). The legacy executor-module attester never counts.
     """
-    if not _UID.match(seed_uid):
+    if not _UID.fullmatch(seed_uid):
         raise TargetRefusedError(NOT_FOUND)
     seed_uid = seed_uid.lower()
     data = _selector("getAttestation(bytes32)") + bytes.fromhex(seed_uid[2:])

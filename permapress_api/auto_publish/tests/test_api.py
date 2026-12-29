@@ -48,7 +48,7 @@ MAPPING = {
 def empty_feed_at_turn_on():
     """Turn on reads the feed for its baseline (0149); tests that care override this."""
     with mock.patch(
-        "permapress_api.auto_publish.views.feed_item_keys",
+        "permapress_api.auto_publish.views.feed_items",
         return_value=[],
     ) as keys:
         yield keys
@@ -716,7 +716,10 @@ def test_pipeline_test_happy_path_no_seal(
         "reason",
         "field",
         "unmet",
+        "update",
     }
+    # Only for an item already published (0269).
+    assert body["update"] is None
     assert body["outcome"] == "publish"
     assert [body["reason"], body["field"], body["unmet"]] == [None, None, None]
     assert FeedItemRun.objects.filter(pipeline=pipeline).count() == 1
@@ -1699,7 +1702,7 @@ def test_turn_on_at_create_does_not_seal_existing_items(
     premium_wallet: str,
     empty_feed_at_turn_on: mock.Mock,
 ) -> None:
-    empty_feed_at_turn_on.return_value = ["urn:old:1", "urn:old:2"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:old:1"}, {"guid": "urn:old:2"}]
     created = _post_pipeline(api_client, premium_wallet, enabled=True).json()
     pipeline = FeedPipeline.objects.get(pk=created["id"])
     assert pipeline.baseline_item_keys == ["urn:old:1", "urn:old:2"]
@@ -1720,7 +1723,7 @@ def test_repeated_create_returns_one_pipeline(
     premium_wallet: str,
     empty_feed_at_turn_on: mock.Mock,
 ) -> None:
-    empty_feed_at_turn_on.return_value = ["urn:old:1"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:old:1"}]
     first = _post_pipeline(
         api_client,
         premium_wallet,
@@ -1732,7 +1735,7 @@ def test_repeated_create_returns_one_pipeline(
     # An item arrives before the repeat. Reading the feed again would baseline it,
     # and Auto-publish would never publish it (0149).
     empty_feed_at_turn_on.reset_mock()
-    empty_feed_at_turn_on.return_value = ["urn:new:1", "urn:old:1"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:new:1"}, {"guid": "urn:old:1"}]
     again = _post_pipeline(
         api_client,
         premium_wallet,
@@ -1757,7 +1760,7 @@ def test_repeat_during_the_first_baseline_read_returns_one_pipeline(
     premium_wallet: str,
     empty_feed_at_turn_on: mock.Mock,
 ) -> None:
-    def first_finishes_meanwhile(_url: str) -> list[str]:
+    def first_finishes_meanwhile(_url: str) -> list[dict[str, str]]:
         FeedPipeline.objects.create(
             publication_seed_uid=PUB_UID,
             wallet_address=premium_wallet,
@@ -1766,7 +1769,7 @@ def test_repeat_during_the_first_baseline_read_returns_one_pipeline(
             enabled=True,
             baseline_item_keys=["urn:old:1"],
         )
-        return ["urn:new:1", "urn:old:1"]
+        return [{"guid": "urn:new:1"}, {"guid": "urn:old:1"}]
 
     empty_feed_at_turn_on.side_effect = first_finishes_meanwhile
     res = _post_pipeline(api_client, premium_wallet, enabled=True, createKey="draft-1")
@@ -1850,12 +1853,16 @@ def test_items_that_arrive_while_paused_are_missed(
     premium_wallet: str,
     empty_feed_at_turn_on: mock.Mock,
 ) -> None:
-    empty_feed_at_turn_on.return_value = ["urn:old:1", "urn:old:2"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:old:1"}, {"guid": "urn:old:2"}]
     pipeline_id = _post_pipeline(api_client, premium_wallet, enabled=True).json()["id"]
     _put_pipeline(api_client, premium_wallet, pipeline_id, enabled=False)
 
     # NEW_ITEM is published to the feed while paused, then the author turns on.
-    empty_feed_at_turn_on.return_value = ["urn:new:1", "urn:old:1", "urn:old:2"]
+    empty_feed_at_turn_on.return_value = [
+        {"guid": "urn:new:1"},
+        {"guid": "urn:old:1"},
+        {"guid": "urn:old:2"},
+    ]
     res = _put_pipeline(api_client, premium_wallet, pipeline_id, enabled=True)
     assert res.status_code == status.HTTP_200_OK
 
@@ -1899,7 +1906,7 @@ def test_update_while_on_keeps_baseline_unless_feed_changes(
     premium_wallet: str,
     empty_feed_at_turn_on: mock.Mock,
 ) -> None:
-    empty_feed_at_turn_on.return_value = ["urn:old:1"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:old:1"}]
     pipeline_id = _post_pipeline(
         api_client,
         premium_wallet,
@@ -1911,7 +1918,7 @@ def test_update_while_on_keeps_baseline_unless_feed_changes(
     _put_pipeline(api_client, premium_wallet, pipeline_id, enabled=True)
     assert empty_feed_at_turn_on.call_count == 1
 
-    empty_feed_at_turn_on.return_value = ["urn:other:1"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:other:1"}]
     _put_pipeline(
         api_client,
         premium_wallet,
@@ -1937,7 +1944,7 @@ def test_baseline_ignores_when(
         "category": "Opinion",
         "content:encoded": "<p>Hi</p>",
     }
-    empty_feed_at_turn_on.return_value = ["urn:opinion:1"]
+    empty_feed_at_turn_on.return_value = [{"guid": "urn:opinion:1"}]
     pipeline_id = _post_pipeline(
         api_client,
         premium_wallet,

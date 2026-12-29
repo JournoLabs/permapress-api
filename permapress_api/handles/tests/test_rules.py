@@ -17,6 +17,7 @@ from permapress_api.handles.models import HandleReservation
         ("kax_line", rules.NOT_ALLOWED),
         ("kaxlíne", rules.NOT_ALLOWED),
         ("", rules.NOT_ALLOWED),
+        ("kax\n", rules.NOT_ALLOWED),
         ("-kax", rules.EDGE_HYPHEN),
         ("kax-", rules.EDGE_HYPHEN),
         ("kax--line", rules.DOUBLE_HYPHEN),

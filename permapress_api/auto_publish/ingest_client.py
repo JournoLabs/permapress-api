@@ -24,8 +24,41 @@ class FetchRefusedError(Exception):
         self.reason = reason
 
 
+NOT_A_FEED = "This address didn't return a feed we can read."
+
+
+class NotAFeedError(TypeError):
+    """The address answered with something that isn't a feed. Owners see its text."""
+
+    def __init__(self) -> None:
+        super().__init__(NOT_A_FEED)
+
+
 def _base_url() -> str:
     return str(settings.FEED_INGEST_URL).rstrip("/")
+
+
+MAPPING_FAILED = "PermaPress couldn't shape this item with the map. Try again."
+
+
+class MappingFailedError(Exception):
+    """feed-ingest failed to map an item. Owners see its text; the log, its cause."""
+
+    def __init__(self) -> None:
+        super().__init__(MAPPING_FAILED)
+
+
+def _mapping_call(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """POST a step of the map that reads nothing from the author's site, so any failure
+    is feed-ingest's own and raises ``MappingFailedError``."""
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            res = client.post(f"{_base_url()}{path}", json=payload)
+            res.raise_for_status()
+            body = res.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise MappingFailedError from exc
+    return body if isinstance(body, dict) else {}
 
 
 def apply_mapping(
@@ -34,34 +67,26 @@ def apply_mapping(
     mapping_document: dict[str, Any],
     targets: list[dict[str, str]],
 ) -> dict[str, Any]:
-    url = f"{_base_url()}/apply"
     payload = {
         "rawItem": raw_item,
         "mappingDocument": mapping_document,
         "targets": targets,
     }
-    with httpx.Client(timeout=30.0) as client:
-        res = client.post(url, json=payload)
-        res.raise_for_status()
-        body = res.json()
+    body = _mapping_call("/apply", payload)
     bag = body.get("propertyBag")
     if not isinstance(bag, dict):
         msg = "feed-ingest /apply returned no propertyBag"
-        raise TypeError(msg)
+        raise MappingFailedError from TypeError(msg)
     return bag
 
 
 def assemble_archive(*, head: dict[str, Any], body: str) -> str:
     """The archive document for an assembled html, written by the SPA's code (0177)."""
-    url = f"{_base_url()}/archive"
-    with httpx.Client(timeout=30.0) as client:
-        res = client.post(url, json={"head": head, "body": body})
-        res.raise_for_status()
-        payload = res.json()
+    payload = _mapping_call("/archive", {"head": head, "body": body})
     html = payload.get("html")
     if not isinstance(html, str):
         msg = "feed-ingest /archive returned no html"
-        raise TypeError(msg)
+        raise MappingFailedError from TypeError(msg)
     return html
 
 
@@ -158,6 +183,8 @@ class ParsedFeed:
     link: str
     # Every name the items credit, each once.
     authors: list[str]
+    # The names each item credits, or None from a feed-ingest that doesn't say.
+    names_by_item: list[list[str]] | None = None
 
 
 def parse_feed_xml(
@@ -176,26 +203,43 @@ def parse_feed(xml: str, *, timeout: float | None = None) -> ParsedFeed:
         # Never a feed that names nobody: that would let a link in any post count.
         msg = "feed-ingest /parse returned no site"
         raise TypeError(msg)
+    by_item = site.get("credits")
     return ParsedFeed(
         items=_items(body),
         link=str(site.get("link") or ""),
         authors=[str(name) for name in site.get("authors") or []],
+        names_by_item=(
+            [[str(name) for name in names] for names in by_item]
+            if isinstance(by_item, list)
+            else None
+        ),
     )
 
 
 def _parse(payload: dict[str, Any], timeout: float | None) -> dict[str, Any]:
+    """/parse's answer. A body that isn't a feed (422) or is empty (400) raises
+    ``NotAFeedError``. Any other bad status is feed-ingest's own failure, so it names
+    neither its address nor a status the feed's site never gave."""
     with httpx.Client(timeout=_at_most(30.0, timeout)) as client:
         res = client.post(f"{_base_url()}/parse", json=payload)
+    if res.status_code in (
+        httpx.codes.BAD_REQUEST,
+        httpx.codes.UNPROCESSABLE_ENTITY,
+    ):
+        raise NotAFeedError
+    try:
         res.raise_for_status()
-        body = res.json()
+    except httpx.HTTPStatusError as exc:
+        msg = "PermaPress couldn't read the feed just now."
+        raise httpx.TransportError(msg) from exc
+    body = res.json()
     return body if isinstance(body, dict) else {}
 
 
 def _items(body: dict[str, Any]) -> list[dict[str, Any]]:
     items = body.get("items")
     if not isinstance(items, list):
-        msg = "feed-ingest /parse returned no items"
-        raise TypeError(msg)
+        raise NotAFeedError
     return [item for item in items if isinstance(item, dict)]
 
 

@@ -7,10 +7,10 @@ RUN apt-get update \
   && apt-get install --no-install-recommends -y python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 
-COPY services/seed-gateway-proxy/package.json ./
+COPY services/seed-gateway-proxy/package.json services/seed-gateway-proxy/package-lock.json ./
 # Local Seed SDK tarballs from `just seed-sdk-link`; empty unless linked.
 COPY services/seed-gateway-proxy/vendor ./vendor
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
 COPY services/seed-gateway-proxy/src ./src
 

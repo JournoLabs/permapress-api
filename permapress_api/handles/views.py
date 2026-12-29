@@ -32,6 +32,9 @@ from permapress_api.handles.purchase import error
 from permapress_api.handles.purchase import free_handle
 from permapress_api.handles.purchase import handles_off_for
 from permapress_api.handles.purchase import purchase_available
+from permapress_api.throttles import AddressThrottle
+from permapress_api.throttles import LimitedAPIView
+from permapress_api.throttles import WalletThrottle
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -112,9 +115,14 @@ def _used(wallet: str) -> int:
     return _wallet_handles(wallet).filter(kind="included").count()
 
 
-def _owned(wallet: str, raw: str) -> Handle:
+def _owned(wallet: str, raw: str, *, lock: bool = False) -> Handle:
+    """The wallet's handle, or 404. ``lock`` holds the row until the transaction ends,
+    so what the caller decides on stays true while it writes."""
+    rows = _wallet_handles(wallet)
+    if lock:
+        rows = rows.select_for_update()
     try:
-        return _wallet_handles(wallet).get(handle=rules.normalize(raw))
+        return rows.get(handle=rules.normalize(raw))
     except Handle.DoesNotExist as e:
         raise Http404 from e
 
@@ -127,7 +135,19 @@ def _purchase_required() -> Response:
     )
 
 
-class HandleCheckView(HandlesView):
+class HandleCheckWalletThrottle(WalletThrottle):
+    scope = "handle_check"
+    rate_setting = "HANDLE_CHECK_THROTTLE_RATE"
+
+
+class HandleCheckIPThrottle(AddressThrottle):
+    scope = "handle_check_ip"
+    rate_setting = "HANDLE_CHECK_IP_THROTTLE_RATE"
+
+
+class HandleCheckView(LimitedAPIView, HandlesView):
+    throttle_classes = [HandleCheckWalletThrottle, HandleCheckIPThrottle]
+
     def get(self, request: Request) -> Response:
         raw = request.query_params.get("handle")
         if raw is None:
@@ -193,6 +213,64 @@ def _went_away(wallet: str, row: Handle) -> bool:
     return False
 
 
+def _point(
+    wallet: str,
+    handle: str,
+    target: chain.Target,
+    gone_uid: str | None,
+) -> Response:
+    """
+    Point the handle at ``target``. PATCH's chain reads hold no lock, so a retire or a
+    repeat of the request may have landed since: decide again on the locked row. Leaving
+    ``gone_uid``, the page the chain showed had gone away, is free.
+    """
+    with transaction.atomic():
+        row = _owned(wallet, handle, lock=True)
+        if row.retired_at:
+            return error("retired", RETIRED, status.HTTP_409_CONFLICT)
+        if target.seed_uid == row.seed_uid:
+            return Response(_row_json(row))
+        free = row.seed_uid == gone_uid
+        now = timezone.now()
+        last = (
+            HandleChange.objects.filter(handle=row, counted=True)
+            .order_by("-changed_at")
+            .first()
+        )
+        undo = (
+            last is not None
+            and (now - last.changed_at).total_seconds() <= rules.UNDO_SECONDS
+            and last.from_seed_uid == target.seed_uid
+        )
+        if undo:
+            assert last is not None
+            last.counted = False
+            last.save(update_fields=["counted"])
+        else:
+            left, next_on = _changes(row, now)
+            if not left and not free:
+                return Response(
+                    {
+                        "error": "no_changes_left",
+                        "reason": NO_CHANGES_LEFT,
+                        "nextChangeOn": next_on,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            HandleChange.objects.create(
+                handle=row,
+                changed_at=now,
+                from_seed_uid=row.seed_uid,
+                to_seed_uid=target.seed_uid,
+                counted=not free,
+            )
+        row.seed_uid = target.seed_uid
+        row.schema = target.schema
+        row.pointed_at = now
+        row.save(update_fields=["seed_uid", "schema", "pointed_at"])
+    return Response(_row_json(row))
+
+
 class HandleDetailView(HandlesView):
     def patch(self, request: Request, handle: str) -> Response:
         """
@@ -222,46 +300,8 @@ class HandleDetailView(HandlesView):
                 CHAIN_UNAVAILABLE,
                 status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        now = timezone.now()
-        with transaction.atomic():
-            row = Handle.objects.select_for_update().get(pk=row.pk)
-            last = (
-                HandleChange.objects.filter(handle=row, counted=True)
-                .order_by("-changed_at")
-                .first()
-            )
-            undo = (
-                last is not None
-                and (now - last.changed_at).total_seconds() <= rules.UNDO_SECONDS
-                and last.from_seed_uid == target.seed_uid
-            )
-            if undo:
-                assert last is not None
-                last.counted = False
-                last.save(update_fields=["counted"])
-            else:
-                left, next_on = _changes(row, now)
-                if not left and not went_away:
-                    return Response(
-                        {
-                            "error": "no_changes_left",
-                            "reason": NO_CHANGES_LEFT,
-                            "nextChangeOn": next_on,
-                        },
-                        status=status.HTTP_409_CONFLICT,
-                    )
-                HandleChange.objects.create(
-                    handle=row,
-                    changed_at=now,
-                    from_seed_uid=row.seed_uid,
-                    to_seed_uid=target.seed_uid,
-                    counted=not went_away,
-                )
-            row.seed_uid = target.seed_uid
-            row.schema = target.schema
-            row.pointed_at = now
-            row.save(update_fields=["seed_uid", "schema", "pointed_at"])
-        return Response(_row_json(row))
+        gone_uid = row.seed_uid if went_away else None
+        return _point(wallet, handle, target, gone_uid)
 
     def delete(self, request: Request, handle: str) -> Response:
         """
@@ -269,15 +309,16 @@ class HandleDetailView(HandlesView):
         handle row is deleted. A bought claim has no Undo: Checkout was its confirm.
         """
         wallet = self.wallet
-        row = _owned(wallet, handle)
-        if row.retired_at:
-            return error("retired", RETIRED, status.HTTP_409_CONFLICT)
-        if row.kind == "bought":
-            return error("bought", BOUGHT_NO_UNDO, status.HTTP_409_CONFLICT)
-        age = (timezone.now() - row.claimed_at).total_seconds()
-        if age > rules.UNDO_SECONDS:
-            return error("undo_expired", UNDO_EXPIRED, status.HTTP_409_CONFLICT)
-        row.delete()
+        with transaction.atomic():
+            row = _owned(wallet, handle, lock=True)
+            if row.retired_at:
+                return error("retired", RETIRED, status.HTTP_409_CONFLICT)
+            if row.kind == "bought":
+                return error("bought", BOUGHT_NO_UNDO, status.HTTP_409_CONFLICT)
+            age = (timezone.now() - row.claimed_at).total_seconds()
+            if age > rules.UNDO_SECONDS:
+                return error("undo_expired", UNDO_EXPIRED, status.HTTP_409_CONFLICT)
+            row.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -290,11 +331,12 @@ class HandleRetireView(HandlesView):
 
     def post(self, request: Request, handle: str) -> Response:
         wallet = self.wallet
-        row = _owned(wallet, handle)
-        if row.retired_at:
-            return error("retired", RETIRED, status.HTTP_409_CONFLICT)
-        row.retired_at = timezone.now()
-        row.save(update_fields=["retired_at"])
+        with transaction.atomic():
+            row = _owned(wallet, handle, lock=True)
+            if row.retired_at:
+                return error("retired", RETIRED, status.HTTP_409_CONFLICT)
+            row.retired_at = timezone.now()
+            row.save(update_fields=["retired_at"])
         return Response(_row_json(row))
 
 

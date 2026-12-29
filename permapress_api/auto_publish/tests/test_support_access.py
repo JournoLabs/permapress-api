@@ -63,7 +63,7 @@ CHANGED_MAPPING = {
 def readable_feed():
     """Turn on reads the feed for its baseline (0149)."""
     with mock.patch(
-        "permapress_api.auto_publish.views.feed_item_keys",
+        "permapress_api.auto_publish.views.feed_items",
         return_value=[],
     ):
         yield

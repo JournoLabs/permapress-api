@@ -2,6 +2,7 @@
  * `/fetch-feed`: an owner's RSS or Atom feed, for preview, polling, Turn on and Run test.
  * Reads it through the public-only connector in ssrf.js, each redirect hop included.
  */
+import { decodeBody } from './decodeBody.js'
 import { fetchUpstream, withTimeout } from './fetchPage.js'
 import { discardBody, readBodyLimited } from './ssrf.js'
 
@@ -11,16 +12,6 @@ const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml,
 const TIMEOUT_MS = 25_000
 /** Larger than a page's 5 MB: a feed can carry every post's full text. */
 const MAX_BYTES = 20 * 1024 * 1024
-
-/** The charset the response names, or UTF-8 when it names none or one we don't know. */
-function decoderFor(contentType) {
-  const charset = /;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(contentType ?? '')?.[1]
-  try {
-    return new TextDecoder(charset ?? 'utf-8')
-  } catch {
-    return new TextDecoder('utf-8')
-  }
-}
 
 /**
  * Throws a 400 for a refused URL, 413 past `maxBytes`, 504 past `timeoutMs`, and a 502 with
@@ -45,6 +36,6 @@ export async function fetchFeed(url, opts = {}) {
       throw err
     }
     const buf = await readBodyLimited(res, opts.maxBytes ?? MAX_BYTES, 'Feed exceeds size limit')
-    return { xml: decoderFor(res.headers.get('content-type')).decode(buf), finalUrl }
+    return { xml: decodeBody(buf, res.headers.get('content-type')), finalUrl }
   })
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Self
 
 from django.conf import settings
 from django.db import models
@@ -62,6 +63,14 @@ class FeedPipeline(models.Model):
     unassigned_author = models.CharField(max_length=16, default="hold")
     unassigned_author_ref = models.CharField(max_length=128, blank=True, default="")
     unassigned_author_name = models.CharField(max_length=256, blank=True, default="")
+    # When an item Auto-publish published changes in the feed (0269): publish an
+    # update once it settles, wait in Needs you, or leave the post as it is. New
+    # pipelines publish; the migration put every pipeline made before it on ask.
+    on_item_change = models.CharField(
+        max_length=16,
+        db_default="ask",
+        default="publish",
+    )
 
     objects = ChainScopedQuerySet.as_manager()
 
@@ -103,7 +112,8 @@ class FeedLink(models.Model):
     # The site the feed says it belongs to, as a Re-publish scope. Blank until the feed
     # is read. When it changes, nothing found on the old one counts.
     site = models.URLField(max_length=2048, blank=True, default="")
-    # The author's own page on that site, when the feed's address sits under one.
+    # The author's own page on that site, when the feed's address sits under one. Blank
+    # when the feed names several people and none of them on every item.
     own_page = models.URLField(max_length=2048, blank=True, default="")
     # The feed's items name two authors or more, so a link in a post doesn't count.
     names_many = models.BooleanField(default=False)
@@ -168,6 +178,16 @@ class FeedItemRun(models.Model):
         SEALED = "sealed", "Sealed"
         TESTED = "Tested", "Tested"
 
+    # On its way to being published: found, being mapped, queued or publishing.
+    IN_FLIGHT = frozenset(
+        {
+            Status.DETECTED,
+            Status.MAPPED,
+            Status.AWAITING_SIGNER,
+            Status.PUBLISHING,
+        },
+    )
+
     class AnchorStatus(models.TextChoices):
         NONE = "", "Not anchored"
         PENDING = "pending", "Pending"
@@ -219,6 +239,14 @@ class FeedItemRun(models.Model):
     # Something landed under the key that Django can't settle alone (several Posts,
     # or none). Try again is refused until a person checks the chain and edits the run.
     needs_check = models.BooleanField(default=False)
+    # The feed item a change is read against (0269): the one the last Publish used, or
+    # the feed's at the last Turn on. Both sides are read through the current map, so a
+    # map edit alone changes nothing. Null on runs sealed before 0269: raw_item is.
+    source_item = models.JSONField(blank=True, null=True)
+    # The post's current property attestation uids, as feed-publish read them after
+    # the last Publish: {propertyName: uid}. A head that differs at the next update
+    # means the post changed in PermaPress. Null when not known.
+    head = models.JSONField(blank=True, null=True)
     # The preserved copy of the sealed Publish (permapress 0264), made by feed-publish
     # /anchor apart from the publish (anchors.py). Blank for runs sealed before it
     # shipped or with the preserved-copy flag off. Never changes `status`.
@@ -269,6 +297,122 @@ class FeedItemRun(models.Model):
     def nonce_key(self) -> str:
         """The host nonce key every publish of this try is sent under."""
         return f"run:{self.pk}:{self.publish_try}"
+
+
+class FeedItemUpdate(models.Model):
+    """
+    A change in the feed to an item a run published (0269). The run keeps its one
+    row per item; each change gets its own: the source it read, when it settled,
+    and what became of it. At most one is open per run at a time.
+    """
+
+    class Status(models.TextChoices):
+        # Changing, or waiting out the settle window.
+        SETTLING = "settling", "Settling"
+        # Settled, and waiting for its feed's site to be read for the link back (0345).
+        CHECKING = "checking", "Checking the site"
+        # Waiting in Needs you; `hold_reason` says why.
+        HELD = "held", "Held"
+        AWAITING_SIGNER = "awaiting_signer", "Queued"
+        PUBLISHING = "publishing", "Publishing"
+        SEALED = "sealed", "Sealed"
+        FAILED = "failed", "Failed"
+        # The owner chose Leave it.
+        LEFT = "left", "Left"
+        # Nothing to publish: the feed went back, or the post can't take an update.
+        SKIPPED = "skipped", "Skipped"
+
+    class Hold(models.TextChoices):
+        ASK = "ask", "Ask me"
+        SHRANK = "shrank", "Body shrank by more than half"
+        MANY = "many", "Many items changed in one poll"
+        OWNER_EDITED = "owner_edited", "Changed in PermaPress"
+        # Published before heads were recorded: an edit can't be ruled out.
+        HEAD_UNKNOWN = "head_unknown", "Can't tell whether it changed in PermaPress"
+        MISSING = "missing", "A required field is empty"
+        # The feed's site doesn't link back, or can't be read (0345): see `error`.
+        LINK = "link", "The site doesn't link back"
+
+    run = models.ForeignKey(
+        FeedItemRun,
+        on_delete=models.CASCADE,
+        related_name="updates",
+    )
+    status = models.CharField(
+        max_length=32,
+        choices=Status.choices,
+        default=Status.SETTLING,
+    )
+    hold_reason = models.CharField(
+        max_length=16,
+        choices=Hold.choices,
+        blank=True,
+        default="",
+    )
+    # The feed item as this change last read it.
+    raw_item = models.JSONField(default=dict)
+    # The mapped fields that differ from the run's source item, as last read.
+    changed_fields = models.JSONField(default=list)
+    # The full bag mapped at settle; feed-publish gets only the changed properties.
+    property_bag = models.JSONField(blank=True, null=True)
+    patch = models.JSONField(blank=True, null=True)
+    # The poll that put more than five items on hold together, so the page says it once.
+    many_at = models.DateTimeField(blank=True, null=True)
+    error = models.TextField(blank=True, default="")
+    first_seen_at = models.DateTimeField(default=timezone.now)
+    # The settle clock: the last poll that saw the source change.
+    changed_at = models.DateTimeField(default=timezone.now)
+    settled_at = models.DateTimeField(blank=True, null=True)
+    queued_at = models.DateTimeField(blank=True, null=True)
+    publishing_at = models.DateTimeField(blank=True, null=True)
+    sealed_at = models.DateTimeField(blank=True, null=True)
+    # The owner chose Publish update over an edit made in PermaPress: no head check.
+    override_head = models.BooleanField(default=False)
+    # The owner or support pressed Publish update or Try again on this change, so the
+    # feed's setting no longer decides whether it goes.
+    released = models.BooleanField(default=False)
+    # As on FeedItemRun: every try goes out under one EntryPoint nonce key.
+    publish_try = models.PositiveIntegerField(default=1)
+    nonce_from_block = models.PositiveBigIntegerField(blank=True, null=True)
+    nonce_sender = models.CharField(max_length=42, blank=True, default="")
+    needs_check = models.BooleanField(default=False)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    OPEN_STATUSES = (
+        Status.SETTLING,
+        Status.CHECKING,
+        Status.HELD,
+        Status.AWAITING_SIGNER,
+        Status.PUBLISHING,
+    )
+
+    class Meta:
+        verbose_name = "feed item update"
+        verbose_name_plural = "feed item updates"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run"],
+                condition=models.Q(
+                    status__in=[
+                        "settling",
+                        "checking",
+                        "held",
+                        "awaiting_signer",
+                        "publishing",
+                    ],
+                ),
+                name="auto_publish_feeditemupdate_one_open_per_run",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.run_id} update {self.pk} ({self.status})"
+
+    @property
+    def nonce_key(self) -> str:
+        """Its own namespace: a run's key and an update's never collide."""
+        return f"update:{self.pk}:{self.publish_try}"
 
 
 class PublishTurn(models.Model):
@@ -681,6 +825,12 @@ def default_selection() -> dict:
     return {"mode": "all"}
 
 
+class MigrationQuerySet(ChainScopedQuerySet):
+    def unfinished(self) -> Self:
+        """Re-publishes that still hold their site and need their pipeline."""
+        return self.exclude(status__in=Migration.FINISHED)
+
+
 class Migration(models.Model):
     """
     A Re-publish: an author's back catalogue on a site they publish on today, read
@@ -698,6 +848,9 @@ class Migration(models.Model):
         DONE = "done", "Done"
         CANCELLED = "cancelled", "Cancelled"
         FAILED = "failed", "Failed"
+
+    # In these states it no longer holds its site or needs its pipeline.
+    FINISHED = frozenset({Status.DONE, Status.CANCELLED, Status.FAILED})
 
     class PausedReason(models.TextChoices):
         AUTHOR = "author", "The author"
@@ -784,7 +937,7 @@ class Migration(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
 
-    objects = ChainScopedQuerySet.as_manager()
+    objects = MigrationQuerySet.as_manager()
 
     class Meta:
         verbose_name = "Re-publish"

@@ -39,6 +39,8 @@ services:
       FEED_PUBLISH_URL: "http://feed-publish:1987"
       # The fixture sites, as feed-ingest has them: migration_dry_run reads only these.
       FEED_INGEST_ALLOW_HOSTS: "fixtures.local.permapress.xyz,ghost.fixtures.local.permapress.xyz,substack.fixtures.local.permapress.xyz,wordpress.fixtures.local.permapress.xyz,plain.fixtures.local.permapress.xyz"
+      # The gateway proxy's, below.
+      UPLOAD_METER_SECRET: "dev-upload-meter-secret-change-me"
       # Public roots + mkcert root (scripts/ensure_local_ssl.sh), so httpx can fetch
       # *.local.permapress.xyz — e.g. the feed fixture — over HTTPS.
       SSL_CERT_FILE: "/app/.local-ssl/ca-bundle.pem"
@@ -242,6 +244,11 @@ services:
       SEED_GATEWAY_PROXY_PORT: "1985"
       SEED_GATEWAY_STORE_PATH: "/var/lib/seed-gateway"
       SEED_GATEWAY_LOCAL_UPSTREAM: "${SEED_GATEWAY_LOCAL_UPSTREAM:-}"
+      # Uploads on 1985 are charged through Django; 1995 is for our own containers (index.js).
+      SEED_GATEWAY_INTERNAL_PORT: "1995"
+      UPLOAD_METER_URL: "http://django:8000/internal/uploads"
+      UPLOAD_METER_HOST: "api.local.permapress.xyz"
+      UPLOAD_METER_SECRET: "dev-upload-meter-secret-change-me"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -249,6 +256,7 @@ services:
       - permapress_api_local_seed_gateway_store:/var/lib/seed-gateway
     expose:
       - "1985"
+      - "1995"
     networks:
       - permapress_local
     labels:
@@ -257,6 +265,15 @@ services:
       - "traefik.http.routers.seed-gateway.rule=Host(`api.local.permapress.xyz`) && PathPrefix(`/api/seed-gateway`)"
       - "traefik.http.routers.seed-gateway.priority=100"
       - "traefik.http.services.seed-gateway.loadbalancer.server.port=1985"
+      # Per connecting address, the visitor's here: the app calls this host itself. Not for the
+      # django router, whose callers are mostly Vercel.
+      - "traefik.http.routers.seed-gateway.middlewares=seed-gateway-rate,seed-gateway-inflight"
+      - "traefik.http.middlewares.seed-gateway-rate.ratelimit.average=20"
+      - "traefik.http.middlewares.seed-gateway-rate.ratelimit.period=1s"
+      - "traefik.http.middlewares.seed-gateway-rate.ratelimit.burst=100"
+      - "traefik.http.middlewares.seed-gateway-inflight.inflightreq.amount=100"
+      # Unset, inflightreq counts by host, and everyone would share the 100.
+      - "traefik.http.middlewares.seed-gateway-inflight.inflightreq.sourcecriterion.ipstrategy.depth=0"
 
   # Internal only — Django/Celery call http://feed-ingest:1986 (no Traefik)
   feed-ingest:
@@ -299,8 +316,9 @@ services:
     environment:
       FEED_PUBLISH_HOST: "0.0.0.0"
       FEED_PUBLISH_PORT: "1987"
-      # Uploads and Arweave reads go through our gateway proxy, as the app's do.
-      SEED_GATEWAY_PROXY_URL: "http://seed-gateway-proxy:1985/api/seed-gateway"
+      # Uploads and Arweave reads go through our gateway proxy, on the port that charges nothing:
+      # Auto-publish has no pass, and publishes only for Premium.
+      SEED_GATEWAY_PROXY_URL: "http://seed-gateway-proxy:1995/api/seed-gateway"
       # The Seed database, one subdirectory per chain (the twin's is apart from OP Sepolia's).
       FEED_PUBLISH_FILES_DIR: "/var/lib/feed-publish"
     volumes:

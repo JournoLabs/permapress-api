@@ -11,6 +11,9 @@ the site once for every item waiting and sends each on. So a slow site holds up 
 its own feed, and a run whose worker dies is mapped again by the sweep, which asks
 again. The sweep also paces the retries of a site that can't be read: its items wait in
 ``detected`` for an hour before they are Held (permapress 0347).
+
+A changed item (permapress 0269) follows the same ``verdict``. Its update waits in
+``checking``, and ``item_updates.admit_update`` does what ``admit`` does for a run.
 """
 
 from __future__ import annotations
@@ -18,7 +21,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from dataclasses import dataclass
 from datetime import timedelta
+from enum import Enum
 from typing import TYPE_CHECKING
 from typing import Any
 from urllib.parse import urljoin
@@ -31,6 +36,7 @@ from django.utils import timezone
 from permapress_api.auto_publish import ingest_client
 from permapress_api.auto_publish.authors import author_key
 from permapress_api.auto_publish.models import FeedItemRun
+from permapress_api.auto_publish.models import FeedItemUpdate
 from permapress_api.auto_publish.models import FeedLink
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import current_chain_id
@@ -133,6 +139,16 @@ def own_page_of(feed_url: str, site: str) -> str:
     return page if below else ""
 
 
+def one_author_on_every_item(names_by_item: list[list[str]] | None) -> bool:
+    """Whether some name is on every item: Ana's own feed, guests or not. A feed of
+    several writers' posts has none."""
+    if not names_by_item:
+        return False
+    return bool(
+        set.intersection(*({author_key(n) for n in names} for names in names_by_item)),
+    )
+
+
 def label(link: FeedLink) -> str:
     """The site as the owner reads it: host and path."""
     try:
@@ -233,8 +249,15 @@ def read_feed(link: FeedLink, fetcher: Fetcher) -> ParsedFeed:
     # on Bob's feed can serve Ana's posts, and an address under Bob's page can redirect
     # to everyone's.
     queried = urlsplit(url).query or urlsplit(final_url).query
-    link.own_page = "" if queried else own_page_of(final_url, site)
     link.names_many = len({author_key(name) for name in feed.authors}) > 1
+    # A page above several writers' posts, such as a blog's index, is nobody's own
+    # (permapress 0351).
+    shared = link.names_many and not one_author_on_every_item(feed.names_by_item)
+    before = link.own_page
+    link.own_page = "" if queried or shared else own_page_of(final_url, site)
+    if before and link.own_page != before and link.found_on == before:
+        # Or the check would go on finding the link where it no longer counts.
+        link.found_on = ""
     return feed
 
 
@@ -391,46 +414,76 @@ def hold_sentence(link: FeedLink, now: datetime) -> str:
     return f"Couldn't read {label(link)} to check its link."
 
 
-def _try_later(run: FeedItemRun, claim: Claim, link: FeedLink, now: datetime) -> bool:
-    """Leave the run to the sweep, which has the site read again, while the outage is
-    under an hour old. False when it is time to hold."""
-    if link.state != State.FAILED or link.unread_since is None:
-        return False
-    if link.unread_since <= now - RETRY_UNREAD_FOR:
-        return False
-    claim.write(
-        run,
-        status=FeedItemRun.Status.DETECTED,
-        queued_at=now,
-        error=f"Couldn't read {label(link)} to check its link. Trying again.",
+class Answer(Enum):
+    PUBLISH = "publish"
+    # Wait for the site to be read: ``ask_for_check``.
+    CHECK = "check"
+    # Leave it to the sweep, which has a site that can't be read read again.
+    LATER = "later"
+    HOLD = "hold"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    answer: Answer
+    link: FeedLink | None = None
+    # What the item says while it waits for a later read, or once it is Held.
+    sentence: str = ""
+
+
+def verdict(pipeline: FeedPipeline, now: datetime, *, checked: bool) -> Verdict:
+    """What the feed's link says about an item about to publish, new or changed. Reads
+    only the row. ``checked``: a check has finished since the item began to wait."""
+    if not gated(pipeline, now):
+        return Verdict(Answer.PUBLISH)
+    link = link_for_pipeline(pipeline)
+    if not needs_check(link, now):
+        return Verdict(Answer.PUBLISH, link)
+    if not checked or link.checked_at is None:
+        return Verdict(Answer.CHECK, link)
+    sentence = hold_sentence(link, now)
+    if not sentence:
+        return Verdict(Answer.PUBLISH, link)
+    if _still_trying(link, now):
+        return Verdict(Answer.LATER, link, f"{sentence} Trying again.")
+    return Verdict(Answer.HOLD, link, sentence)
+
+
+def _still_trying(link: FeedLink, now: datetime) -> bool:
+    """Whether the site can't be read and the outage is under an hour old."""
+    return (
+        link.state == State.FAILED
+        and link.unread_since is not None
+        and link.unread_since > now - RETRY_UNREAD_FOR
     )
-    return True
 
 
 def admit(run: FeedItemRun, claim: Claim, *, checked: bool) -> bool:
     """Whether the run may be mapped and published now. If not, it waits for a check or
     is Held. ``checked``: a check has finished since the run began to wait."""
     now = timezone.now()
-    pipeline = run.pipeline
-    if not gated(pipeline, now):
+    said = verdict(run.pipeline, now, checked=checked)
+    if said.answer is Answer.PUBLISH:
         return True
-    link = link_for_pipeline(pipeline)
-    if not needs_check(link, now):
-        return True
-    if not checked or link.checked_at is None:
-        wait_for_check(run, claim, link)
+    assert said.link is not None
+    if said.answer is Answer.HOLD:
+        if claim.write(run, status=FeedItemRun.Status.HELD, error=said.sentence):
+            email_first_hold(said.link, run.pipeline, now)
         return False
-    sentence = hold_sentence(link, now)
-    if not sentence:
-        return True
-    if _try_later(run, claim, link, now):
-        return False
-    if claim.write(run, status=FeedItemRun.Status.HELD, error=sentence):
-        _email_first_hold(link, pipeline, now)
+    waiting: dict[str, Any] = {
+        "status": FeedItemRun.Status.DETECTED,
+        "queued_at": timezone.now(),
+    }
+    if said.sentence:
+        waiting["error"] = said.sentence
+    # The check is asked for after the write: one that starts from here on finds this
+    # run.
+    if claim.write(run, **waiting) and said.answer is Answer.CHECK:
+        ask_for_check(said.link)
     return False
 
 
-def _email_first_hold(link: FeedLink, pipeline: FeedPipeline, now: datetime) -> None:
+def email_first_hold(link: FeedLink, pipeline: FeedPipeline, now: datetime) -> None:
     """One email from the first hold until the next pass, whoever holds the rest."""
     from permapress_api.auto_publish.tasks import send_feed_link_held_email  # noqa: PLC0415
 
@@ -447,33 +500,45 @@ def _lock_key(link_id: int) -> str:
     return f"feed-link:checking:{link_id}"
 
 
-def wait_for_check(run: FeedItemRun, claim: Claim, link: FeedLink) -> None:
+def ask_for_check(link: FeedLink) -> None:
+    """Queue a check for whatever waits on this link, unless one is queued already."""
     from permapress_api.auto_publish.tasks import check_feed_link  # noqa: PLC0415
 
-    waiting = claim.write(
-        run,
-        status=FeedItemRun.Status.DETECTED,
-        queued_at=timezone.now(),
-    )
-    # After the write: a check that starts from here on finds this run.
-    if waiting and cache.add(_queued_key(link.pk), 1, timeout=QUEUED_S):
+    if cache.add(_queued_key(link.pk), 1, timeout=QUEUED_S):
         check_feed_link.delay(link.pk)
 
 
-def _waiting(link: FeedLink, now: datetime) -> QuerySet[FeedItemRun]:
-    """The runs a check of this link sends on. One of a feed still in its 30 days isn't
+def _pipelines_waiting_on(link: FeedLink, now: datetime) -> QuerySet[FeedPipeline]:
+    """The pipelines a check of this link speaks for. One still in its 30 days isn't
     waiting for anything."""
-    pipelines = FeedPipeline.objects.on_this_chain().filter(
+    return FeedPipeline.objects.on_this_chain().filter(
         wallet_address=link.wallet_address,
         publication_seed_uid__iexact=link.publication_seed_uid,
         feed_url=link.feed_url,
         link_required_from__lte=now,
     )
+
+
+def _waiting(link: FeedLink, now: datetime) -> QuerySet[FeedItemRun]:
+    """The runs a check of this link sends on."""
     return FeedItemRun.objects.filter(
-        pipeline__in=pipelines,
+        pipeline__in=_pipelines_waiting_on(link, now),
         migration__isnull=True,
         status=FeedItemRun.Status.DETECTED,
     ).order_by("created_at", "pk")
+
+
+def _waiting_updates(link: FeedLink, now: datetime) -> QuerySet[FeedItemUpdate]:
+    """The changed items a check of this link sends on. A Re-publish's post counts: its
+    change came from the feed."""
+    return FeedItemUpdate.objects.filter(
+        run__pipeline__in=_pipelines_waiting_on(link, now),
+        status=FeedItemUpdate.Status.CHECKING,
+    ).order_by("created_at", "pk")
+
+
+def _anything_waits(link: FeedLink, now: datetime) -> bool:
+    return _waiting(link, now).exists() or _waiting_updates(link, now).exists()
 
 
 def run_check(link_id: int, *, asked: bool = False) -> bool:
@@ -482,6 +547,7 @@ def run_check(link_id: int, *, asked: bool = False) -> bool:
 
     False when another check holds the lock: that one sends on whatever this one was
     queued for, unless its worker died, so the task looks again later."""
+    from permapress_api.auto_publish.tasks import admit_feed_item_update  # noqa: PLC0415
     from permapress_api.auto_publish.tasks import map_feed_item  # noqa: PLC0415
 
     link = FeedLink.objects.on_this_chain().filter(pk=link_id).first()
@@ -489,19 +555,22 @@ def run_check(link_id: int, *, asked: bool = False) -> bool:
         return True
     # Before the lock: left behind, it would keep Try again from queueing a check.
     cache.delete(_queued_key(link_id))
-    # A check that is running lets go of its lock before it looks for waiting runs.
+    # A check that is running lets go of its lock before it looks for what waits.
     if not cache.add(_lock_key(link_id), 1, timeout=LOCK_S):
         return False
     try:
         now = timezone.now()
-        if not asked and not _waiting(link, now).exists():
+        if not asked and not _anything_waits(link, now):
             return True
         if asked or needs_check(link, now):
             check(link, Fetcher())
     finally:
         cache.delete(_lock_key(link_id))
-    for run_id in list(_waiting(link, timezone.now()).values_list("pk", flat=True)):
+    now = timezone.now()
+    for run_id in list(_waiting(link, now).values_list("pk", flat=True)):
         map_feed_item.delay(run_id, link_checked=True)
+    for update_id in list(_waiting_updates(link, now).values_list("pk", flat=True)):
+        admit_feed_item_update.delay(update_id, link_checked=True)
     return True
 
 

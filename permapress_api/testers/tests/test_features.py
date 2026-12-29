@@ -74,8 +74,10 @@ def test_capabilities_lists_a_tester_only_feature(settings, monkeypatch) -> None
         "handles": {"on": ["staging"], "testers": ["production"]},
         "owner-removes-key": {"on": ["staging"]},
         "archive-migration": {"on": ["staging"]},
+        "feed-item-updates": {"on": ["staging"]},
         "stand-ins": {"on": ["staging"]},
         "feed-link-back": {"on": ["staging"]},
+        "publish-allowance": {"on": ["staging"]},
     }
     monkeypatch.setattr(features, "_flags", lambda: flags)
     settings.PERMAPRESS_ENV = "production"

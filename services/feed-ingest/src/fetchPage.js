@@ -1,3 +1,4 @@
+import { decodeBody } from './decodeBody.js'
 import { assertSafeHttpUrl, discardBody, readBodyLimited, safeFetch } from './ssrf.js'
 
 const DEFAULT_TIMEOUT_MS = 25_000
@@ -122,6 +123,6 @@ export async function fetchPage(url, opts = {}) {
       throw err
     }
     const buf = await readBodyLimited(res, maxBytes, 'Page exceeds size limit')
-    return { html: new TextDecoder('utf-8').decode(buf), finalUrl }
+    return { html: decodeBody(buf, res.headers.get('content-type')), finalUrl }
   })
 }

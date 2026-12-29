@@ -6,6 +6,8 @@ from unittest import mock
 
 import pytest
 
+from permapress_api.auto_publish.ingest_client import NOT_A_FEED
+from permapress_api.auto_publish.ingest_client import NotAFeedError
 from permapress_api.auto_publish.models import FeedPipeline
 from permapress_api.auto_publish.models import Migration
 from permapress_api.auto_publish.models import MigrationCandidate
@@ -367,6 +369,14 @@ def test_a_given_pipelines_feed_is_read(site_dump, migration):
     assert f"{base}/rss/?format=x" in f.gets
     assert f"{base}/rss/" not in f.gets
     assert m.pipeline_id == pipeline.pk
+
+
+def test_a_feed_address_that_is_not_a_feed_is_logged_as_that(site_dump, feed_parser):
+    feed_parser.side_effect = NotAFeedError()
+    base = site_dump["base"]
+    m = discover(make_migration(base), FakeFetcher.from_dump(site_dump))
+    error = log_of(m)["feed-page"]["error"]
+    assert error.endswith(f": {NOT_A_FEED}")
 
 
 def test_an_unreadable_home_page_fails_the_migration_with_the_reason():

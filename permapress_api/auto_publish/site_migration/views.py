@@ -71,12 +71,6 @@ if TYPE_CHECKING:
 FLAG = "archive-migration"
 CANDIDATES_LIMIT = 100
 CANDIDATES_MAX = 500
-# A migration in these states no longer holds its scope.
-FINISHED = (
-    Migration.Status.DONE,
-    Migration.Status.CANCELLED,
-    Migration.Status.FAILED,
-)
 # Extra sources may be added from the link-back's pass until the author approves.
 SOURCES_OPEN = (
     Migration.Status.DISCOVERING,
@@ -184,14 +178,6 @@ def migration_to_dict(m: Migration) -> dict[str, Any]:
     }
 
 
-ON_ITS_WAY = (
-    FeedItemRun.Status.DETECTED,
-    FeedItemRun.Status.MAPPED,
-    FeedItemRun.Status.AWAITING_SIGNER,
-    FeedItemRun.Status.PUBLISHING,
-)
-
-
 def progress(m: Migration) -> dict[str, Any]:
     """Where each approved post stands, for the Re-publish tab."""
     runs = FeedItemRun.objects.filter(migration=m).exclude(
@@ -216,7 +202,7 @@ def progress(m: Migration) -> dict[str, Any]:
     return {
         "approved": m.approved_count,
         "waitingTurn": m.candidates.filter(state=State.APPROVED).count(),
-        "publishing": n(*ON_ITS_WAY),
+        "publishing": n(*FeedItemRun.IN_FLIGHT),
         "published": n(FeedItemRun.Status.SEALED),
         # A signed-for post another run holds: published, or waiting on that run.
         "alreadyPublished": duplicates.filter(sealed).count(),
@@ -349,9 +335,7 @@ class MigrationListView(MigrationView):
             if err:
                 return err
         for other in (
-            Migration.objects.on_this_chain()
-            .filter(wallet_address=wallet)
-            .exclude(status__in=FINISHED)
+            Migration.objects.unfinished().on_this_chain().filter(wallet_address=wallet)
         ):
             if in_scope(scope, other.scope) and in_scope(other.scope, scope):
                 return _error(

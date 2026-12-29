@@ -61,8 +61,13 @@ export function parseNonceKeyRequest(body) {
  *   picks a uid.
  *
  * "The Post" above is the seed of `modelName`: a stand-in's Identity goes by the same rules.
+ *
+ * With `kind: 'update'` (permapress 0269) the publish patches a Post already on chain, so no part
+ * may attest a new one, and `patched` means every part that landed is an update's. Whether the last
+ * holds the Post's own properties, or only files it refers to, takes a chain read: lookupNonceKey
+ * turns `patched` into `sealed` or `partial`.
  */
-export function landedOutcome(found, modelName = DEFAULT_PUBLISH_MODEL) {
+export function landedOutcome(found, { kind = 'create', modelName = DEFAULT_PUBLISH_MODEL } = {}) {
   let parts = Array.isArray(found?.parts) ? found.parts : []
   if (parts.length === 0) {
     if (BigInt(found?.sequence ?? 0) === 0n) return { outcome: 'none' }
@@ -86,6 +91,17 @@ export function landedOutcome(found, modelName = DEFAULT_PUBLISH_MODEL) {
       transactionHash,
       transactionHashes,
       error: `Part ${parts.length} of the publish under this run’s nonce key reverted after earlier parts landed.`,
+    }
+  }
+  if (kind === 'update') {
+    const created = parts.flatMap((p) => p.userOp.seedUids ?? [])
+    if (created.length === 0) return { outcome: 'patched', transactionHash, transactionHashes }
+    return {
+      outcome: 'needs_check',
+      seedUids: created,
+      transactionHash,
+      transactionHashes,
+      error: 'A UserOp under this update’s nonce key attested a new Post.',
     }
   }
   const earlier = parts.slice(0, -1).flatMap((p) => p.userOp.seedUids ?? [])
@@ -144,6 +160,9 @@ export async function landedReceipts(landed, readReceipt) {
  * Sepolia) with a RangeError rather than read that many logs. Then `find` runs again from the head
  * (`readHead`): each part's sequence is still read, but no logs, so nothing landed is still `none`
  * and anything that landed is `needs_check`.
+ *
+ * An update passes `kind: 'update'`, its Post's `seedUid` and `patchesPost(transactionHash)`, which
+ * says whether that transaction attested a property of the Post (src/update.js).
  */
 export async function lookupNonceKey({
   find,
@@ -151,6 +170,9 @@ export async function lookupNonceKey({
   sender,
   nonceKey,
   fromBlock,
+  kind,
+  seedUid,
+  patchesPost,
   modelName = DEFAULT_PUBLISH_MODEL,
 }) {
   const params = { sender, nonceKey, fromBlock: BigInt(fromBlock), modelName }
@@ -161,11 +183,25 @@ export async function lookupNonceKey({
     if (!(err instanceof RangeError) || !readHead) throw err
     found = await find({ ...params, fromBlock: BigInt(await readHead()) })
   }
-  return landedOutcome(found, modelName)
+  const landed = landedOutcome(found, { kind, modelName })
+  if (landed.outcome !== 'patched') return landed
+  // Seed sends the Post's own properties in the last part, after the files they refer to.
+  const { transactionHash, transactionHashes } = landed
+  if (await patchesPost(transactionHash)) {
+    return { outcome: 'sealed', seedUid, transactionHash, transactionHashes }
+  }
+  return {
+    outcome: 'partial',
+    partsLanded: transactionHashes.length,
+    transactionHash,
+    transactionHashes,
+    error: 'Part of the update under this nonce key landed, but not the part with the Post’s properties.',
+  }
 }
 
 /**
- * Runs `publish()` and answers `/publish`; a fresh seal carries `bytesSent` when given.
+ * Runs `publish()` and answers `/publish` or `/update`; a fresh seal carries `bytesSent` when given,
+ * and the Post's `head` when `publish` read one.
  * A key that's already spent isn't a failure: Seed
  * refuses before uploading, and the answer is what landed under it, read with `find`. A sealed
  * key is a 200 like a fresh seal; a reverted or needs_check one is a 409 whose `outcome` says
@@ -183,16 +219,29 @@ export async function publishUnderKey({
   nonceKey,
   fromBlock,
   bytesSent,
+  kind,
+  seedUid: updatedSeedUid,
+  patchesPost,
   modelName,
 }) {
   try {
-    const { seedUid } = await publish()
+    const { seedUid, head } = await publish()
     // What this publish uploaded; a spent key's answer sent nothing new, so it has none.
     const sent = Number.isInteger(bytesSent) ? { bytesSent } : {}
-    return { status: 200, body: { outcome: 'sealed', seedUid, ...sent } }
+    return { status: 200, body: { outcome: 'sealed', seedUid, ...sent, ...(head ? { head } : {}) } }
   } catch (err) {
     if (!isNonceKeySpent(err)) throw err
-    let landed = await lookupNonceKey({ find, readHead, sender, nonceKey, fromBlock, modelName })
+    let landed = await lookupNonceKey({
+      find,
+      readHead,
+      sender,
+      nonceKey,
+      fromBlock,
+      kind,
+      seedUid: updatedSeedUid,
+      patchesPost,
+      modelName,
+    })
     if (landed.outcome === 'partial') {
       const { partsLanded: _parts, ...rest } = landed
       landed = {
