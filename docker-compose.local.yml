@@ -67,6 +67,14 @@ services:
     image: permapress_api_production_postgres
     container_name: permapress_api_local_postgres
     volumes:
+      # The image declares this path as a volume. With nothing mounted here, Docker makes an unnamed
+      # one that `just down` leaves behind. Nothing is kept in it: the data is in the mount below,
+      # which must stay where it is. It's too small for a database, so if that mount is ever
+      # missing Postgres fails to start instead of writing to memory.
+      - type: tmpfs
+        target: /var/lib/postgresql
+        tmpfs:
+          size: 65536
       - permapress_api_local_postgres_data:/var/lib/postgresql/18/docker
       - permapress_api_local_postgres_data_backups:/backups
     env_file:
@@ -264,6 +272,7 @@ services:
       - "traefik.http.routers.seed-gateway.entrypoints=web,websecure"
       - "traefik.http.routers.seed-gateway.rule=Host(`api.local.permapress.xyz`) && PathPrefix(`/api/seed-gateway`)"
       - "traefik.http.routers.seed-gateway.priority=100"
+      - "traefik.http.routers.seed-gateway.service=seed-gateway"
       - "traefik.http.services.seed-gateway.loadbalancer.server.port=1985"
       # Per connecting address, the visitor's here: the app calls this host itself. Not for the
       # django router, whose callers are mostly Vercel.
@@ -274,6 +283,18 @@ services:
       - "traefik.http.middlewares.seed-gateway-inflight.inflightreq.amount=100"
       # Unset, inflightreq counts by host, and everyone would share the 100.
       - "traefik.http.middlewares.seed-gateway-inflight.inflightreq.sourcecriterion.ipstrategy.depth=0"
+      # The Reader's servers read here for all their readers, with READER_GATEWAY_SECRET, which the
+      # proxy checks (src/readerAccess.js). Ten times a visitor's rate.
+      - "traefik.http.routers.reader-gateway.entrypoints=web,websecure"
+      - "traefik.http.routers.reader-gateway.rule=Host(`api.local.permapress.xyz`) && PathPrefix(`/api/reader-gateway`)"
+      - "traefik.http.routers.reader-gateway.priority=100"
+      - "traefik.http.routers.reader-gateway.service=seed-gateway"
+      - "traefik.http.routers.reader-gateway.middlewares=reader-gateway-rate,reader-gateway-inflight"
+      - "traefik.http.middlewares.reader-gateway-rate.ratelimit.average=200"
+      - "traefik.http.middlewares.reader-gateway-rate.ratelimit.period=1s"
+      - "traefik.http.middlewares.reader-gateway-rate.ratelimit.burst=1000"
+      - "traefik.http.middlewares.reader-gateway-inflight.inflightreq.amount=300"
+      - "traefik.http.middlewares.reader-gateway-inflight.inflightreq.sourcecriterion.ipstrategy.depth=0"
 
   # Internal only — Django/Celery call http://feed-ingest:1986 (no Traefik)
   feed-ingest:

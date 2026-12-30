@@ -1,8 +1,9 @@
 import { createServer } from 'node:http'
 import { applyCors } from './cors.js'
 import { logErrorAnswers } from './errorLog.js'
-import { MOUNT_PATH } from './mount.js'
+import { MOUNT_PATH, READER_MOUNT_PATH } from './mount.js'
 import { answerRawMiss, isRawRead } from './rawFallback.js'
+import { createReaderCheck } from './readerAccess.js'
 import { publicRoute } from './routes.js'
 import { UpstreamAnswer } from './upstreamAnswer.js'
 
@@ -18,6 +19,15 @@ const MAX_UPLOAD_BYTES = 101 * 1024 * 1024
 const GATEWAY_LOST = new Set([502, 504])
 
 const TEXT = { 'Content-Type': 'text/plain; charset=utf-8' }
+
+/**
+ * A GET or HEAD that brings a body. Both upstreams send the body on without its length, so whoever
+ * reads it next takes it for another request, one that routes.js never saw.
+ */
+function isReadWithBody(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false
+  return Number(req.headers['content-length'] ?? 0) !== 0 || 'transfer-encoding' in req.headers
+}
 
 function isUpload(req, pathname) {
   return req.method === 'POST' || req.method === 'PUT' || pathname.includes('/api/upload/')
@@ -55,6 +65,7 @@ function clientIp(req) {
  *
  * With `meter` this is the public server: it forwards only the paths in routes.js, and an upload only
  * once `meter` has charged it. Without one it forwards everything, for our own containers.
+ * `readerSecret` opens the Reader's path, for reads only.
  */
 export function createApp({
   upstream,
@@ -65,7 +76,10 @@ export function createApp({
   uploadTimeoutMs = UPLOAD_TIMEOUT_MS,
   maxRawBytes,
   meter,
+  readerSecret,
 }) {
+  const isReader = createReaderCheck(readerSecret)
+
   /** Sends an upload on once it's charged. Its body stays unread until then. */
   async function forwardCharged(req, res, pathname) {
     const refuse = (status, message) => res.writeHead(status, TEXT).end(message)
@@ -98,6 +112,9 @@ export function createApp({
   }
 
   function forward(req, res, pathname, settle) {
+    // The Reader's secret is ours, not the operator's. It comes on the public path too, when `fetch`
+    // follows a redirect there.
+    if (isReader(req)) delete req.headers.authorization
     // Ours replaces whatever the client sent, so the operator meters every upload as PermaPress.
     if (publishKey && pathname.startsWith(UPLOAD_PATH_PREFIX)) {
       req.headers[PUBLISH_AUTHORIZATION_HEADER] = publishKey
@@ -153,6 +170,18 @@ export function createApp({
     upstream.forward(req, answer)
   }
 
+  function forwardForReader(req, res) {
+    // Never a 404 for the secret: the Reader takes a 404 to mean there is no such item.
+    if (!isReader(req)) return res.writeHead(401, TEXT).end('Unauthorized')
+    const path = req.url.slice(READER_MOUNT_PATH.length)
+    const pathname = path.split('?', 1)[0]
+    if (req.method === 'POST' || publicRoute(req.method, pathname) !== 'read') {
+      return res.writeHead(404, TEXT).end('Not found')
+    }
+    req.url = `${MOUNT_PATH}${path}`
+    forward(req, res, `${MOUNT_PATH}${pathname}`)
+  }
+
   return createServer((req, res) => {
     const pathname = (req.url ?? '/').split('?', 1)[0]
     const corsAllowed = applyCors(corsOrigins, req, res)
@@ -160,9 +189,13 @@ export function createApp({
     if (req.method === 'OPTIONS') {
       if (corsAllowed) res.writeHead(204).end()
       else res.writeHead(403, TEXT).end('CORS origin not allowed')
+    } else if (isReadWithBody(req)) {
+      res.writeHead(400, TEXT).end('A read must not have a body')
     } else if (pathname === '/health' || pathname === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ ok: true, mountPath: MOUNT_PATH, mode: upstream.mode }))
+    } else if (pathname === READER_MOUNT_PATH || pathname.startsWith(`${READER_MOUNT_PATH}/`)) {
+      forwardForReader(req, res)
     } else if (pathname === MOUNT_PATH || pathname.startsWith(`${MOUNT_PATH}/`)) {
       const route = meter ? publicRoute(req.method, pathname.slice(MOUNT_PATH.length)) : 'read'
       if (route === 'upload') void forwardCharged(req, res, pathname)
