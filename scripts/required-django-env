@@ -52,5 +52,8 @@ SEED_PUBLISH_API_KEY
 # Django and seed-gateway-proxy: any long random value. The proxy charges uploads through Django
 # with it, and exits without it.
 UPLOAD_METER_SECRET
+# seed-gateway-proxy: any long random value, the same as in the Reader's Vercel project. Empty, the
+# Reader reads through the public path and shares a visitor's limits.
+READER_GATEWAY_SECRET?
 # seed-gateway-proxy: the app's origin; without it the browser's preflight gets 403.
 SEED_GATEWAY_CORS_ORIGINS

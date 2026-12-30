@@ -25,6 +25,9 @@
  * UPLOAD_METER_HOST, UPLOAD_METER_SECRET). Under NODE_ENV=production the process won't start without
  * them. SEED_GATEWAY_INTERNAL_PORT, when set, is a second port that charges nothing, for our own
  * containers: feed-publish has no pass. Traefik must never route to it.
+ *
+ * READER_GATEWAY_SECRET lets the Reader's servers read at /api/reader-gateway, under their own limits.
+ * Unset, that path answers 401 and the Reader uses the public one.
  */
 import { createGatewayProxy } from '@seedprotocol/gateway-hyper'
 import { createApp } from './app.js'
@@ -80,6 +83,7 @@ const options = {
   upstream,
   corsOrigins: parseCorsOrigins(process.env.SEED_GATEWAY_CORS_ORIGINS),
   publishKey,
+  readerSecret: trimEnv(process.env.READER_GATEWAY_SECRET),
   publicRawBase:
     publicRawEnv === 'off' ? undefined : (publicRawEnv ?? DEFAULT_PUBLIC_RAW_BASE).replace(/\/$/, ''),
 }
