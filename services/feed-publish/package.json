@@ -10,9 +10,9 @@
   },
   "dependencies": {
     "@aws-crypto/sha256-js": "^6.0.1",
-    "@seedprotocol/eas": "0.8.6",
-    "@seedprotocol/publish": "0.8.6",
-    "@seedprotocol/sdk": "0.8.6",
+    "@seedprotocol/eas": "0.8.7",
+    "@seedprotocol/publish": "0.8.7",
+    "@seedprotocol/sdk": "0.8.7",
     "@smithy/signature-v4": "^5.7.6",
     "drizzle-orm": "^0.45.4",
     "ethers": "^6.14.0",

@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
-    "@seedprotocol/mapping": "0.8.6",
+    "@seedprotocol/mapping": "0.8.7",
     "html-encoding-sniffer": "^4.0.0",
     "jsdom": "^26.1.0",
     "parse5": "8.0.1",

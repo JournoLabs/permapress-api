@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@noble/curves": "^1.9.0",
-    "@seedprotocol/publish": "0.8.6"
+    "@seedprotocol/publish": "0.8.7"
   },
   "engines": {
     "node": ">=22.12.0"
