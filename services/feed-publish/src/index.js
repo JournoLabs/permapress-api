@@ -223,7 +223,6 @@ async function bootstrap() {
     useModularExecutor: true,
     modularAccountModuleContract,
     autoDeployManagedAccount: false,
-    autoDeployEip7702ModularAccount: false,
   })
 
   // The database is kept between processes so a later try of a run continues the parts an
