@@ -46,3 +46,9 @@ def test_a_stand_ins_fields_are_identity_properties():
     identity = _properties("Identity")
     assert "displayName" in identity
     assert identity["keptFor"]["ref"] == "Publication"
+
+
+def test_a_publication_has_the_apps_address_fields():
+    publication = _properties("Publication")
+    assert publication["canonicalHome"]["dataType"] == "text"
+    assert publication["homeAddress"]["dataType"] == "text"

@@ -1,7 +1,7 @@
 {
   "id": "5949e85419",
   "$schema": "https://seedprotocol.io/schemas/data-model/v1",
-  "version": 10,
+  "version": 11,
   "metadata": {
     "name": "PermaPress"
   },
@@ -66,6 +66,11 @@
         {
           "id": "90a80f83ca",
           "name": "canonicalHome",
+          "dataType": "text"
+        },
+        {
+          "id": "503a1da5c5",
+          "name": "homeAddress",
           "dataType": "text"
         },
         {
